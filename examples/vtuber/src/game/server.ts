@@ -1,0 +1,224 @@
+// The mock game as a loopback process: the Agent Card and JSON-RPC on HTTP,
+// game events on a WebSocket, both on one listener and one origin allowlist.
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebSocketServer } from "ws";
+import type { WebSocket } from "ws";
+import { A2A_AGENT_CARD_PATH, A2A_RPC_PATH, A2A_VERSION } from "./a2a.ts";
+import { createGameBrain } from "./brain.ts";
+import {
+  GAME_ALLOWED_ORIGINS,
+  GAME_EVENTS_PATH,
+  GAME_HOST,
+} from "./protocol.ts";
+
+const MAX_BODY_BYTES = 16 * 1024;
+const MAX_BUFFERED_BYTES = 64 * 1024;
+
+export interface GameServerOptions {
+  port: number;
+  tickMs: number;
+}
+
+export interface GameServer {
+  /** Resolves with the bound address once the server is listening. */
+  listen(): Promise<AddressInfo>;
+  close(): Promise<void>;
+}
+
+function originAllowed(origin: string | undefined): boolean {
+  return origin === undefined || GAME_ALLOWED_ORIGINS.includes(origin);
+}
+
+export function createGameServer(options: GameServerOptions): GameServer {
+  const brain = createGameBrain({
+    now: () => Date.now(),
+    newTaskId: () => randomUUID(),
+  });
+  const sockets = new Set<WebSocket>();
+  const wss = new WebSocketServer({
+    noServer: true,
+    // Inbound frames are ignored, so a small cap is enough.
+    maxPayload: 1024,
+  });
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  function corsHeaders(origin: string | undefined): Record<string, string> {
+    const headers: Record<string, string> = { Vary: "Origin" };
+    if (origin !== undefined) {
+      headers["Access-Control-Allow-Origin"] = origin;
+    }
+    return headers;
+  }
+
+  function send(
+    res: ServerResponse,
+    status: number,
+    origin: string | undefined,
+    body?: unknown,
+    extra: Record<string, string> = {},
+  ) {
+    const headers = { ...corsHeaders(origin), ...extra };
+    if (body === undefined) {
+      res.writeHead(status, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(status, {
+      ...headers,
+      "Content-Type": "application/json",
+    });
+    res.end(JSON.stringify(body));
+  }
+
+  function readBody(req: IncomingMessage): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          req.removeAllListeners("data");
+          resolve(null);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const origin = req.headers.origin;
+    if (!originAllowed(origin)) {
+      send(res, 403, undefined);
+      return;
+    }
+    const url = new URL(req.url ?? "/", `http://${GAME_HOST}`);
+    if (url.pathname === A2A_AGENT_CARD_PATH && req.method === "GET") {
+      const address = server.address() as AddressInfo;
+      send(
+        res,
+        200,
+        origin,
+        brain.agentCard(`http://${GAME_HOST}:${address.port}`),
+      );
+      return;
+    }
+    if (url.pathname !== A2A_RPC_PATH) {
+      send(res, 404, origin);
+      return;
+    }
+    if (req.method === "OPTIONS") {
+      send(res, 204, origin, undefined, {
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "content-type, a2a-version",
+        "Access-Control-Max-Age": "600",
+      });
+      return;
+    }
+    if (req.method !== "POST") {
+      send(res, 405, origin, undefined, { Allow: "POST, OPTIONS" });
+      return;
+    }
+    const contentType = req.headers["content-type"] ?? "";
+    if (!contentType.toLowerCase().startsWith("application/json")) {
+      send(res, 415, origin);
+      return;
+    }
+    const body = await readBody(req);
+    if (body === null) {
+      res.once("finish", () => req.destroy());
+      send(res, 413, origin, undefined, { Connection: "close" });
+      return;
+    }
+    const version = req.headers["a2a-version"];
+    send(
+      res,
+      200,
+      origin,
+      brain.handleRpc(body, typeof version === "string" ? version : undefined),
+      { "A2A-Version": A2A_VERSION },
+    );
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch(() => {
+      if (!res.headersSent) {
+        send(res, 500, undefined);
+      } else {
+        res.destroy();
+      }
+    });
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    // A reset during the raw 400/403/404 write must not become uncaught.
+    socket.on("error", () => {});
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? "/", `http://${GAME_HOST}`).pathname;
+    } catch {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (pathname !== GAME_EVENTS_PATH) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (!originAllowed(req.headers.origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.add(ws);
+      ws.on("close", () => sockets.delete(ws));
+      ws.on("error", () => ws.terminate());
+      // Frames from the show are ignored.
+      ws.on("message", () => {});
+    });
+  });
+
+  function broadcast(text: string) {
+    for (const ws of sockets) {
+      if (ws.readyState !== ws.OPEN) continue;
+      // A stalled client must not accumulate frames forever.
+      if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+        ws.terminate();
+        continue;
+      }
+      ws.send(text);
+    }
+  }
+
+  return {
+    listen() {
+      return new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(options.port, GAME_HOST, () => {
+          server.off("error", reject);
+          timer = setInterval(() => {
+            for (const message of brain.tick()) {
+              broadcast(JSON.stringify(message));
+            }
+          }, options.tickMs);
+          resolve(server.address() as AddressInfo);
+        });
+      });
+    },
+    close() {
+      if (timer !== undefined) clearInterval(timer);
+      for (const ws of sockets) ws.terminate();
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    },
+  };
+}
