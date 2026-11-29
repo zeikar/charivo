@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 
 import type {
   DirectorLogEntry,
@@ -8,6 +8,10 @@ import type {
   ShowEvent,
   ShowPlan,
 } from "../../director";
+import { textOfMessage, type A2ATask } from "../../game/a2a";
+import type { GameUrgency } from "../../game/protocol";
+import type { GameActivity, GameLink } from "../hooks/useGameLink";
+import type { GameClientStatus } from "../lib/game-client";
 import { describeDecision, eventsByLine, type ShowLog } from "../lib/show-log";
 import { describeSegment } from "../lib/show-plan";
 import { FOCUS_RING } from "./focus-ring";
@@ -149,16 +153,19 @@ function Toggle({
   label,
   checked,
   onChange,
+  describedBy,
 }: {
   label: string;
   checked: boolean;
   onChange(checked: boolean): void;
+  describedBy?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-describedby={describedBy}
       onClick={() => onChange(!checked)}
       className={`flex cursor-pointer items-center gap-2.5 rounded-full text-sm text-slate-200 ${DARK_FOCUS_RING}`}
     >
@@ -179,6 +186,206 @@ function Toggle({
   );
 }
 
+const GAME_STATUS_STYLES: Record<
+  GameClientStatus,
+  { label: string; tone: Tone }
+> = {
+  off: { label: "Off", tone: "neutral" },
+  connecting: { label: "Connecting", tone: "info" },
+  connected: { label: "Connected", tone: "good" },
+  disconnected: { label: "Disconnected: retrying", tone: "warn" },
+};
+
+const URGENCY_TONES: Record<GameUrgency, Tone> = {
+  low: "neutral",
+  normal: "info",
+  high: "warn",
+};
+
+const GAME_LEVELS = [1, 2, 3] as const;
+
+function describeTask(task: A2ATask): string {
+  const state = task.status.state.replace("TASK_STATE_", "").toLowerCase();
+  const progress = task.status.message
+    ? textOfMessage(task.status.message)
+    : "";
+  const artifact = (task.artifacts ?? [])
+    .flatMap((item) => item.parts)
+    .map((part) => part.text ?? "")
+    .filter((text) => text !== "")
+    .join(" ");
+  return [`Task ${state}`, progress, artifact && `Result: ${artifact}`]
+    .filter((part) => part !== "")
+    .join(" · ");
+}
+
+function describeGameActivity(activity: GameActivity): EntryView {
+  switch (activity.kind) {
+    case "message": {
+      const { message } = activity;
+      if (message.type === "context") {
+        return {
+          tags: [{ label: "Context", tone: "neutral" }],
+          text: message.text,
+        };
+      }
+      return {
+        tags: [
+          { label: "Notify", tone: "info" },
+          {
+            label: `${message.urgency}, TTL ${message.ttlMs / 1000} s`,
+            tone: URGENCY_TONES[message.urgency],
+          },
+        ],
+        text: `${message.id}: ${message.text}`,
+      };
+    }
+    case "reflex":
+      return {
+        tags: [
+          activity.expressionId === null
+            ? { label: "Reflex unmapped", tone: "warn" }
+            : { label: "Reflex", tone: "good" },
+        ],
+        text: `${activity.id}: ${activity.affect} -> ${
+          activity.expressionId ?? "no expression"
+        }, held ${activity.holdMs} ms`,
+      };
+    case "expired":
+      return {
+        tags: [{ label: "Expired", tone: "warn" }],
+        text: `${activity.id}: arrived ${activity.lateByMs} ms past its TTL`,
+      };
+    case "offline-note":
+      return {
+        tags: [{ label: "Offline note", tone: "warn" }],
+        text: "Replaced the game state in history with an offline note",
+      };
+    case "rejected":
+      return {
+        tags: [{ label: "Rejected", tone: "bad" }],
+        text: `Frame rejected: ${activity.reason}`,
+      };
+    case "error":
+      return {
+        tags: [{ label: "Error", tone: "bad" }],
+        text: activity.message,
+      };
+  }
+}
+
+function GameSection({ game }: { game: GameLink }) {
+  const [level, setLevel] = useState<number>(1);
+  const status = GAME_STATUS_STYLES[game.status];
+  const { task } = game;
+
+  return (
+    <div className="space-y-3 border-t border-white/10 pt-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Label>Game</Label>
+        <span
+          role="status"
+          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${TONES[status.tone]}`}
+        >
+          {status.label}
+        </span>
+        {task.agentName !== null && (
+          <span className="min-w-0 break-words text-slate-300">
+            {task.agentName}
+          </span>
+        )}
+        <div className="ml-auto">
+          <Toggle
+            label="Live game"
+            checked={game.enabled}
+            onChange={game.setEnabled}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Level"
+          value={level}
+          onChange={(event) => setLevel(Number(event.target.value))}
+          className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
+        >
+          {GAME_LEVELS.map((value) => (
+            <option key={value} value={value}>
+              Level {value}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-disabled={!task.canStart}
+          onClick={() => {
+            if (task.canStart) game.startLevel(level);
+          }}
+          className={`cursor-pointer rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:from-blue-600 hover:to-blue-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
+        >
+          Start level
+        </button>
+        <button
+          type="button"
+          aria-disabled={!task.canCancel}
+          onClick={() => {
+            if (task.canCancel) game.cancelTask();
+          }}
+          className={`cursor-pointer rounded-full bg-red-500 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:bg-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
+        >
+          Cancel
+        </button>
+      </div>
+
+      <div>
+        <p className="break-words text-slate-200">
+          {task.task ? describeTask(task.task) : "No task"}
+        </p>
+        {/* Always mounted, so a new notice is announced; empty, it takes no space. */}
+        <p role="status" className="break-words text-amber-300">
+          {task.notice}
+        </p>
+      </div>
+
+      <div className="min-w-0 space-y-1.5">
+        <Label>Recent game events, newest first</Label>
+        {game.activity.length === 0 ? (
+          <p className="text-slate-500">Nothing yet</p>
+        ) : (
+          <ol
+            aria-label="Recent game events"
+            tabIndex={0}
+            className={`max-h-48 space-y-1.5 overflow-y-auto rounded pr-1 ${DARK_FOCUS_RING}`}
+          >
+            {game.activity.map(({ seq, at, activity }) => {
+              const view = describeGameActivity(activity);
+              return (
+                <li key={seq} className="flex gap-2">
+                  <time className="shrink-0 tabular-nums text-slate-500">
+                    {new Date(at).toLocaleTimeString()}
+                  </time>
+                  <div className="min-w-0 break-words text-slate-200">
+                    {view.tags.map((tag) => (
+                      <span
+                        key={tag.label}
+                        className={`mr-1.5 inline-block rounded-full px-1.5 py-px text-[10px] font-medium ${TONES[tag.tone]}`}
+                      >
+                        {tag.label}
+                      </span>
+                    ))}
+                    {view.text}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+}
+
 type DirectorPanelProps = {
   snapshot: DirectorSnapshot | null;
   log: ShowLog;
@@ -187,6 +394,7 @@ type DirectorPanelProps = {
   scriptedGameEvents: boolean;
   onScriptedViewersChange(enabled: boolean): void;
   onScriptedGameEventsChange(enabled: boolean): void;
+  game: GameLink;
 };
 
 export function DirectorPanel({
@@ -197,7 +405,9 @@ export function DirectorPanel({
   scriptedGameEvents,
   onScriptedViewersChange,
   onScriptedGameEventsChange,
+  game,
 }: DirectorPanelProps) {
+  const pausedHintId = useId();
   const events = useMemo(() => eventsByLine(log), [log]);
   const status = snapshot ? STATUS_STYLES[snapshot.status] : null;
   const counters = snapshot?.counters;
@@ -324,17 +534,29 @@ export function DirectorPanel({
           ))}
         </dl>
 
+        <GameSection game={game} />
+
         <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3">
           <Toggle
             label="Scripted viewers"
             checked={scriptedViewers}
             onChange={onScriptedViewersChange}
           />
-          <Toggle
-            label="Scripted game events"
-            checked={scriptedGameEvents}
-            onChange={onScriptedGameEventsChange}
-          />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Toggle
+              label="Scripted game events"
+              checked={scriptedGameEvents}
+              onChange={onScriptedGameEventsChange}
+              describedBy={
+                game.status === "connected" ? pausedHintId : undefined
+              }
+            />
+            {game.status === "connected" && (
+              <span id={pausedHintId} className="text-slate-500">
+                paused while the game is connected
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </section>

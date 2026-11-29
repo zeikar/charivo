@@ -6,12 +6,14 @@ import { ChatPanel } from "./components/ChatPanel";
 import { DirectorPanel } from "./components/DirectorPanel";
 import { ShowBar } from "./components/ShowBar";
 import { Stage } from "./components/Stage";
+import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
 import { DEFAULT_SHOW_PLAN } from "./lib/show-plan";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
-  const show = useVtuberShow({ canvasContainerRef });
+  const game = useGameLink();
+  const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
@@ -52,6 +54,7 @@ export default function Home() {
           scriptedGameEvents={show.scriptedGameEvents}
           onScriptedViewersChange={show.setScriptedViewers}
           onScriptedGameEventsChange={show.setScriptedGameEvents}
+          game={game}
         />
       </main>
     </div>
