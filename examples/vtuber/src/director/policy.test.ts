@@ -34,6 +34,7 @@ function view(overrides: Partial<PolicyView> = {}): PolicyView {
     lineId: "line-1",
     inFlightSource: null,
     pending: { chat: 0, agent: 0, idle: 0, segment: 0 },
+    earliestStartAt: -Infinity,
     lastChatAt: new Map(),
     lastAgentAt: new Map(),
     lastInterruptAt: null,
@@ -356,6 +357,93 @@ describe("decide: agent events", () => {
     );
 
     expect(decision.kind).toBe("enqueue");
+  });
+
+  describe("its own deadline", () => {
+    it("gives the line the event's expiresAt when it is before the cap", () => {
+      const expiresAt = NOW + config.agentMaxAgeMs - 5_000;
+
+      expect(
+        lineOf(decide(agent({ expiresAt }), view(), config)),
+      ).toMatchObject({ expiresAt });
+    });
+
+    it("caps a later expiresAt at now + agentMaxAgeMs", () => {
+      const expiresAt = NOW + config.agentMaxAgeMs + 5_000;
+
+      expect(
+        lineOf(decide(agent({ expiresAt }), view(), config)),
+      ).toMatchObject({ expiresAt: NOW + config.agentMaxAgeMs });
+    });
+
+    it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])(
+      "falls back to now + agentMaxAgeMs for expiresAt %s",
+      (expiresAt) => {
+        expect(
+          lineOf(decide(agent({ expiresAt }), view(), config)),
+        ).toMatchObject({ expiresAt: NOW + config.agentMaxAgeMs });
+      },
+    );
+
+    it("accepts an event whose deadline is exactly now", () => {
+      expect(decide(agent({ expiresAt: NOW }), view(), config).kind).toBe(
+        "enqueue",
+      );
+    });
+
+    it.each<AgentPriority>(["low", "normal", "high"])(
+      "ignores a %s event already past its expiresAt as expired",
+      (priority) => {
+        expect(
+          decide(agent({ priority, expiresAt: NOW - 1 }), view(), config),
+        ).toEqual({ kind: "ignore", reason: "expired" });
+      },
+    );
+
+    it("ignores an expired high event instead of interrupting idle filler", () => {
+      const idle = view({
+        inFlightSource: "idle",
+        lastInterruptAt: null,
+      });
+
+      expect(
+        decide(agent({ priority: "high", expiresAt: NOW - 1 }), idle, config),
+      ).toEqual({ kind: "ignore", reason: "expired" });
+    });
+
+    it("ignores a high event whose deadline is before the earliest start, instead of cutting idle filler", () => {
+      const idle = view({
+        inFlightSource: "idle",
+        earliestStartAt: NOW + 5_000,
+      });
+
+      expect(
+        decide(
+          agent({ priority: "high", expiresAt: NOW + 4_000 }),
+          idle,
+          config,
+        ),
+      ).toEqual({ kind: "ignore", reason: "expired" });
+      expect(
+        decide(
+          agent({ priority: "high", expiresAt: NOW + 5_000 }),
+          idle,
+          config,
+        ).kind,
+      ).toBe("interrupt");
+    });
+
+    it("reports expired before the cooldown and the queue cap", () => {
+      const crowded = view({
+        lastAgentAt: new Map([["game", NOW - 1]]),
+        pending: pending({ agent: config.maxPendingAgent }),
+      });
+
+      expect(decide(agent({ expiresAt: NOW - 1 }), crowded, config)).toEqual({
+        kind: "ignore",
+        reason: "expired",
+      });
+    });
   });
 
   describe("high", () => {

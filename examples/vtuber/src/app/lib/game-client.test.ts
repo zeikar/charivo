@@ -1,0 +1,210 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createGameClient, type GameSocket } from "./game-client";
+
+const URL = "ws://127.0.0.1:3003/events";
+
+const context = JSON.stringify({ type: "context", key: "state", text: "L1" });
+
+class FakeSocket implements GameSocket {
+  static instances: FakeSocket[] = [];
+  onopen: GameSocket["onopen"] = null;
+  onclose: GameSocket["onclose"] = null;
+  onerror: GameSocket["onerror"] = null;
+  onmessage: GameSocket["onmessage"] = null;
+  close = vi.fn();
+
+  constructor(readonly url: string) {
+    FakeSocket.instances.push(this);
+  }
+
+  open() {
+    this.onopen?.(new Event("open"));
+  }
+
+  drop() {
+    this.onclose?.(new Event("close") as CloseEvent);
+  }
+
+  send(data: unknown) {
+    this.onmessage?.({ data } as MessageEvent);
+  }
+}
+
+function setup() {
+  const onStatus = vi.fn();
+  const onMessage = vi.fn();
+  const onRejected = vi.fn();
+  const client = createGameClient({
+    url: URL,
+    WebSocketImpl: FakeSocket,
+    onStatus,
+    onMessage,
+    onRejected,
+  });
+  return { client, onStatus, onMessage, onRejected };
+}
+
+function socket(index: number): FakeSocket {
+  const found = FakeSocket.instances[index];
+  if (!found) throw new Error(`no socket ${index}`);
+  return found;
+}
+
+describe("createGameClient", () => {
+  beforeEach(() => {
+    FakeSocket.instances = [];
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("goes connecting, then connected on open", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    expect(socket(0).url).toBe(URL);
+    expect(onStatus.mock.calls).toEqual([["connecting"]]);
+    socket(0).open();
+    expect(onStatus.mock.calls).toEqual([["connecting"], ["connected"]]);
+  });
+
+  it("passes a valid frame to onMessage parsed", () => {
+    const { client, onMessage, onRejected } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).send(context);
+    expect(onMessage).toHaveBeenCalledWith({
+      type: "context",
+      key: "state",
+      text: "L1",
+    });
+    expect(onRejected).not.toHaveBeenCalled();
+  });
+
+  it("passes an invalid frame to onRejected with the reason, not to onMessage", () => {
+    const { client, onMessage, onRejected } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).send("{not json");
+    socket(0).send(new ArrayBuffer(4));
+    expect(onRejected.mock.calls).toEqual([
+      ["frame is not valid JSON"],
+      ["frame is not text"],
+    ]);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it("goes disconnected on close and reconnects after 3 s", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).drop();
+    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+
+    vi.advanceTimersByTime(2_999);
+    expect(FakeSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+    socket(1).open();
+    expect(onStatus).toHaveBeenLastCalledWith("connected");
+  });
+
+  it("stays disconnected through failed retries until a socket opens", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    socket(0).drop();
+    vi.advanceTimersByTime(3_000);
+    socket(1).drop();
+    vi.advanceTimersByTime(3_000);
+    expect(FakeSocket.instances).toHaveLength(3);
+    expect(onStatus.mock.calls).toEqual([["connecting"], ["disconnected"]]);
+
+    socket(2).open();
+    expect(onStatus.mock.calls).toEqual([
+      ["connecting"],
+      ["disconnected"],
+      ["connected"],
+    ]);
+  });
+
+  it("goes connecting again on connect() after disconnect()", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    socket(0).drop();
+    client.disconnect();
+    client.connect();
+    expect(onStatus.mock.calls).toEqual([
+      ["connecting"],
+      ["disconnected"],
+      ["off"],
+      ["connecting"],
+    ]);
+  });
+
+  it("disconnect() goes off and closes the socket", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    socket(0).open();
+    client.disconnect();
+    expect(onStatus).toHaveBeenLastCalledWith("off");
+    expect(socket(0).close).toHaveBeenCalled();
+    // The close event that follows does not schedule a reconnect.
+    socket(0).drop();
+    vi.advanceTimersByTime(10_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(onStatus).toHaveBeenLastCalledWith("off");
+  });
+
+  it("disconnect() cancels a pending reconnect", () => {
+    const { client, onStatus } = setup();
+    client.connect();
+    socket(0).drop();
+    client.disconnect();
+    expect(onStatus).toHaveBeenLastCalledWith("off");
+    vi.advanceTimersByTime(10_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("connect() while already connecting opens no second socket", () => {
+    const { client } = setup();
+    client.connect();
+    client.connect();
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("ignores frames and events from a socket that was replaced by a reconnect", () => {
+    const { client, onStatus, onMessage } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).drop();
+    vi.advanceTimersByTime(3_000);
+    socket(1).open();
+    onStatus.mockClear();
+
+    socket(0).send(context);
+    socket(0).open();
+    socket(0).drop();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("ignores frames from a socket replaced by disconnect() and connect()", () => {
+    const { client, onStatus, onMessage } = setup();
+    client.connect();
+    socket(0).open();
+    client.disconnect();
+    client.connect();
+    socket(1).open();
+    onStatus.mockClear();
+
+    socket(0).send(context);
+    socket(0).drop();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalled();
+    socket(1).send(context);
+    expect(onMessage).toHaveBeenCalledTimes(1);
+  });
+});

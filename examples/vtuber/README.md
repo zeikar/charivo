@@ -2,9 +2,9 @@
 
 An autonomous AI VTuber built on Charivo's public API. It runs a scripted
 ten-minute show on its own: a Live2D character (Haru) opens the stream, talks
-through topics, answers a mock viewer chat, reacts to scripted game events,
-fills quiet moments, and says goodbye. A Director panel next to the stage shows
-every decision the show makes.
+through topics, answers a mock viewer chat, reacts to game events (scripted, or
+from an optional mock game process), fills quiet moments, and says goodbye. A
+Director panel next to the stage shows every decision the show makes.
 
 The point is the part Charivo deliberately does not do: **deciding when to
 speak**. Charivo gives the character a voice, a face and a conversation, and
@@ -22,6 +22,9 @@ It is a worked example of:
 
 - a Director that decides what the character says next from four inputs (viewer
   chat, external agent events, an idle timer, and a segment schedule)
+- an optional mock game, a separate loopback process, that feeds the show events
+  and takes level tasks over an A2A-shaped control plane (see
+  [Mock Game Brain](#mock-game-brain))
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
 - a cascade stack (Gemini chat through a server route, browser speech) driving a
@@ -32,8 +35,9 @@ It is a worked example of:
 It is a minimum viable demo, not a product. Out of scope:
 
 - real viewer chat (the chat is a mock: a text box plus scripted viewers)
-- a real game agent, an A2A client, or commands sent to agents (the game events
-  are a script)
+- a real game, the official A2A SDK, or commands the talker issues through LLM
+  tools (the game is a fixed fake, and the operator starts its tasks from the
+  panel)
 - realtime voice (the cascade adapter is the only adapter)
 - authentication, rate limiting, or deployment
 - persistence: each Start begins an empty conversation
@@ -65,9 +69,109 @@ your `GEMINI_API_KEY` and checks only the shape of the request. That is why
 listen on every interface by default, which would let anyone on your network
 spend the key. Do not remove the flag or deploy this app as it is.
 
+**Optional: the mock game.** In a second terminal, from the repository root:
+
+```bash
+pnpm --filter ./examples/vtuber game
+```
+
+It listens on `127.0.0.1:3003`, needs no key, and reads no environment file.
+Then turn on **Live game** in the Director panel (off by default) and use
+**Start level** 1 to 3 and **Cancel** there. With it off or the game not
+running, the show behaves as before. The script is
+`node --experimental-strip-types src/game/main.ts`, checked on Node 26.8.1. On
+Node 22.13 to 22.17, the repo's minimum, the Node docs say that flag is what
+enables it; that was not run here. See [Mock Game Brain](#mock-game-brain).
+
 **The show spends the key unattended.** Once started it keeps making chat
 requests, with nobody typing, until the ending segment finishes (at least ten
 minutes) or you press **Stop**.
+
+## Mock Game Brain
+
+A separate Node process (`src/game/`) plays a fixed fake game: three levels of
+eight beats each, no randomness, one beat every 6 s. It talks to the show over
+two planes on one port, `127.0.0.1:3003`.
+
+**Data plane, game to show.** The browser opens `ws://127.0.0.1:3003/events`
+directly (loopback, not relayed: Next's App Router cannot accept a WebSocket
+upgrade without a custom server, which would replace `next dev` / `next start`).
+One JSON object per text frame; frames from the show are ignored.
+
+| Message | Fields | Limits |
+| --- | --- | --- |
+| `context` | `type`, `key`, `text` | `key` is `state`, the one key the mock has |
+| `notify` | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
+
+`text` is flattened to one line and must be 1 to 180 code points, so the longest
+text, fully escaped by the event projection, fits one history slot. A frame over
+4,096 characters, invalid JSON, an unknown `type`, or a field out of range is
+rejected and shown in the panel. The game sends only to sockets connected at
+that moment and repeats its state as `context` on every beat (the last beat says the level is
+complete; a cancel sends one more saying no level is running), so a show that
+starts mid-level learns the state within one beat.
+
+**What each message becomes** (`src/adapters/charivo-game-source.ts`, a
+`ShowEventSource`):
+
+- `notify`: first a reflex, then a line. The adapter calls `body.react()` (priority
+  `reflex`, held 1,500 ms or the time left to the deadline if shorter, expression
+  from the affect hint, intensity from the urgency), then emits an agent event
+  that the Director queues, paces, ignores or drops like any other. The reflex
+  shows even when the Director ignores the event; it never takes the floor and
+  makes no LLM request. With `speak: false` the adapter stops after the reflex
+  and emits no event, so the game can ask for a reaction without a line.
+- `context`: a silent `brain.submit` with `respond: "silent"` and
+  `history: { replaceKey: "game:state" }`. It replaces the previous state in
+  history and never becomes a line.
+- The feed going offline (a dropped socket, or the toggle): if this show wrote a
+  game state, that history slot is replaced with one silent note that the feed
+  is offline, so later lines are not prompted with a level that is no longer
+  reported.
+
+**The deadline.** A notification expires at `sentAt + ttlMs`, never later than
+`now + ttlMs`. Past it, the adapter drops the message: no reflex, no line. The
+reflex hold is limited to the time left. The event carries the deadline as
+`expiresAt`; the Director checks it again (an event past it, or one whose deadline falls
+before the pacing rules allow any line to start, is ignored as `expired`,
+before it can interrupt idle speech) and the queued line keeps it, so a
+line that waits too long is dropped as stale. Both processes run on one machine,
+so `sentAt` and the browser's clock are the same clock.
+
+**The affect map.** The game sends a semantic label (`happy`, `surprised`, `sad`,
+`angry`) and `HARU_AFFECT_MAP` in `src/app/lib/character.ts` maps it to a face
+through `charivo.setAffectMap()`. The game never names an expression id and
+never sends `avatar:*`. An unmapped label resolves to nothing and only the line
+is queued.
+
+**The scripted fallback.** The scripted game events emit only while their
+toggle is on and the live game is not connected. Going offline clears the live
+state first.
+
+**Control plane, show to game.** The show reads
+`GET /.well-known/agent-card.json`, then calls `POST /a2a` with `SendMessage`
+(text `start level N`, N 1 to 3), `GetTask` and `CancelTask`. The operator
+starts and cancels levels from the panel. A level's result reaches the
+character as the game's own final `notify`; the task's artifact reaches the
+panel.
+
+**A2A-shaped, not conformant.** The mock follows the v1.0 shape for what it
+needs: the `A2A-Version: 1.0` header, `TASK_STATE_*` states,
+`ROLE_USER` / `ROLE_AGENT`, text parts, and error codes -32001 (task not found)
+and -32002 (not cancelable). Known deviations: no streaming (the card says
+`streaming: false`, so the show polls `GetTask` for progress), `SendMessage`
+always returns at once, and there is no SDK. The official SDK exists
+(`@a2a-js/sdk@1.3.0`, repo `a2aproject/a2a-js`, implements spec v1.0.0; checked
+on the npm registry and its README on 2026-11-29) and is not used: its server
+integration needs `express` as a peer, the package is 4.5 MB unpacked, and its
+README does not state browser support for the client.
+
+**Safety.** The process binds `127.0.0.1` only, reads no key, and accepts a
+request only when `Origin` is absent or is `http://127.0.0.1:3002` or
+`http://localhost:3002`, the rule `/api/chat` uses.
+
+**Status.** This path is covered by automated tests and has not been measured
+live.
 
 ## The chat route
 
@@ -137,8 +241,9 @@ into another app:
 | Layer | Path | May import |
 | --- | --- | --- |
 | Director (portable) | `src/director/` | its own files only (tests also `vitest`, `node:*`) |
-| Charivo cascade adapter | `src/adapters/` | `@charivo/core` (types), `../director` |
-| App | `src/app/` | Next.js, React, `@charivo/*`, both of the above |
+| Mock game (Node process) | `src/game/` | `ws`, `node:*`; `protocol.ts` and `a2a.ts` import nothing, so the browser can import them |
+| Charivo cascade adapter | `src/adapters/` | `@charivo/core` (types), `../director`, `../game` (types) |
+| App | `src/app/` | Next.js, React, `@charivo/*`, the layers above |
 
 `src/director/boundary.test.ts` enforces the Director's rule only; the other two
 rows are convention. The Director uses the global
@@ -155,7 +260,9 @@ rows are convention. The Director uses the global
 
 **All four inputs are sources.** Two are passed in as `sources`, typed so they
 can emit only `chat` and `agent` events: the chat box (`createPushSource()`) and
-the scripted viewers emit chat, and the scripted game events emit agent events. Two are created
+the scripted viewers emit chat, and the scripted game events and the live game
+source (`createCharivoGameSource`, see [Mock Game Brain](#mock-game-brain)) emit
+agent events. Two are created
 by the Director itself and emit internal events: the idle timer (`idle`, 3 s after
 a drain finds nothing to say) and the segment scheduler (`segment`, at each
 segment start). The Director starts every source on `start()` and stops each one
@@ -199,9 +306,9 @@ reload.
 | --- | --- | --- | --- |
 | Ending cue | -1 (lowest) | never | no |
 | Segment cue | 4 | never | no |
-| Super chat, or `high` agent event | 3 | empty; queue full (a repeat viewer or source is not limited) | chat never; agent after 30 s |
-| Chat, or `normal` agent event | 2 | empty; same viewer or source within 10 s; queue full | chat never; agent after 30 s |
-| `low` agent event | 1 | as `normal` | after 30 s |
+| Super chat, or `high` agent event | 3 | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
+| Chat, or `normal` agent event | 2 | empty; agent event past its own deadline; same viewer or source within 10 s; queue full | chat never; agent at its deadline, at most 30 s |
+| `low` agent event | 1 | as `normal` | at its deadline, at most 30 s |
 | Idle filler | 0 | anything is playing or waiting | n/a |
 
 The queue holds at most five chats and three agent events. Equal priorities are
@@ -213,7 +320,7 @@ discards queued idle filler. The ending cue ranks last: once it is accepted, new
 chat and agent events are ignored (`show-ending`), what was already queued is
 spoken first, and the show finishes when the ending line settles.
 
-**Typed inputs.** The brain takes three kinds of input, so no text has to carry
+**Typed inputs.** The brain takes three kinds of input (plus a silent variant of `event`), so no text has to carry
 a tag and the character's prompt needs no protocol (`src/director/line-input.ts`
 builds them):
 
@@ -232,6 +339,10 @@ one line and length capped, because they come from outside the show. The route
 is Gemini, which folds every system message into its system instruction, so
 the app creates the LLM manager with `directionRole: "user"` and a direction
 reaches the model as a user turn (see the [LLM guide](../../docs/guide/llm.md)).
+
+- `{ kind: "event", source: "game", text, respond: "silent", history: { replaceKey: "game:state" } }`:
+  the game's `context`. It is stored, replacing the previous state, and never
+  starts a reply or a line.
 
 **The cue-echo review.** The brain hands `review` the reply and a snapshot of
 the request's `direction` entries before anything is shown or spoken
@@ -269,14 +380,18 @@ skill agent <-- commands (LLM tools) ----------------- brain
 skill agent --- async results, as events --> Director
 ```
 
-Two parts are **not built**: the command arrow (the talker delegating work to an
-agent through LLM tools) and a real agent. The scripted game events stand in for
-an agent's event arrow only.
+Two parts are **not built**: the command arrow from the talker (the talker
+delegating work to an agent through LLM tools) and a real agent. The mock game
+builds the other two arrows: its events reach the Director, and the operator
+(not the talker) starts and cancels its tasks over an A2A-shaped control plane
+(see [Mock Game Brain](#mock-game-brain)). The game is a fixed fake.
 
 ### Where this could go
 
-- **A2A.** An A2A adapter would be one more event source (agent messages in) plus
-  tools (commands out). Nothing in the Director would change. Not built.
+- **A2A.** The mock builds a hand-written, A2A-shaped control plane and an event
+  source. Still missing: the official SDK and a conformant client (streaming,
+  push), a real game agent, and the talker issuing commands through LLM tools.
+  Nothing in the Director would change.
 - **An event loop, not a graph workflow.** The Director reacts to events in
   continuous time and can be interrupted mid-line. A graph workflow models
   discrete steps, which fits inside a skill agent but not the show loop.

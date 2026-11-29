@@ -27,6 +27,7 @@ import {
   createCharivoCascadePort,
   type CharivoCascadePort,
 } from "../../adapters/charivo-cascade-port";
+import { createCharivoGameSource } from "../../adapters/charivo-game-source";
 import {
   createDirector,
   createPushSource,
@@ -36,6 +37,7 @@ import {
 } from "../../director";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import {
+  HARU_AFFECT_MAP,
   HARU_CHARACTER,
   HARU_EXPRESSION_DESCRIPTIONS,
   HARU_GAZE_ORIGIN,
@@ -48,6 +50,7 @@ import { reviewReply } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
 import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../lib/show-plan";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
+import type { GameBridge } from "./useGameLink";
 
 export type ShowLifecycle = "idle" | "starting" | "running" | "stopping";
 
@@ -56,6 +59,7 @@ export type CharacterStatus = "speaking" | "thinking" | "idle" | "failed";
 /** What one run of the setup effect built; replaced whole on a remount. */
 interface Session {
   brain: ConversationBrain;
+  body: Charivo;
   tts: BuiltInTTSManager;
   port: CharivoCascadePort;
 }
@@ -87,8 +91,11 @@ export interface VtuberShow {
 
 export function useVtuberShow({
   canvasContainerRef,
+  game,
 }: {
   canvasContainerRef: RefObject<HTMLDivElement | null>;
+  /** Must be the same object across renders, as useGameLink's bridge is. */
+  game: GameBridge;
 }): VtuberShow {
   const [portReady, setPortReady] = useState(false);
   const [lifecycle, setLifecycleState] = useState<ShowLifecycle>("idle");
@@ -242,6 +249,7 @@ export function useVtuberShow({
           tts,
           character: HARU_CHARACTER,
         });
+        instance.setAffectMap(HARU_AFFECT_MAP);
         charivo = instance;
         port = createCharivoCascadePort(brain);
 
@@ -276,14 +284,18 @@ export function useVtuberShow({
         });
         // The bus event is a selection, not confirmation that the renderer
         // played it.
-        instance.on("avatar:expression", ({ expressionId }) => {
-          console.log("[avatar] expression selected:", expressionId);
+        instance.on("avatar:expression", ({ expressionId, source }) => {
+          console.log(
+            "[avatar] expression selected:",
+            expressionId,
+            `(source: ${source ?? "app"})`,
+          );
         });
         instance.on("avatar:motion", ({ group, index }) => {
           console.log("[avatar] motion selected:", `${group}[${index}]`);
         });
 
-        sessionRef.current = { brain, tts, port };
+        sessionRef.current = { brain, body: instance, tts, port };
         setNeedsReload(false);
         setError(null);
         setPortReady(true);
@@ -370,10 +382,17 @@ export function useVtuberShow({
           FAKE_VIEWER_SCRIPT,
           () => scriptedViewersRef.current,
         ),
+        // The offline fallback: paused while the live game is connected.
         createScriptedSource(
           FAKE_GAME_EVENT_SCRIPT,
-          () => scriptedGameEventsRef.current,
+          () => scriptedGameEventsRef.current && !game.isConnected(),
         ),
+        createCharivoGameSource({
+          feed: game,
+          brain: session.brain,
+          body: session.body,
+          report: game.report,
+        }),
       ],
     });
     directorRef.current = director;
@@ -395,7 +414,7 @@ export function useVtuberShow({
     // the listener above rather than left marked running.
     setLifecycle("running");
     director.start();
-  }, [checkUsable, releaseDirector, setLifecycle]);
+  }, [checkUsable, game, releaseDirector, setLifecycle]);
 
   const stopShow = useCallback(async () => {
     const director = directorRef.current;

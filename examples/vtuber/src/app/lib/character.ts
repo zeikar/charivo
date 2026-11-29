@@ -1,4 +1,4 @@
-import type { Character } from "@charivo/core";
+import type { AffectMap, Character } from "@charivo/core";
 
 export const HARU_CHARACTER: Character = {
   id: "Haru",
@@ -35,6 +35,16 @@ export const HARU_EXPRESSION_DESCRIPTIONS: Record<string, string> = {
   F06: "surprised",
   F07: "shy, blushing",
   F08: "unimpressed, deadpan",
+};
+
+// The game sends a semantic label and this maps it to Haru's faces, using the
+// meanings above, so the game never names an expression id. A label missing
+// here resolves to nothing: the line is still queued, with no reflex.
+export const HARU_AFFECT_MAP: AffectMap = {
+  happy: [{ expressionId: "F01" }, { expressionId: "F02", minIntensity: 0.8 }],
+  surprised: { expressionId: "F06" },
+  sad: { expressionId: "F04" },
+  angry: { expressionId: "F03" },
 };
 
 // Established the same way as the expressions above: every motion was played

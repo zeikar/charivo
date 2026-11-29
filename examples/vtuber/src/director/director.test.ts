@@ -508,6 +508,83 @@ describe("createDirector: log", () => {
     });
   });
 
+  it("drops an agent event whose own expiresAt falls inside the line in flight", async () => {
+    const { director, chat, agents, port, log } = setup({
+      port: { durationMs: 20_000 },
+    });
+    director.start();
+
+    chat.push(say("mika"));
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Found diamonds.",
+      priority: "normal",
+      expiresAt: 10_000,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(inputs(port)).toEqual([chatIn("mika", "hi from mika")]);
+    expect(log).toContainEqual({
+      kind: "line-dropped",
+      at: 20_000,
+      line: expect.objectContaining({
+        input: eventIn("game", "Found diamonds."),
+        expiresAt: 10_000,
+      }),
+      reason: "stale",
+    });
+  });
+
+  it("speaks an agent event whose own expiresAt falls after the line in flight", async () => {
+    const { director, chat, agents, port } = setup({
+      port: { durationMs: 20_000 },
+    });
+    director.start();
+
+    chat.push(say("mika"));
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Found diamonds.",
+      priority: "normal",
+      expiresAt: 25_000,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(inputs(port)).toEqual([
+      chatIn("mika", "hi from mika"),
+      eventIn("game", "Found diamonds."),
+    ]);
+  });
+
+  it("ignores a high agent event already past its expiresAt during idle filler without interrupting", async () => {
+    const { director, agents, port, log } = setup({
+      port: { durationMs: 10_000 },
+    });
+    director.start();
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(director.getSnapshot().inFlight?.source).toBe("idle");
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boss appeared.",
+      priority: "high",
+      expiresAt: 5_999,
+    });
+
+    expect(port.interruptCalls).toBe(0);
+    expect(director.getSnapshot().counters.eventsIgnored).toBe(1);
+    expect(log).toContainEqual({
+      kind: "decision",
+      at: 6_000,
+      event: expect.objectContaining({ kind: "agent", priority: "high" }),
+      decision: { kind: "ignore", reason: "expired" },
+    });
+    expect(director.getSnapshot().queue).toEqual([]);
+  });
+
   it("arms the idle timer once a drain drops the only queued line as stale", async () => {
     const { director, chat, agents, port } = setup({
       port: { durationMs: 20_000 },
@@ -759,6 +836,37 @@ describe("createDirector: backoff after a failed line", () => {
     // b completed, so c follows at the minimum interval.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(starts(port)).toEqual([0, 6_000, 8_000]);
+  });
+
+  it("applies the backoff once: an urgent event after the filler that consumed it is judged by the minimum interval", async () => {
+    const { director, chat, agents, port } = setup({
+      port: {
+        durationMs: (index) => (index === 0 ? 10 : 10_000),
+        respond: (call) =>
+          call.index === 0
+            ? { status: "failed", text: "", error: "HTTP 503" }
+            : { status: "completed", text: `Reply ${call.index + 1}.` },
+      },
+      config: { ...pacing, idleAfterMs: 1_000 },
+    });
+    director.start();
+
+    chat.push(say("a"));
+    await vi.advanceTimersByTimeAsync(6_000);
+    // The filler started at the end of the backoff and is still playing.
+    expect(director.getSnapshot().inFlight?.source).toBe("idle");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // The filler started at 6,000, so a replacement may start at 8,000.
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boss appeared.",
+      priority: "high",
+      expiresAt: 8_500,
+    });
+
+    expect(port.interruptCalls).toBe(1);
   });
 
   it("holds idle filler to the backoff too", async () => {

@@ -12,8 +12,9 @@ does an app that feeds it from several sources do that? See
 
 It runs a scripted ten-minute livestream on its own. A Live2D character (Haru)
 opens the show, moves through topics, answers a mock viewer chat, reacts to
-scripted game events, fills quiet moments, and says goodbye. A Director panel
-shows each decision as it is made.
+game events, fills quiet moments, and says goodbye. The game events are
+scripted by default; an optional mock game, a separate loopback process, can
+supply them live. A Director panel shows each decision as it is made.
 
 It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
 
@@ -32,6 +33,9 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   [text-driven director](./avatar.md#text-driven-director) picks the expression
   and motion from that line with a second LLM call, so a failed classification
   does not stop the line
+- A mock game process that feeds the show over a WebSocket (a reflex on the
+  face, then a paced line, plus silent state context) and takes level tasks
+  over a hand-written, A2A-shaped JSON-RPC control plane
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,
@@ -51,6 +55,21 @@ line. The brain's `review` receives the reply together with the request's
 stage directions, and a reply that repeats one verbatim throws, so the line
 fails and nothing is spoken. See [LLM](./llm.md) for the brain and
 [Architecture](./architecture.md) for the body.
+
+With the mock game on, game messages enter through a source:
+
+```text
+game process --notify--> game source --> reflex on the face (body.react)
+                                     \--> agent event --> Director --> line
+game process --context-> game source --> silent history (replace by key)
+operator (panel) --SendMessage / GetTask / CancelTask--> game process
+```
+
+A `notify` shows its reflex even when the Director ignores the event, and a
+`context` never becomes a line. The control plane is A2A-shaped, not
+conformant: no streaming, and no SDK. See
+[Mock Game Brain](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#mock-game-brain)
+in the README for the protocol, the deadline rule and the reasons.
 
 ## Package List
 
@@ -75,6 +94,10 @@ The only server route is chat:
   are capped. It has no authentication and no rate limiting. It serves two
   callers, the talker and the avatar classifier, and neither sends tools
 
+The mock game is not a route. It is a separate Node process on
+`127.0.0.1:3003` (`pnpm --filter ./examples/vtuber game`) that the browser
+reaches directly, and it accepts only the app's own origin.
+
 Because the route is unauthenticated and the show makes requests without anyone
 typing, the `dev` and `start` scripts both pass `--hostname 127.0.0.1`. Do not expose the app on a
 network or deploy it as it is.
@@ -94,6 +117,10 @@ in the README.
   for the portable Director, its policy, and its tests
 - [`examples/vtuber/src/adapters/charivo-cascade-port.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-cascade-port.ts)
   for how a settled brain turn becomes the end of a line
+- [`examples/vtuber/src/game/`](https://github.com/zeikar/charivo/tree/main/examples/vtuber/src/game)
+  for the mock game: protocol, fake game, and A2A-shaped control plane
+- [`examples/vtuber/src/adapters/charivo-game-source.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-game-source.ts)
+  for how a game message becomes a reflex, a line, or silent context
 - [`examples/vtuber/src/app/hooks/useVtuberShow.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/app/hooks/useVtuberShow.ts)
   for the wiring
 
@@ -101,7 +128,7 @@ Two sections of the README matter beyond this app:
 
 - [Architecture](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#architecture)
   maps the Director, through the brain, onto a talker plus skill agents, and
-  says what is not built
+  says what is not built and what the mock game builds
 - [Findings: non-user input](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#findings-non-user-input)
   records what feeding a character stage directions cost before typed inputs,
   and which API now answers each of the three findings: typed inputs, the
@@ -120,6 +147,15 @@ pnpm --filter ./examples/vtuber dev
 
 Then open `http://127.0.0.1:3002` and press Start. The show spends the key
 unattended until its ending segment, at least ten minutes in.
+
+To use the mock game, run it in a second terminal. It needs no key:
+
+```bash
+pnpm --filter ./examples/vtuber game
+```
+
+Then turn on Live game in the Director panel and start a level there. Node
+22.13 or newer is required; the script uses `--experimental-strip-types`.
 
 ## When To Use It
 

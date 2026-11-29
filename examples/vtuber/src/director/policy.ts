@@ -55,6 +55,11 @@ export interface PolicyView {
   inFlightSource: LineSource | null;
   /** Lines waiting in the speech queue, per source. */
   pending: Readonly<Record<LineSource, number>>;
+  /**
+   * The earliest time the pacing rules let any line start (the last start plus
+   * the line interval, or the failure backoff); -Infinity when none applies.
+   */
+  earliestStartAt: number;
   /** Last accepted chat time, per viewer. */
   lastChatAt: ReadonlyMap<string, number>;
   /** Last accepted agent event time, per agent `source`. */
@@ -128,6 +133,19 @@ function decideAgent(
   config: DirectorConfig,
 ): Decision {
   if (isBlank(event.text)) return { kind: "ignore", reason: "empty" };
+  const deadline =
+    typeof event.expiresAt === "number" && Number.isFinite(event.expiresAt)
+      ? event.expiresAt
+      : null;
+  // The queue drops a line once `expiresAt < now`. An event whose deadline
+  // falls before the earliest permitted start would be dropped unspoken, so it
+  // is ignored here: cutting idle speech for it would leave only silence.
+  if (
+    deadline !== null &&
+    deadline < Math.max(view.now, view.earliestStartAt)
+  ) {
+    return { kind: "ignore", reason: "expired" };
+  }
   const high = event.priority === "high";
   if (
     !high &&
@@ -145,7 +163,7 @@ function decideAgent(
     input: agentEventInput(event.source, event.text),
     createdAt: view.now,
     // An event is about a moment in the world; once old it is no longer news.
-    expiresAt: view.now + config.agentMaxAgeMs,
+    expiresAt: Math.min(deadline ?? Infinity, view.now + config.agentMaxAgeMs),
   };
   return high ? urgent(line, view, config) : { kind: "enqueue", line };
 }
