@@ -39,6 +39,8 @@ export interface GameNotifyMessage {
   text: string;
   /** A semantic label; the show maps it to a face. */
   affectHint?: string;
+  /** `false`: the face only, no spoken line. Needs an `affectHint`. */
+  speak?: false;
 }
 
 export type GameMessage = GameContextMessage | GameNotifyMessage;
@@ -114,6 +116,12 @@ export function parseGameFrame(raw: string): GameFrameResult {
     ) {
       return fail("affectHint must match ^[a-z][a-z-]{0,23}$");
     }
+    if (frame.speak !== undefined && frame.speak !== false) {
+      return fail("speak must be false when present");
+    }
+    if (frame.speak === false && frame.affectHint === undefined) {
+      return fail("speak false needs an affectHint");
+    }
     const message: GameNotifyMessage = {
       type: "notify",
       id: frame.id,
@@ -123,6 +131,7 @@ export function parseGameFrame(raw: string): GameFrameResult {
       text,
     };
     if (frame.affectHint !== undefined) message.affectHint = frame.affectHint;
+    if (frame.speak === false) message.speak = false;
     return { success: true, message };
   }
 

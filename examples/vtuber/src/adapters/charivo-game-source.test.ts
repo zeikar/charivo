@@ -434,6 +434,17 @@ describe("the line a notify becomes", () => {
     );
   });
 
+  it("shows only the face for a reaction-only notify, even with nothing queued", async () => {
+    const stage = setup({ durationMs: 1_000 });
+    const emitted = startAlone(stage);
+
+    stage.hand.deliver(notify({ affectHint: "angry", speak: false }));
+
+    expect(stage.spy.calls).toEqual(["play:F03"]);
+    expect(emitted).toEqual([]);
+    expect(stage.reports).toMatchObject([{ kind: "reflex", affect: "angry" }]);
+  });
+
   it("still shows the reflex when the Director ignores the event", async () => {
     const stage = setup({ durationMs: 5_000 });
     const { entries } = startDirector(stage);

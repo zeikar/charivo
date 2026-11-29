@@ -16,8 +16,8 @@ const ALLOWED = "http://127.0.0.1:3002";
 const servers: GameServer[] = [];
 const sockets: WebSocket[] = [];
 
-async function start() {
-  const server = createGameServer({ port: 0, tickMs: 5 });
+async function start(tickMs = 5) {
+  const server = createGameServer({ port: 0, tickMs });
   servers.push(server);
   const address = await server.listen();
   return { address, base: `http://127.0.0.1:${address.port}` };
@@ -129,6 +129,29 @@ describe("game server", () => {
       if (parsed.success) types.add(parsed.message.type);
     }
     expect(types).toEqual(new Set(["context", "notify"]));
+  });
+
+  it("sends the canceled-state frame when a level is canceled", async () => {
+    // No tick can fire during the test, so only the cancel itself can send.
+    const { address, base } = await start(60_000);
+    const client = connect(address.port);
+    await client.opened;
+    const started = await taskOf(await startLevel(base, 1));
+    expect(client.frames).toEqual([]);
+    const canceled = await taskOf(
+      await rpc(base, "CancelTask", { id: started.id }),
+    );
+    expect(canceled.status.state).toBe("TASK_STATE_CANCELED");
+    // The two connections are read independently, so wait for the frame.
+    await until(() => client.frames.length === 1);
+    const frame = parseGameFrame(client.frames[0] ?? "");
+    expect(frame).toMatchObject({
+      success: true,
+      message: { type: "context" },
+    });
+    if (frame.success) {
+      expect(frame.message.text.toLowerCase()).toContain("canceled");
+    }
   });
 
   it("sends nothing from an ended level to a socket connected afterwards", async () => {

@@ -36,6 +36,7 @@ export function createGameServer(options: GameServerOptions): GameServer {
   const brain = createGameBrain({
     now: () => Date.now(),
     newTaskId: () => randomUUID(),
+    onMessage: (message) => broadcast(JSON.stringify(message)),
   });
   const sockets = new Set<WebSocket>();
   const wss = new WebSocketServer({

@@ -838,6 +838,37 @@ describe("createDirector: backoff after a failed line", () => {
     expect(starts(port)).toEqual([0, 6_000, 8_000]);
   });
 
+  it("applies the backoff once: an urgent event after the filler that consumed it is judged by the minimum interval", async () => {
+    const { director, chat, agents, port } = setup({
+      port: {
+        durationMs: (index) => (index === 0 ? 10 : 10_000),
+        respond: (call) =>
+          call.index === 0
+            ? { status: "failed", text: "", error: "HTTP 503" }
+            : { status: "completed", text: `Reply ${call.index + 1}.` },
+      },
+      config: { ...pacing, idleAfterMs: 1_000 },
+    });
+    director.start();
+
+    chat.push(say("a"));
+    await vi.advanceTimersByTimeAsync(6_000);
+    // The filler started at the end of the backoff and is still playing.
+    expect(director.getSnapshot().inFlight?.source).toBe("idle");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // The filler started at 6,000, so a replacement may start at 8,000.
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boss appeared.",
+      priority: "high",
+      expiresAt: 8_500,
+    });
+
+    expect(port.interruptCalls).toBe(1);
+  });
+
   it("holds idle filler to the backoff too", async () => {
     const { director, chat, port } = setup({
       port: firstFails,

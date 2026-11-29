@@ -58,6 +58,18 @@ describe("parseGameFrame: accepted frames", () => {
     expect(parse(notify)).toEqual({ success: true, message: notify });
   });
 
+  it("round-trips a reaction-only notify", () => {
+    const silent = { ...notify, speak: false };
+    expect(parse(silent)).toEqual({ success: true, message: silent });
+  });
+
+  it("rejects speak other than false, and speak false without an affectHint", () => {
+    expect(parse({ ...notify, speak: true }).success).toBe(false);
+    expect(parse({ ...notify, speak: "no" }).success).toBe(false);
+    const { affectHint: _omit, ...bare } = notify;
+    expect(parse({ ...bare, speak: false }).success).toBe(false);
+  });
+
   it("round-trips a notify without an affectHint", () => {
     const { affectHint: _omit, ...bare } = notify;
 

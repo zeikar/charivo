@@ -116,6 +116,15 @@ describe("parseTask", () => {
     expect(result.success).toBe(false);
   });
 
+  it.each([
+    "TASK_STATE_SUBMITTED",
+    "TASK_STATE_FAILED",
+    "TASK_STATE_INPUT_REQUIRED",
+    "TASK_STATE_AUTH_REQUIRED",
+  ])("rejects %s, which the mock never emits", (state) => {
+    expect(parseTask({ ...task, status: { state } }).success).toBe(false);
+  });
+
   it("rejects a missing id", () => {
     const { id: _id, ...rest } = task;
     expect(parseTask(rest).success).toBe(false);
@@ -201,12 +210,8 @@ describe("parseAgentCard", () => {
 
 describe("isTerminalTaskState", () => {
   it.each<[A2ATaskState, boolean]>([
-    ["TASK_STATE_SUBMITTED", false],
     ["TASK_STATE_WORKING", false],
-    ["TASK_STATE_INPUT_REQUIRED", false],
-    ["TASK_STATE_AUTH_REQUIRED", false],
     ["TASK_STATE_COMPLETED", true],
-    ["TASK_STATE_FAILED", true],
     ["TASK_STATE_CANCELED", true],
     ["TASK_STATE_REJECTED", true],
   ])("%s -> %s", (state, expected) => {

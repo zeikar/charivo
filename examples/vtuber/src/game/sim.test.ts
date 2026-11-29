@@ -40,11 +40,12 @@ describe("createGameSim", () => {
     }
   });
 
-  it("carries four notification drafts with mixed urgencies, TTLs, and hints", () => {
+  it("carries five notification drafts with mixed urgencies, TTLs, and hints", () => {
     const drafts = playLevel(1).flatMap((beat) =>
       beat.notification ? [beat.notification] : [],
     );
-    expect(drafts).toHaveLength(4);
+    expect(drafts).toHaveLength(5);
+    expect(drafts.filter((draft) => draft.speak === false)).toHaveLength(1);
     expect(new Set(drafts.map((draft) => draft.urgency)).size).toBeGreaterThan(
       1,
     );

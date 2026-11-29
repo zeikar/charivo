@@ -7,6 +7,8 @@ export interface GameNotificationDraft {
   ttlMs: number;
   text: string;
   affectHint?: string;
+  /** `false` asks for the face only; the show says nothing. */
+  speak?: false;
 }
 
 export interface GameBeat {
@@ -34,7 +36,8 @@ const LIVES = [3, 3, 2, 2, 2, 1, 1, 1];
 
 type DraftOf = (name: string) => GameNotificationDraft;
 
-// Beat index -> draft. Four beats speak; the rest only update the state.
+// Beat index -> draft. Four beats speak, one only reacts; the rest only update
+// the state.
 const DRAFTS: Record<number, DraftOf> = {
   1: (name) => ({
     urgency: "low",
@@ -46,6 +49,13 @@ const DRAFTS: Record<number, DraftOf> = {
     ttlMs: 4_000,
     text: `A boss jumps out of the ${name}!`,
     affectHint: "surprised",
+  }),
+  4: () => ({
+    urgency: "normal",
+    ttlMs: 8_000,
+    text: "The boss is still on our tail.",
+    affectHint: "angry",
+    speak: false,
   }),
   5: () => ({
     urgency: "normal",
@@ -97,7 +107,7 @@ export function createGameSim(): GameSim {
       const name = LEVEL_NAMES[level - 1] ?? `Level ${level}`;
       const draft = DRAFTS[index];
       const beat: GameBeat = {
-        stateText: `Level ${level} (${name}), beat ${index + 1} of ${BEAT_COUNT}. Lives: ${LIVES[index]}. Score: ${(index + 1) * 100}.`,
+        stateText: `Level ${level} (${name}), beat ${index + 1} of ${BEAT_COUNT}. Lives: ${LIVES[index]}. Score: ${(index + 1) * 100}.${finished ? " The level is complete." : ""}`,
         progress: {
           index,
           total: BEAT_COUNT,

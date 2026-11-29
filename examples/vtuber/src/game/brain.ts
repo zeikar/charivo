@@ -39,6 +39,8 @@ const START_COMMAND = /^start level ([1-3])$/;
 export interface GameBrainOptions {
   now: () => number;
   newTaskId: () => string;
+  /** Called for a message sent outside tick(), before handleRpc returns. */
+  onMessage: (message: GameMessage) => void;
 }
 
 export interface GameBrain {
@@ -178,6 +180,13 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
         }
         sim.stop();
         workingTaskId = undefined;
+        // The socket stays open after a cancel, so without this the show
+        // would keep the last live beat as the game's current state.
+        options.onMessage({
+          type: "context",
+          key: GAME_CONTEXT_KEY,
+          text: "The level was canceled. No level is running.",
+        });
         setStatus(task, "TASK_STATE_CANCELED", "Level canceled");
         return rpcResult(id, task);
       }

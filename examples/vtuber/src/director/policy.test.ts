@@ -34,6 +34,7 @@ function view(overrides: Partial<PolicyView> = {}): PolicyView {
     lineId: "line-1",
     inFlightSource: null,
     pending: { chat: 0, agent: 0, idle: 0, segment: 0 },
+    earliestStartAt: -Infinity,
     lastChatAt: new Map(),
     lastAgentAt: new Map(),
     lastInterruptAt: null,
@@ -408,6 +409,28 @@ describe("decide: agent events", () => {
       expect(
         decide(agent({ priority: "high", expiresAt: NOW - 1 }), idle, config),
       ).toEqual({ kind: "ignore", reason: "expired" });
+    });
+
+    it("ignores a high event whose deadline is before the earliest start, instead of cutting idle filler", () => {
+      const idle = view({
+        inFlightSource: "idle",
+        earliestStartAt: NOW + 5_000,
+      });
+
+      expect(
+        decide(
+          agent({ priority: "high", expiresAt: NOW + 4_000 }),
+          idle,
+          config,
+        ),
+      ).toEqual({ kind: "ignore", reason: "expired" });
+      expect(
+        decide(
+          agent({ priority: "high", expiresAt: NOW + 5_000 }),
+          idle,
+          config,
+        ).kind,
+      ).toBe("interrupt");
     });
 
     it("reports expired before the cooldown and the queue cap", () => {

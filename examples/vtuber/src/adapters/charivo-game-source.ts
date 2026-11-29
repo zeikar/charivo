@@ -144,6 +144,10 @@ export function createCharivoGameSource({
       });
     }
 
+    // The game asked for the face only; no event, so the Director's pacing
+    // cannot turn it into a line.
+    if (message.speak === false) return;
+
     run.emit({
       kind: "agent",
       source: GAME_EVENT_SOURCE,

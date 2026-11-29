@@ -19,22 +19,19 @@ export const A2A_TASK_NOT_FOUND = -32001;
 export const A2A_TASK_NOT_CANCELABLE = -32002;
 export const A2A_VERSION_NOT_SUPPORTED = -32009;
 
+// Only the states the mock emits, so every task a client accepts is one the
+// panel can resolve.
 const TASK_STATES = [
-  "TASK_STATE_SUBMITTED",
   "TASK_STATE_WORKING",
   "TASK_STATE_COMPLETED",
-  "TASK_STATE_FAILED",
   "TASK_STATE_CANCELED",
-  "TASK_STATE_INPUT_REQUIRED",
   "TASK_STATE_REJECTED",
-  "TASK_STATE_AUTH_REQUIRED",
 ] as const;
 
 export type A2ATaskState = (typeof TASK_STATES)[number];
 
 const TERMINAL_STATES: readonly A2ATaskState[] = [
   "TASK_STATE_COMPLETED",
-  "TASK_STATE_FAILED",
   "TASK_STATE_CANCELED",
   "TASK_STATE_REJECTED",
 ];

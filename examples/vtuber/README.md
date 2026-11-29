@@ -101,13 +101,14 @@ One JSON object per text frame; frames from the show are ignored.
 | Message | Fields | Limits |
 | --- | --- | --- |
 | `context` | `type`, `key`, `text` | `key` is `state`, the one key the mock has |
-| `notify` | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$` |
+| `notify` | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
 
 `text` is flattened to one line and must be 1 to 180 code points, so the longest
 text, fully escaped by the event projection, fits one history slot. A frame over
 4,096 characters, invalid JSON, an unknown `type`, or a field out of range is
 rejected and shown in the panel. The game sends only to sockets connected at
-that moment and repeats its state as `context` on every beat, so a show that
+that moment and repeats its state as `context` on every beat (the last beat says the level is
+complete; a cancel sends one more saying no level is running), so a show that
 starts mid-level learns the state within one beat.
 
 **What each message becomes** (`src/adapters/charivo-game-source.ts`, a
@@ -118,7 +119,8 @@ starts mid-level learns the state within one beat.
   from the affect hint, intensity from the urgency), then emits an agent event
   that the Director queues, paces, ignores or drops like any other. The reflex
   shows even when the Director ignores the event; it never takes the floor and
-  makes no LLM request.
+  makes no LLM request. With `speak: false` the adapter stops after the reflex
+  and emits no event, so the game can ask for a reaction without a line.
 - `context`: a silent `brain.submit` with `respond: "silent"` and
   `history: { replaceKey: "game:state" }`. It replaces the previous state in
   history and never becomes a line.
@@ -130,8 +132,9 @@ starts mid-level learns the state within one beat.
 **The deadline.** A notification expires at `sentAt + ttlMs`, never later than
 `now + ttlMs`. Past it, the adapter drops the message: no reflex, no line. The
 reflex hold is limited to the time left. The event carries the deadline as
-`expiresAt`; the Director checks it again (an event already past it is ignored as
-`expired`, before it can interrupt idle speech) and the queued line keeps it, so a
+`expiresAt`; the Director checks it again (an event past it, or one whose deadline falls
+before the pacing rules allow any line to start, is ignored as `expired`,
+before it can interrupt idle speech) and the queued line keeps it, so a
 line that waits too long is dropped as stale. Both processes run on one machine,
 so `sentAt` and the browser's clock are the same clock.
 
@@ -303,7 +306,7 @@ reload.
 | --- | --- | --- | --- |
 | Ending cue | -1 (lowest) | never | no |
 | Segment cue | 4 | never | no |
-| Super chat, or `high` agent event | 3 | empty; agent event past its own deadline (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
+| Super chat, or `high` agent event | 3 | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
 | Chat, or `normal` agent event | 2 | empty; agent event past its own deadline; same viewer or source within 10 s; queue full | chat never; agent at its deadline, at most 30 s |
 | `low` agent event | 1 | as `normal` | at its deadline, at most 30 s |
 | Idle filler | 0 | anything is playing or waiting | n/a |

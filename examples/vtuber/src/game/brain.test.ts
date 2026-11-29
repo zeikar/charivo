@@ -14,13 +14,16 @@ import {
 } from "./a2a";
 import { createGameBrain } from "./brain";
 import { GAME_CONTEXT_KEY, parseGameFrame } from "./protocol";
+import type { GameMessage } from "./protocol";
 
 function setup() {
   let clock = 1_700_000_000_000;
   let counter = 0;
+  const published: GameMessage[] = [];
   const brain = createGameBrain({
     now: () => clock,
     newTaskId: () => `task-${++counter}`,
+    onMessage: (message) => published.push(message),
   });
   let rpcId = 0;
   const call = (method: string, params?: unknown, version = "1.0") =>
@@ -38,6 +41,7 @@ function setup() {
     });
   return {
     brain,
+    published,
     call,
     send,
     advance: (ms: number) => {
@@ -104,10 +108,55 @@ describe("the task lifecycle", () => {
     brain.tick();
     const task = taskOf(call("CancelTask", { id }));
     expect(task.status.state).toBe("TASK_STATE_CANCELED");
-    expect(brain.tick()).toEqual([]);
     expect(taskOf(call("GetTask", { id })).status.state).toBe(
       "TASK_STATE_CANCELED",
     );
+  });
+
+  it("publishes a terminal context while handling the cancel, once", () => {
+    const { send, call, brain, published } = setup();
+    const { id } = taskOf(send("start level 1"));
+    brain.tick();
+    expect(published).toEqual([]);
+    call("CancelTask", { id });
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      type: "context",
+      key: GAME_CONTEXT_KEY,
+    });
+    expect(published[0].text.toLowerCase()).toContain("canceled");
+    expect(brain.tick()).toEqual([]);
+    expect(published).toHaveLength(1);
+  });
+
+  it("still publishes it when a new level starts before the next tick", () => {
+    const { send, call, brain, published } = setup();
+    const { id } = taskOf(send("start level 1"));
+    brain.tick();
+    call("CancelTask", { id });
+    send("start level 2");
+    expect(published).toHaveLength(1);
+    expect(brain.tick()[0]).toMatchObject({ type: "context" });
+  });
+
+  it("publishes nothing for a refused cancel", () => {
+    const { send, call, published } = setup();
+    const { id } = taskOf(send("start level 1"));
+    call("CancelTask", { id });
+    call("CancelTask", { id });
+    expect(published).toHaveLength(1);
+  });
+
+  it("says the level completed in the final beat's context", () => {
+    const { send, brain } = setup();
+    send("start level 1");
+    let last = "";
+    for (let i = 0; i < 8; i += 1) {
+      for (const message of brain.tick()) {
+        if (message.type === "context") last = message.text;
+      }
+    }
+    expect(last.toLowerCase()).toContain("complete");
   });
 
   it("allows a new level after the previous one ended", () => {
@@ -154,6 +203,7 @@ describe("tick", () => {
     expect(notifies.map((n) => n.id)).toEqual([
       `${id}:1`,
       `${id}:3`,
+      `${id}:4`,
       `${id}:5`,
       `${id}:7`,
     ]);
@@ -184,7 +234,7 @@ describe("tick", () => {
     const ids = (messages: typeof first) =>
       messages.flatMap((m) => (m.type === "notify" ? [m.id] : []));
     expect(texts(second)).toEqual(texts(first));
-    expect(ids(first)).toHaveLength(4);
+    expect(ids(first)).toHaveLength(5);
     expect(ids(first).filter((id) => ids(second).includes(id))).toEqual([]);
   });
 });

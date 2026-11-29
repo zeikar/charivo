@@ -115,6 +115,7 @@ export function createDirector({
       lineId: `line-${nextLineNumber}`,
       inFlightSource: inFlight?.source ?? null,
       pending: queue.pendingCounts(now),
+      earliestStartAt: earliestStart(),
       lastChatAt,
       lastAgentAt,
       lastInterruptAt,
@@ -226,6 +227,9 @@ export function createDirector({
     idleTimer.cancel();
     inFlight = line;
     lastStartAt = now;
+    // This start consumed the backoff; only the new line's result may set it
+    // again, or the policy would apply it a second time to a line in flight.
+    lastLineFailed = false;
     log({ kind: "line-start", at: now, line });
     // The port should always resolve, but it is app code: a throw or a
     // rejection must not leave this line in flight forever, so either one
