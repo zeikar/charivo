@@ -17,6 +17,13 @@ export interface AgentEvent {
   source: string;
   text: string;
   priority: AgentPriority;
+  /**
+   * When the news goes stale, as absolute epoch ms on the Director's clock.
+   * Past it the event is ignored; otherwise it is the queued line's deadline,
+   * never later than `agentMaxAgeMs` from now. Without one, only that cap
+   * applies.
+   */
+  expiresAt?: number;
 }
 
 /** The idle timer fired. */
@@ -75,7 +82,8 @@ export type IgnoreReason =
   | "source-cooldown"
   | "queue-full"
   | "not-silent"
-  | "show-ending";
+  | "show-ending"
+  | "expired";
 
 export type Decision =
   | { kind: "ignore"; reason: IgnoreReason }

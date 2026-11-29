@@ -128,6 +128,15 @@ function decideAgent(
   config: DirectorConfig,
 ): Decision {
   if (isBlank(event.text)) return { kind: "ignore", reason: "empty" };
+  const deadline =
+    typeof event.expiresAt === "number" && Number.isFinite(event.expiresAt)
+      ? event.expiresAt
+      : null;
+  // The queue drops a line once `expiresAt < now`; the same rule here keeps a
+  // stale event from interrupting idle speech for a line that would be dropped.
+  if (deadline !== null && deadline < view.now) {
+    return { kind: "ignore", reason: "expired" };
+  }
   const high = event.priority === "high";
   if (
     !high &&
@@ -145,7 +154,7 @@ function decideAgent(
     input: agentEventInput(event.source, event.text),
     createdAt: view.now,
     // An event is about a moment in the world; once old it is no longer news.
-    expiresAt: view.now + config.agentMaxAgeMs,
+    expiresAt: Math.min(deadline ?? Infinity, view.now + config.agentMaxAgeMs),
   };
   return high ? urgent(line, view, config) : { kind: "enqueue", line };
 }

@@ -38,6 +38,7 @@ const IGNORE_REASON_LABELS: Record<IgnoreReason, string> = {
   "queue-full": "queue full",
   "not-silent": "not silent",
   "show-ending": "show ending",
+  expired: "expired",
 };
 
 export function describeDecision(decision: Decision): string {

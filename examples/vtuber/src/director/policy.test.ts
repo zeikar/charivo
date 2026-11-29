@@ -358,6 +358,71 @@ describe("decide: agent events", () => {
     expect(decision.kind).toBe("enqueue");
   });
 
+  describe("its own deadline", () => {
+    it("gives the line the event's expiresAt when it is before the cap", () => {
+      const expiresAt = NOW + config.agentMaxAgeMs - 5_000;
+
+      expect(
+        lineOf(decide(agent({ expiresAt }), view(), config)),
+      ).toMatchObject({ expiresAt });
+    });
+
+    it("caps a later expiresAt at now + agentMaxAgeMs", () => {
+      const expiresAt = NOW + config.agentMaxAgeMs + 5_000;
+
+      expect(
+        lineOf(decide(agent({ expiresAt }), view(), config)),
+      ).toMatchObject({ expiresAt: NOW + config.agentMaxAgeMs });
+    });
+
+    it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])(
+      "falls back to now + agentMaxAgeMs for expiresAt %s",
+      (expiresAt) => {
+        expect(
+          lineOf(decide(agent({ expiresAt }), view(), config)),
+        ).toMatchObject({ expiresAt: NOW + config.agentMaxAgeMs });
+      },
+    );
+
+    it("accepts an event whose deadline is exactly now", () => {
+      expect(decide(agent({ expiresAt: NOW }), view(), config).kind).toBe(
+        "enqueue",
+      );
+    });
+
+    it.each<AgentPriority>(["low", "normal", "high"])(
+      "ignores a %s event already past its expiresAt as expired",
+      (priority) => {
+        expect(
+          decide(agent({ priority, expiresAt: NOW - 1 }), view(), config),
+        ).toEqual({ kind: "ignore", reason: "expired" });
+      },
+    );
+
+    it("ignores an expired high event instead of interrupting idle filler", () => {
+      const idle = view({
+        inFlightSource: "idle",
+        lastInterruptAt: null,
+      });
+
+      expect(
+        decide(agent({ priority: "high", expiresAt: NOW - 1 }), idle, config),
+      ).toEqual({ kind: "ignore", reason: "expired" });
+    });
+
+    it("reports expired before the cooldown and the queue cap", () => {
+      const crowded = view({
+        lastAgentAt: new Map([["game", NOW - 1]]),
+        pending: pending({ agent: config.maxPendingAgent }),
+      });
+
+      expect(decide(agent({ expiresAt: NOW - 1 }), crowded, config)).toEqual({
+        kind: "ignore",
+        reason: "expired",
+      });
+    });
+  });
+
   describe("high", () => {
     const high = agent({ priority: "high" });
 
