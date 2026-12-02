@@ -110,8 +110,8 @@ task, on `127.0.0.1:3003`. It talks to the show over two planes on one port.
 brain that speaks.
 
 **Two brains.** The **Player Brain** (in the game process) chooses moves: a
-solver opens every cell it can prove, and a language model is asked only to pick
-among near-tied forced guesses. The **Character Brain** (Haru, in the browser)
+solver opens every cell it can prove at the play style's skill, and a language
+model is asked only to pick among near-tied forced guesses. The **Character Brain** (Haru, in the browser)
 narrates the play as her own, from second-person game events such as "You opened
 D4". She never decides a move and the talker issues no commands.
 
@@ -120,7 +120,7 @@ D4". She never decides a move and the talker issues no commands.
 | File                    | Role                                                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `minesweeper/board.ts`  | The rules: seeded board, first-click safety, cascade, flags, win and loss. Beginner is 9x9 with 10 mines, intermediate 16x16 with 40. Imports nothing |
-| `minesweeper/solver.ts` | Analysis of the public view: proven safe cells, proven mines, and the mine probability of every other hidden cell                                     |
+| `minesweeper/solver.ts` | Analysis of the public view, as deep as the skill allows: proven safe cells, proven mines, and the mine chance of every other hidden cell             |
 | `player.ts`             | The `PlayerBrain` interface, `certainMove`, the rule player and the hybrid player                                                                     |
 | `llm-player.ts`         | The one file that holds the network call and the key                                                                                                  |
 | `play-style.ts`         | How the persona plays; the show sends it with each board. Imports nothing                                                                             |
@@ -147,15 +147,45 @@ by the match from the solver, never reported by the player. Three players ship:
 A certain move has one definition, `certainMove`: a proven safe reveal, or a
 proven unflagged mine when the play style flags mines. The match replaces any
 other decision made while one exists with the rule pick, and replaces an illegal
-or failed LLM answer with it too. On beginner boards the solver usually settles
-everything: 9 of 10 smoke-run boards needed no guess, so LLM decisions are rare
-there.
+or failed LLM answer with it too.
 
-**The solver** (`minesweeper/solver.ts`) enumerates each connected group of
-unknown cells exactly, up to 35 cells per group and 200,000 search nodes per
-analysis. A group over the cap, or a search that runs out of budget, makes the
-analysis heuristic (`exact: false`) and the LLM prompt says the chances are
-estimates. A flag is a belief, not a proof, so flagged cells stay unknowns.
+**The solver and the skill** (`minesweeper/solver.ts`). The play style's `skill`
+sets how far one analysis reasons, and the player sees nothing past it:
+
+| Skill    | Deduction                                                  | Mine chances |
+| -------- | ---------------------------------------------------------- | ------------ |
+| `novice` | One number at a time                                       | Estimates    |
+| `casual` | Also compares two numbers, one inside the other            | Estimates    |
+| `expert` | Also enumerates each connected group of unknown cells      | Exact        |
+
+What is proven is true at every skill; a lower one proves less, so it guesses
+where an expert would not, and a mine can go off. At every skill, a mine counter
+down to zero proves the rest safe. The expert's enumeration is bounded to 35
+cells per group and 200,000 search nodes per analysis; past that its chances are
+estimates too. Estimates are marked `exact: false`: the LLM prompt says so, and
+the narration quotes no odds. Because the board may have held a provably safe
+cell the player missed, the guess texts say "You saw no safe cell", never "had".
+A flag is a belief, not a proof, so flagged cells stay unknowns.
+
+Measured on 1,000 seeded boards per row (seeds 1 to 1,000), with the rule player
+and Haru's style (centre opening, flags on, 0.05 margin). A second range of 1,000
+seeds was within 2 points on win rate and boards with a guess:
+
+| Board        | Skill    | Won   | Guesses per board | Boards with a guess | Guess turns with 2+ candidates | Guesses with a provably safe cell missed |
+| ------------ | -------- | ----- | ----------------- | ------------------- | ------------------------------ | ---------------------------------------- |
+| beginner     | `novice` | 87.7% | 1.03              | 33.9%               | 77.8%                          | 92.0%                                    |
+| beginner     | `casual` | 95.0% | 0.26              | 18.4%               | 79.0%                          | 62.3%                                    |
+| beginner     | `expert` | 95.7% | 0.13              | 9.6%                | 97.0%                          | 0%                                       |
+| intermediate | `novice` | 58.7% | 3.21              | 76.3%               | 85.9%                          | 94.3%                                    |
+| intermediate | `casual` | 82.8% | 0.88              | 46.5%               | 88.2%                          | 59.0%                                    |
+| intermediate | `expert` | 87.5% | 0.46              | 29.9%               | 96.5%                          | 0%                                       |
+
+Haru is a `novice`: the only level that guesses on most intermediate boards, and
+it still wins more than half of them. No level guesses on most beginner boards,
+so play intermediate to see her choose. The candidates column is the share of
+guess turns that reach the LLM: about 2.8 per novice intermediate board. 6.5% of
+those boards have more than 8 such turns, and the per-board cap sends the rest
+to the rule pick.
 
 **The guess flow.** A forced guess does not get a spoken "about to click" line.
 The Director spaces lines 9 s apart and holds a 10 s per-source cooldown, so a
@@ -269,8 +299,8 @@ plan, so the fallback stays silent for that whole show even if the game drops.
 (text `start board <difficulty>`, where the difficulty is `beginner` or
 `intermediate`), `GetTask` and `CancelTask`. The message must carry exactly one
 play-style data part: `digest` (at most 200 characters), `riskMargin` (0 to
-0.15), `hesitationMs` (an integer from 2,000 to 3,000), `flagMines` and
-`opening` (`corner` or `center`). The game keeps no copy; Haru's style is
+0.15), `hesitationMs` (an integer from 2,000 to 3,000), `flagMines`, `opening`
+(`corner` or `center`) and `skill` (`novice`, `casual` or `expert`). The game keeps no copy; Haru's style is
 `HARU_PLAY_STYLE` in `src/app/lib/character.ts`. A missing or malformed part, an
 unknown command, or a start while a board runs is `TASK_STATE_REJECTED` with a
 reason.
@@ -322,9 +352,11 @@ lifecycle, the server, the show-side client and autoplay, and the guess-timing
 simulation above. Two things were measured live. A narration probe on
 2026-12-02 against `gpt-5.6-terra` (the talker told, in second person, what the
 game did) got 5 of 5 replies in the first person, and none named a cell the event
-did not name. The LLM player made one live call (the figures under Budget). A
-full live show on OpenAI, and a full show with the game running against a real
-browser and voice, have not been measured.
+did not name. The LLM player made one live call (the figures under Budget). Both
+predate the skill: the guess line then read "You had no safe cell", and the LLM
+player's prompt said a solver had proven it. A full live show on OpenAI, and a
+full show with the game running against a real browser and voice, have not been
+measured.
 
 ## The chat route
 

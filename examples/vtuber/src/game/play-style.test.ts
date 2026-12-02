@@ -8,6 +8,7 @@ const valid: PlayStyle = {
   hesitationMs: 2500,
   flagMines: true,
   opening: "corner",
+  skill: "expert",
 };
 
 describe("parsePlayStyle", () => {
@@ -18,6 +19,14 @@ describe("parsePlayStyle", () => {
       style: HARU_PLAY_STYLE,
     });
   });
+
+  it.each(["novice", "casual", "expert"] as const)(
+    "accepts the %s skill",
+    (skill) => {
+      const style = { ...valid, skill };
+      expect(parsePlayStyle(style)).toEqual({ success: true, style });
+    },
+  );
 
   it("accepts the bounds", () => {
     for (const edge of [
@@ -41,6 +50,9 @@ describe("parsePlayStyle", () => {
     ["a non-boolean flagMines", { flagMines: "yes" }],
     ["an unknown opening", { opening: "edge" }],
     ["a missing opening", { opening: undefined }],
+    ["an unknown skill", { skill: "master" }],
+    ["a non-string skill", { skill: ["novice"] }],
+    ["a missing skill", { skill: undefined }],
   ])("rejects %s", (_name, patch) => {
     const result = parsePlayStyle({ ...valid, ...patch });
     expect(result.success).toBe(false);

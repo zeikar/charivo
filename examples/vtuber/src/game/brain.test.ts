@@ -26,6 +26,7 @@ const STYLE: PlayStyle = {
   riskMargin: 0.1,
   hesitationMs: 2_500,
   flagMines: true,
+  skill: "expert",
   opening: "corner",
 };
 

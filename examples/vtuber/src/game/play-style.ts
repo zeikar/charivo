@@ -7,6 +7,10 @@ export const PLAY_STYLE_MAX_RISK_MARGIN = 0.15;
 export const PLAY_STYLE_MIN_HESITATION_MS = 2_000;
 export const PLAY_STYLE_MAX_HESITATION_MS = 3_000;
 
+/** How far the player can deduce; a lower skill guesses where an expert would not. */
+export const PLAY_SKILLS = ["novice", "casual", "expert"] as const;
+export type PlaySkill = (typeof PLAY_SKILLS)[number];
+
 export interface PlayStyle {
   /** A short text for the LLM player: who is playing and how. */
   digest: string;
@@ -17,6 +21,7 @@ export interface PlayStyle {
   /** Whether proven mines are flagged. */
   flagMines: boolean;
   opening: "corner" | "center";
+  skill: PlaySkill;
 }
 
 export type PlayStyleResult =
@@ -67,6 +72,13 @@ export function parsePlayStyle(value: unknown): PlayStyleResult {
       reason: 'play style opening must be "corner" or "center"',
     };
   }
+  const skill = PLAY_SKILLS.find((s) => s === raw.skill);
+  if (skill === undefined) {
+    return {
+      success: false,
+      reason: `play style skill must be one of ${PLAY_SKILLS.join(", ")}`,
+    };
+  }
   return {
     success: true,
     style: {
@@ -75,6 +87,7 @@ export function parsePlayStyle(value: unknown): PlayStyleResult {
       hesitationMs: raw.hesitationMs,
       flagMines: raw.flagMines,
       opening: raw.opening,
+      skill,
     },
   };
 }

@@ -58,7 +58,7 @@ function setup() {
 }
 
 const EVENTS: Record<string, string> = {
-  guess: "You had no safe cell and took D4 over E4 on a coin flip: safe.",
+  guess: "You saw no safe cell and took D4 over E4 on a coin flip: safe.",
   cascade:
     "Your click on C3 opened a big empty area and cleared a large part of the board at once.",
   boom: "That board is over: you clicked F6 and it was a mine. The board is lost.",

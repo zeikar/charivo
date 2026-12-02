@@ -82,6 +82,7 @@ const style: PlayStyle = {
   riskMargin: 0.05,
   hesitationMs: 2500,
   flagMines: true,
+  skill: "expert",
   opening: "corner",
 };
 
@@ -179,11 +180,11 @@ describe("rankMoments", () => {
       }),
     );
     expect(won[0].draft.text).toMatch(/^That board is over: you won/);
-    expect(won[1].draft.text).toMatch(/^You had no safe cell/);
+    expect(won[1].draft.text).toMatch(/^You saw no safe cell/);
 
     const near = rankMoments(moment([opened(2)], guess, { safeLeft: 2 }));
     expect(near.map((c) => c.draft.text)).toEqual([
-      expect.stringMatching(/^You had no safe cell/),
+      expect.stringMatching(/^You saw no safe cell/),
       expect.stringMatching(/^You are close to winning/),
     ]);
   });
@@ -248,7 +249,7 @@ describe("rankMoments", () => {
     );
     expect(boom.draft).toMatchObject({ urgency: "high", affectHint: "sad" });
     expect(boom.draft.text).toBe(
-      "That board is over: you had no safe cell, took D4 over E4 on a coin flip (corners feel lucky), and hit a mine.",
+      "That board is over: you saw no safe cell, took D4 over E4 on a coin flip (corners feel lucky), and hit a mine.",
     );
     const [win] = rankMoments(
       moment([opened(1), { type: "won" }], certain, {
@@ -270,7 +271,7 @@ describe("rankMoments", () => {
       affectHint: "happy",
     });
     expect(result.draft.text).toBe(
-      "You had no safe cell and took D4 over E4 on a coin flip (corners feel lucky): safe, and it opened 23 cells.",
+      "You saw no safe cell and took D4 over E4 on a coin flip (corners feel lucky): safe, and it opened 23 cells.",
     );
   });
 
@@ -283,7 +284,7 @@ describe("rankMoments", () => {
     );
     const heuristic = text({ risk: 0.25, exact: false });
     expect(heuristic).toBe(
-      "You had no safe cell and took D4 over E4 (corners feel lucky): safe.",
+      "You saw no safe cell and took D4 over E4 (corners feel lucky): safe.",
     );
   });
 
@@ -303,6 +304,9 @@ describe("guessPendingDraft", () => {
       speak: false,
       affectHint: "surprised",
       ttlMs: 3_000,
+      // What she sees, not what the board allows: a lower skill may have
+      // missed a provable cell.
+      text: "You see no safe cell and must guess.",
     });
     expect(notifyFrame(draft).success).toBe(true);
   });
@@ -412,7 +416,7 @@ describe("text bounds", () => {
     expect(notifyFrame(boom.draft)).toMatchObject({ success: true });
     expect(boom.draft.urgency).toBe("high");
     expect(boom.draft.text).toBe(
-      "That board is over: you had no safe cell, took P16 over O16 with about a one in four chance of a mine, and hit a mine.",
+      "That board is over: you saw no safe cell, took P16 over O16 with about a one in four chance of a mine, and hit a mine.",
     );
     expect([...boom.draft.text].length).toBeLessThanOrEqual(
       GAME_MAX_TEXT_LENGTH,

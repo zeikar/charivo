@@ -1,6 +1,7 @@
 // Minesweeper analysis over the public view: proven cells and mine odds.
 // A flag is a belief, not a proof, so flagged cells stay unknowns here.
 
+import type { PlaySkill } from "../play-style.ts";
 import type { BoardObservation } from "./board.ts";
 
 /** Components larger than this are not enumerated; the analysis turns heuristic. */
@@ -15,11 +16,17 @@ export interface Analysis {
   mines: number[];
   /** Mine probability (0 to 1) of every hidden, unflagged cell, by row-major index. */
   risk: Map<number, number>;
-  /** False when a bound stopped enumeration: `risk` is then a heuristic. */
+  /** False when the depth or a bound ruled out enumeration: `risk` is then a heuristic. */
   exact: boolean;
 }
 
 export interface AnalyzeOptions {
+  /**
+   * How far to reason: `novice` stops at the single-cell rules, `casual` at
+   * the subset rule, and `expert` (the default) enumerates too. What is proven
+   * is true at every depth; a lower one only proves less.
+   */
+  depth?: PlaySkill;
   maxSearchNodes?: number;
 }
 
@@ -46,6 +53,7 @@ export function analyze(
   options: AnalyzeOptions = {},
 ): Analysis {
   const { cols, rows, cells } = view;
+  const depth = options.depth ?? "expert";
   const maxSearchNodes = options.maxSearchNodes ?? MAX_SEARCH_NODES;
   const total = cols * rows;
 
@@ -114,7 +122,7 @@ export function analyze(
     return changed;
   };
 
-  // Steps 1 and 2 to a fixed point.
+  // Steps 1 (single cells) and 2 (subsets) to a fixed point.
   let constraints = reduce();
   for (;;) {
     let changed = false;
@@ -124,7 +132,7 @@ export function analyze(
         changed = settle(c.cells, MINE) || changed;
       }
     }
-    if (!changed) {
+    if (!changed && depth !== "novice") {
       const sets = constraints.map((c) => new Set(c.cells));
       for (let a = 0; a < constraints.length; a++) {
         for (let b = 0; b < constraints.length; b++) {
@@ -186,7 +194,9 @@ export function analyze(
     }
   }
 
-  let exact = groups.every((g) => g.cells.length <= MAX_COMPONENT_CELLS);
+  let exact =
+    depth === "expert" &&
+    groups.every((g) => g.cells.length <= MAX_COMPONENT_CELLS);
   const components: Component[] = [];
   const budget = { nodes: 0, max: maxSearchNodes };
   for (const group of groups) {
@@ -199,6 +209,9 @@ export function analyze(
   const odds = new Map<number, number>();
   if (exact) {
     combine(components, unconstrained, minesLeft, total, fate, odds);
+  } else if (minesLeft === 0) {
+    // A zero mine counter is a proof anyone can read, not a guess at 0%.
+    settle(unconstrained, SAFE);
   } else {
     heuristic(constraints, unconstrained, minesLeft, odds);
   }

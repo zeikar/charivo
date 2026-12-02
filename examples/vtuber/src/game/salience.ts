@@ -109,6 +109,7 @@ function oddsPhrase(risk: number): string {
   return `with about a one in ${NUMBER_WORDS[Math.round(1 / risk)]} chance of a mine`;
 }
 
+// "Saw no safe cell", never "had": a lower skill may have missed a provable one.
 /** "D4 over E4 on a coin flip (reason)": odds only when exact, the reason only when an LLM chose. */
 function guessPart(cell: CellPos, move: MoveFacts, withReason: boolean) {
   let text = label(cell);
@@ -153,7 +154,7 @@ export function rankMoments({
       // when spoken after the next board's state has arrived.
       const text = guarded((withReason) =>
         move.kind === "guess"
-          ? `That board is over: you had no safe cell, took ${guessPart(event, move, withReason)}, and hit a mine.`
+          ? `That board is over: you saw no safe cell, took ${guessPart(event, move, withReason)}, and hit a mine.`
           : `That board is over: you opened ${label(event)} and hit a mine.`,
       );
       out.push(spoken(SCORE_BOOM, "high", text, "sad"));
@@ -182,7 +183,7 @@ export function rankMoments({
             : "";
         const text = guarded(
           (withReason) =>
-            `You had no safe cell and took ${guessPart(event, move, withReason)}: safe${cascade}.`,
+            `You saw no safe cell and took ${guessPart(event, move, withReason)}: safe${cascade}.`,
         );
         out.push(
           spoken(
@@ -228,7 +229,7 @@ export function guessPendingDraft(): NotifyDraft {
   return {
     urgency: "normal",
     ttlMs: GUESS_PENDING_TTL_MS,
-    text: "You have no safe cell left and must guess.",
+    text: "You see no safe cell and must guess.",
     affectHint: "surprised",
     speak: false,
   };

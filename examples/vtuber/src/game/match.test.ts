@@ -35,6 +35,7 @@ const STYLE: PlayStyle = {
   riskMargin: 0.1,
   hesitationMs: 2_500,
   flagMines: true,
+  skill: "expert",
   opening: "corner",
 };
 const FLAGS_OFF: PlayStyle = { ...STYLE, flagMines: false };
@@ -226,6 +227,48 @@ describe("a board run", () => {
         .map((b) => b.rev),
     );
     expect(revisions.length).toBe(moved.size - 1);
+  });
+
+  it.each(["novice", "casual", "expert"] as const)(
+    "analyzes every turn at the style's %s depth",
+    async (skill) => {
+      const style: PlayStyle = { ...STYLE, skill };
+      const { player, seen } = recordingPlayer(style);
+      const { match } = setup({ seed: WIN_NO_GUESS, style, player });
+      await runToEnd(match);
+
+      const calls = vi.mocked(analyze).mock.calls.map(([, options]) => options);
+      expect(calls.length).toBeGreaterThan(0);
+      for (const options of calls) expect(options).toEqual({ depth: skill });
+      // What the player saw is that analysis, not an expert's.
+      for (const obs of seen) {
+        expect(obs.analysis).toEqual(analyze(obs.view, { depth: skill }));
+      }
+    },
+  );
+
+  it("guesses, and says no odds, where an expert needs no guess", async () => {
+    const expert = setup({ seed: WIN_NO_GUESS });
+    await runToEnd(expert.match);
+    expect(expert.ends[0].result.guesses).toBe(0);
+    vi.mocked(rankMoments).mockClear();
+
+    const novice = setup({
+      seed: WIN_NO_GUESS,
+      style: { ...STYLE, skill: "novice" },
+      timing: { spokenGapMs: 0, highGapMs: 0 },
+    });
+    await runToEnd(novice.match);
+    expect(novice.ends[0].result.guesses).toBeGreaterThan(0);
+    const guesses = moments().filter((m) => m.move.kind === "guess");
+    expect(guesses).toHaveLength(novice.ends[0].result.guesses);
+    expect(guesses.every((m) => !m.move.exact)).toBe(true);
+    const lines = spoken(novice.frames).map((n) => n.message.text);
+    const told = lines.filter((text) => /saw no safe cell/.test(text));
+    expect(told.length).toBeGreaterThan(0);
+    for (const text of told) {
+      expect(text).not.toMatch(/chance|coin flip|likely/);
+    }
   });
 
   it("opens the centre when the style says so", async () => {
@@ -516,7 +559,7 @@ describe("guards", () => {
     while (calls.length === 0) await vi.advanceTimersByTimeAsync(100);
     const before = frames.length;
     // The guess's result line is still held by the spoken gap.
-    const guessLine = /^You had no safe cell/;
+    const guessLine = /^You saw no safe cell/;
     expect(spoken(frames).some((n) => guessLine.test(n.message.text))).toBe(
       false,
     );

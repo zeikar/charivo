@@ -18,6 +18,11 @@ import {
   type A2AMessage,
   type A2ATaskState,
 } from "./a2a";
+import {
+  parsePlayStyle,
+  PLAY_STYLE_MAX_DIGEST,
+  type PlayStyle,
+} from "./play-style";
 
 describe("A2A constants", () => {
   it("pins the v1.0 version, paths, and method names", () => {
@@ -259,6 +264,21 @@ describe("data parts", () => {
     const over = "x".repeat(1_023);
     expect(parseMessage({ ...message, parts: [{ data: at }] })).not.toBeNull();
     expect(parseMessage({ ...message, parts: [{ data: over }] })).toBeNull();
+  });
+
+  it("fits the longest play style", () => {
+    const style: PlayStyle = {
+      digest: "\u{1F600}".repeat(PLAY_STYLE_MAX_DIGEST),
+      riskMargin: 0.1 + 0.02,
+      hesitationMs: 2_500,
+      flagMines: false,
+      opening: "corner",
+      skill: "novice",
+    };
+    expect(parsePlayStyle(style).success).toBe(true);
+    expect(
+      parseMessage({ ...message, parts: [{ data: style }] }),
+    ).not.toBeNull();
   });
 
   it("leaves textOfMessage ignoring data parts", () => {

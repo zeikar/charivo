@@ -249,3 +249,121 @@ describe("analyze: bounds", () => {
     expect(full.safe).toHaveLength(Math.floor(MAX_COMPONENT_CELLS / 2));
   });
 });
+
+describe("analyze: depth", () => {
+  it("stops a novice at the single-cell rules", () => {
+    const view = layout(["mhm", "ooo"]);
+    expect(analyze(view, { depth: "novice" })).toMatchObject({
+      safe: [],
+      mines: [],
+      exact: false,
+    });
+    expect(analyze(view, { depth: "casual" })).toMatchObject({
+      safe: [1],
+      mines: [0, 2],
+      exact: false,
+    });
+    // The single-cell rules still run to a fixed point.
+    expect(analyze(layout(["hhm", "ooo"]), { depth: "novice" })).toMatchObject({
+      safe: [0, 1],
+      mines: [2],
+      exact: false,
+    });
+  });
+
+  it("enumerates only for an expert, which is the default", () => {
+    const view = layout(["homoh"]);
+    const casual = analyze(view, { depth: "casual" });
+    expect(casual).toMatchObject({ safe: [], mines: [], exact: false });
+    expect([...casual.risk]).toEqual([
+      [0, 0.5],
+      [2, 0.5],
+      [4, 0.5],
+    ]);
+    const expert = analyze(view, { depth: "expert" });
+    expect(expert).toMatchObject({ safe: [0, 4], mines: [2], exact: true });
+    expect(analyze(view)).toEqual(expert);
+  });
+
+  it("gives an estimate where an expert is exact", () => {
+    // Two mines over the five undetermined cells; a clue's cells take its own.
+    const view = layout(["homohmh"]);
+    const casual = analyze(view, { depth: "casual" });
+    expect(casual.exact).toBe(false);
+    expect(casual.risk.get(2)).toBe(0.5);
+    expect(casual.risk.get(5)).toBe(2 / 5);
+  });
+
+  it.each(["novice", "casual"] as const)(
+    "lets a %s read a mine counter that is down to zero",
+    (depth) => {
+      // A1 proves the board's one mine on B1, so the cells behind it, which
+      // touch no number, are safe rather than a guess at 0%.
+      expect(analyze(layout(["omhh"]), { depth })).toEqual({
+        safe: [2, 3],
+        mines: [1],
+        risk: new Map([
+          [1, 1],
+          [2, 0],
+          [3, 0],
+        ]),
+        exact: false,
+      });
+    },
+  );
+
+  it("proves only true facts at every depth, fewer the lower it is", () => {
+    const missed = { novice: 0, casual: 0 };
+    for (const [difficulty, seeds] of [
+      ["beginner", 30],
+      ["intermediate", 30],
+    ] as const) {
+      const size = DIFFICULTIES[difficulty];
+      for (let seed = 1; seed <= seeds; seed++) {
+        const board = createBoard({ ...size, seed });
+        board.apply({ type: "reveal", col: 4, row: 4 });
+        while (board.view().status === "playing") {
+          const view = board.view();
+          const expert = analyze(view);
+          const lower = {
+            novice: analyze(view, { depth: "novice" }),
+            casual: analyze(view, { depth: "casual" }),
+          };
+          const contains = (big: number[], small: number[]) =>
+            small.every((i) => big.includes(i));
+          for (const depth of ["novice", "casual"] as const) {
+            const analysis = lower[depth];
+            expect(analysis.exact).toBe(false);
+            expectSane(analysis);
+            expect([...analysis.risk.keys()]).toEqual([...expert.risk.keys()]);
+            // A risk of 0 or 1 is a claim of proof, so a guess never has one.
+            for (const [i, p] of analysis.risk) {
+              expect(p === 0).toBe(analysis.safe.includes(i));
+              if (analysis.safe.length > 0) continue;
+              expect(p === 1).toBe(analysis.mines.includes(i));
+            }
+            if (expert.exact) {
+              expect(contains(expert.safe, analysis.safe)).toBe(true);
+              expect(contains(expert.mines, analysis.mines)).toBe(true);
+            }
+            if (expert.safe.length > 0 && analysis.safe.length === 0) {
+              missed[depth]++;
+            }
+          }
+          expect(contains(lower.casual.safe, lower.novice.safe)).toBe(true);
+          expect(contains(lower.casual.mines, lower.novice.mines)).toBe(true);
+          const next =
+            expert.safe[0] ??
+            [...expert.risk].sort((a, b) => a[1] - b[1])[0][0];
+          board.apply({
+            type: "reveal",
+            col: next % size.cols,
+            row: Math.floor(next / size.cols),
+          });
+        }
+      }
+    }
+    expect(missed.casual).toBeGreaterThan(0);
+    expect(missed.novice).toBeGreaterThan(missed.casual);
+  });
+});

@@ -33,11 +33,12 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   [text-driven director](./avatar.md#text-driven-director) picks the expression
   and motion from that line with a second LLM call, so a failed classification
   does not stop the line
-- A Minesweeper game process whose Player Brain (a solver, plus a model only on
-  forced guesses) plays real boards while Haru narrates them. It feeds the show
-  over a WebSocket (a reflex on the face, then a paced line, silent state
-  context, and the board for the UI) and takes board tasks over a hand-written,
-  A2A-shaped JSON-RPC control plane
+- A Minesweeper game process whose Player Brain (a solver that reasons only as far
+  as the play style's skill, plus a model only on forced guesses) plays real
+  boards while Haru narrates them. It feeds the show over a WebSocket (a reflex
+  on the face, then a paced line, silent state context, and the board for the
+  UI) and takes board tasks over a hand-written, A2A-shaped JSON-RPC control
+  plane
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,

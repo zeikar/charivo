@@ -26,6 +26,7 @@ const flagsOn: PlayStyle = {
   riskMargin: 0.1,
   hesitationMs: 2500,
   flagMines: true,
+  skill: "expert",
   opening: "corner",
 };
 const flagsOff: PlayStyle = { ...flagsOn, flagMines: false };
@@ -221,6 +222,21 @@ describe("the request", () => {
     expect(user.content).toContain("2. D4: 22% mine chance");
     expect(user.content).toMatch(/D4: [^\n]*corner/);
     expect(user.content).toMatch(/C3: [^\n]*touches the 1 at B2/);
+  });
+
+  it.each([
+    [true, "Mine chances are exact."],
+    [false, "Mine chances are estimates."],
+  ])("says whether the chances are exact (%s)", async (exact, line) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => answer(1));
+    const obs = twoGuesses();
+    obs.analysis.exact = exact;
+    await player(fetchImpl).decide(obs, decideOptions());
+    const [system, user] = sentBody(fetchImpl).messages;
+    expect(user.content.split("\n")).toContain(line);
+    // A lower skill may miss a provable cell, so the shared prompt claims
+    // neither a proof nor computed chances.
+    expect(system.content).not.toMatch(/proven|solver|computed/i);
   });
 
   it("offers at most four candidates", async () => {

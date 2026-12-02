@@ -16,7 +16,9 @@ export const HARU_CHARACTER: Character = {
 
 // How Haru plays a board: the show sends it with each start. She is careful
 // but warm, so she tolerates a small risk, pauses before a guess, flags what
-// she has proven, and opens in the middle where cascades are likely.
+// she has proven, and opens in the middle where cascades are likely. She reads
+// one number at a time, so she guesses on most intermediate boards; the README's
+// Game Brain section has the measured rates per skill.
 export const HARU_PLAY_STYLE: PlayStyle = {
   digest:
     "Haru plays gently and thinks out loud: she trusts the numbers, hates a blind guess, and prefers the safer-looking cell when it is close.",
@@ -24,6 +26,7 @@ export const HARU_PLAY_STYLE: PlayStyle = {
   hesitationMs: 2500,
   flagMines: true,
   opening: "center",
+  skill: "novice",
 };
 
 export const HARU_MODEL_PATH = "/live2d/Haru/Haru.model3.json";

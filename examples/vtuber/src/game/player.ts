@@ -8,7 +8,7 @@ import type { PlayStyle } from "./play-style.ts";
 
 export interface Observation<V> {
   view: V;
-  /** Computed once per board revision by the match. */
+  /** Computed once per board revision by the match, at the style's skill. */
   analysis: Analysis;
   revision: number;
 }

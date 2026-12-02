@@ -31,13 +31,13 @@ const CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions";
 // Static and persona-neutral, so every call shares one prompt prefix; the
 // persona arrives as the play style's digest in the user message.
 export const LLM_PLAYER_SYSTEM_PROMPT =
-  "You choose one Minesweeper move. A solver has already proven that no cell " +
-  "is certainly safe and has computed each candidate's mine chance. The " +
-  "candidates are close to equally risky, so choose by the play style given, " +
+  "You choose one Minesweeper move. You see no cell that is certainly safe, " +
+  "so this is a guess. Each candidate comes with its mine chance, and the " +
+  "candidates look close to equally risky, so choose by the play style given, " +
   "a hunch, a pattern, or a preference for cells likely to open an area. " +
   "Reply with JSON. `choice` is the candidate's number. `reason` is one short " +
-  "clause with no subject, at most 10 words, with no numbers, percentages or " +
-  "cell names.";
+  "clause with no subject, at most 10 words, with no numbers, percentages, " +
+  "odds or cell names.";
 
 // A static schema: a per-call enum of cells would be a new strict schema each
 // time, and each new schema pays a first-request processing delay. `maxLength`

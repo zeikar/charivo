@@ -26,6 +26,7 @@ const flagsOn: PlayStyle = {
   riskMargin: 0.1,
   hesitationMs: 2500,
   flagMines: true,
+  skill: "expert",
   opening: "corner",
 };
 const flagsOff: PlayStyle = { ...flagsOn, flagMines: false };

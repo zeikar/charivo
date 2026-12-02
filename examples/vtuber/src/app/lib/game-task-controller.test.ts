@@ -19,6 +19,7 @@ const STYLE: PlayStyle = {
   riskMargin: 0.05,
   hesitationMs: 2_500,
   flagMines: true,
+  skill: "expert",
   opening: "center",
 };
 const BEGINNER: BoardStartRequest = {

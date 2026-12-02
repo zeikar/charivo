@@ -284,7 +284,7 @@ export function createMatch(options: MatchOptions): Match {
 
       const view = board.view();
       revision = view.revision;
-      const analysis = analyze(view);
+      const analysis = analyze(view, { depth: style.skill });
       const obs: Observation<BoardObservation> = {
         view,
         analysis,
@@ -307,8 +307,9 @@ export function createMatch(options: MatchOptions): Match {
         continue;
       }
 
-      // No certain move: a forced guess. The face reacts at once, the pending
-      // cell shows once the decision is in, and the reveal waits out the hold.
+      // No certain move at this skill: a forced guess. The face reacts at once,
+      // the pending cell shows once the decision is in, and the reveal waits
+      // out the hold.
       const guessStart = now();
       outbox.reflex(guessPendingDraft());
       const decision = await decide(token, obs, null, guessStart + holdMs);
