@@ -1,5 +1,12 @@
 # @charivo/tts
 
+## 0.11.5
+
+### Patch Changes
+
+- Updated dependencies [4241f3c]
+  - @charivo/core@0.43.0
+
 ## 0.11.4
 
 ### Patch Changes
