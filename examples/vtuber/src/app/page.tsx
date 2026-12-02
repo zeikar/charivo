@@ -2,18 +2,20 @@
 
 import { useRef } from "react";
 
+import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { DirectorPanel } from "./components/DirectorPanel";
 import { ShowBar } from "./components/ShowBar";
 import { Stage } from "./components/Stage";
+import { useBoardAutoplay } from "./hooks/useBoardAutoplay";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
-import { DEFAULT_SHOW_PLAN } from "./lib/show-plan";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const game = useGameLink();
   const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
+  useBoardAutoplay({ show, game });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
@@ -23,7 +25,7 @@ export default function Home() {
       <ShowBar
         status={show.status}
         snapshot={show.snapshot}
-        plan={DEFAULT_SHOW_PLAN}
+        plan={show.plan}
         lifecycle={show.lifecycle}
         canStart={canStart}
         canStop={canStop}
@@ -31,9 +33,10 @@ export default function Home() {
         onStop={() => void show.stopShow()}
       />
 
-      {/* DOM order is the narrow-screen order: stage, chat, director. */}
+      {/* DOM order is the narrow-screen order: stage, board, chat, director. */}
       <main className="mx-auto grid max-w-7xl grid-cols-1 gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
-        <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+        {/* The board sits beside the stage from xl up, below it before that. */}
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-start-1 lg:row-start-1 xl:grid-cols-[minmax(0,1fr)_24rem]">
           <Stage
             canvasContainerRef={canvasContainerRef}
             portReady={show.portReady}
@@ -42,6 +45,7 @@ export default function Home() {
             error={show.error}
             snapshot={show.snapshot}
           />
+          <BoardView board={game.board} />
         </div>
 
         <ChatPanel log={show.log} canSend={canStop} onSend={show.submitChat} />
@@ -49,7 +53,7 @@ export default function Home() {
         <DirectorPanel
           snapshot={show.snapshot}
           log={show.log}
-          plan={DEFAULT_SHOW_PLAN}
+          plan={show.plan}
           scriptedViewers={show.scriptedViewers}
           scriptedGameEvents={show.scriptedGameEvents}
           onScriptedViewersChange={show.setScriptedViewers}

@@ -34,6 +34,7 @@ import {
   type Director,
   type DirectorSnapshot,
   type PushSource,
+  type ShowPlan,
 } from "../../director";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import {
@@ -48,7 +49,11 @@ import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
 import { reviewReply } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
-import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../lib/show-plan";
+import {
+  DEFAULT_SHOW_PLAN,
+  MINESWEEPER_SHOW_PLAN,
+  SHOW_DIRECTOR_CONFIG,
+} from "../lib/show-plan";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
 
@@ -70,6 +75,8 @@ export interface VtuberShow {
   /** True once the port's audio could not be stopped; only a reload recovers. */
   needsReload: boolean;
   snapshot: DirectorSnapshot | null;
+  /** The plan the latest Start chose: the Minesweeper plan when the live game was connected. */
+  plan: ShowPlan;
   /** The current show's log; emptied when a new show starts. */
   log: ShowLog;
   status: CharacterStatus;
@@ -101,6 +108,7 @@ export function useVtuberShow({
   const [lifecycle, setLifecycleState] = useState<ShowLifecycle>("idle");
   const [needsReload, setNeedsReload] = useState(false);
   const [snapshot, setSnapshot] = useState<DirectorSnapshot | null>(null);
+  const [plan, setPlan] = useState<ShowPlan>(DEFAULT_SHOW_PLAN);
   const [log, setLog] = useState<ShowLog>(EMPTY_SHOW_LOG);
   const [scriptedViewers, setScriptedViewersState] = useState(true);
   const [scriptedGameEvents, setScriptedGameEventsState] = useState(true);
@@ -222,9 +230,9 @@ export function useVtuberShow({
           motionDescriptions: HARU_MOTION_DESCRIPTIONS,
         };
 
-        // The route is Gemini, which folds every system message into its
-        // system instruction, so directions go as user turns (see
-        // docs/guide/llm.md).
+        // The route runs Gemini or OpenAI (VTUBER_LLM_PROVIDER). Gemini folds
+        // every system message into its system instruction, so directions go
+        // as user turns, which is harmless on OpenAI (see docs/guide/llm.md).
         const llm = createLLMManager(
           createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
@@ -372,9 +380,15 @@ export function useVtuberShow({
     // Fresh sources per show: the scripts replay from this Start.
     const chatSource = createPushSource();
     chatSourceRef.current = chatSource;
+    // Chosen once per show: a game that connects or drops later does not
+    // change the running plan.
+    const showPlan = game.isConnected()
+      ? MINESWEEPER_SHOW_PLAN
+      : DEFAULT_SHOW_PLAN;
+    setPlan(showPlan);
     const director = createDirector({
       port: session.port,
-      plan: DEFAULT_SHOW_PLAN,
+      plan: showPlan,
       config: SHOW_DIRECTOR_CONFIG,
       sources: [
         chatSource,
@@ -445,6 +459,7 @@ export function useVtuberShow({
     lifecycle,
     needsReload,
     snapshot,
+    plan,
     log,
     status,
     caption,

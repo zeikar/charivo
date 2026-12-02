@@ -1,0 +1,242 @@
+import type { CSSProperties } from "react";
+
+import { cellLabel, DIFFICULTIES } from "../../game/minesweeper/board";
+import type { GameBoardFrame } from "../../game/protocol";
+
+const STATUS_LABELS: Record<GameBoardFrame["status"], string> = {
+  playing: "Playing",
+  won: "Won",
+  lost: "Lost",
+  canceled: "Canceled",
+};
+
+const STATUS_TONES: Record<GameBoardFrame["status"], string> = {
+  playing: "text-gray-900",
+  won: "text-emerald-700",
+  lost: "text-red-600",
+  canceled: "text-gray-500",
+};
+
+// The classic Minesweeper number colours, darkened where white needs it.
+const NUMBER_TONES = [
+  "",
+  "text-blue-600",
+  "text-green-700",
+  "text-red-600",
+  "text-indigo-900",
+  "text-rose-900",
+  "text-teal-700",
+  "text-gray-900",
+  "text-gray-500",
+];
+
+// Hidden and flagged cells look raised; open cells are flat.
+const RAISED =
+  "bg-gray-200 shadow-[inset_1.5px_1.5px_0_rgba(255,255,255,0.9),inset_-1.5px_-1.5px_0_rgba(0,0,0,0.13)]";
+
+function difficultyName({ cols, rows, mines }: GameBoardFrame): string {
+  for (const [name, config] of Object.entries(DIFFICULTIES)) {
+    if (
+      config.cols === cols &&
+      config.rows === rows &&
+      config.mines === mines
+    ) {
+      return name[0].toUpperCase() + name.slice(1);
+    }
+  }
+  return `${cols}x${rows}`;
+}
+
+function describeMines(board: GameBoardFrame): string {
+  if (board.status === "won") return "0 mines left";
+  // A lost board shows every mine, flagged or not, so its flags are gone.
+  if (board.status === "lost") return `${board.mines} mines`;
+  let flags = 0;
+  for (const cell of board.cells) if (cell === "F") flags += 1;
+  return `${board.mines - flags} mines left`;
+}
+
+function describeCell(cell: string): string {
+  if (cell === ".") return "hidden";
+  if (cell === "F") return "flagged";
+  if (cell === "*") return "mine";
+  if (cell === "0") return "blank";
+  return cell;
+}
+
+function Flag() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden className="h-[1.05em] w-[1.05em]">
+      <path d="M5 2.5v11" stroke="#1f2937" strokeWidth="1.6" />
+      <path d="M5.8 2.6 12.6 5.4 5.8 8.2Z" fill="#dc2626" />
+      <path d="M3 13.5h5" stroke="#1f2937" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function Mine() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden className="h-[1.05em] w-[1.05em]">
+      <path
+        d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"
+        stroke="#111827"
+        strokeWidth="1.4"
+      />
+      <circle cx="8" cy="8" r="4" fill="#111827" />
+      <circle cx="6.6" cy="6.6" r="1.1" fill="#fff" />
+    </svg>
+  );
+}
+
+function Cell({ cell, pending }: { cell: string; pending: boolean }) {
+  let look: string;
+  let content = null;
+  if (cell === ".") {
+    look = RAISED;
+  } else if (cell === "F") {
+    look = RAISED;
+    content = <Flag />;
+  } else if (cell === "*") {
+    look = "bg-red-100";
+    content = <Mine />;
+  } else {
+    look = `bg-white font-bold ${NUMBER_TONES[Number(cell)]}`;
+    content = cell === "0" ? null : cell;
+  }
+  return (
+    <div
+      className={`relative flex aspect-square items-center justify-center leading-none ${look}`}
+    >
+      {content}
+      {pending && (
+        // A ring plus a target dot: the shape marks the cell without colour.
+        <span
+          aria-hidden
+          className="absolute inset-0 z-10 flex items-center justify-center rounded-[3px] ring-[3px] ring-inset ring-blue-600"
+        >
+          <span className="h-[32%] w-[32%] rounded-full border-2 border-blue-600 bg-white" />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Board({ board }: { board: GameBoardFrame }) {
+  const { cols, rows } = board;
+  const colIndexes = Array.from({ length: cols }, (_, col) => col);
+  const rowIndexes = Array.from({ length: rows }, (_, row) => row);
+  const columns = `repeat(${cols}, minmax(0, 1fr))`;
+  // A cell is at most 2.25rem on a small board and 1.75rem on a large one;
+  // below that it shrinks with the card.
+  const cellMax = cols <= 9 ? 2.25 : 1.75;
+  const boardStyle: CSSProperties = {
+    maxWidth: `calc(1.5rem + ${cols * cellMax}rem + ${cols + 1}px)`,
+  };
+  // About 60% of a cell's width, from the cells' container width.
+  const cellFont: CSSProperties = {
+    fontSize: `min(${cellMax * 0.55}rem, ${60 / cols}cqw)`,
+  };
+
+  return (
+    <div
+      className="mx-auto grid w-full grid-cols-[1.5rem_minmax(0,1fr)] text-[11px] font-medium text-gray-500 sm:text-xs"
+      style={boardStyle}
+    >
+      {/* The labels repeat what each cell's name says, so they are hidden from
+          assistive technology. */}
+      <span aria-hidden />
+      <div
+        aria-hidden
+        className="grid gap-px px-px pb-1 text-center"
+        style={{ gridTemplateColumns: columns }}
+      >
+        {colIndexes.map((col) => (
+          <span key={col}>{cellLabel(col, 0).slice(0, 1)}</span>
+        ))}
+      </div>
+      <div
+        aria-hidden
+        className="grid gap-px py-px pr-1.5 text-right tabular-nums"
+        style={{ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
+      >
+        {rowIndexes.map((row) => (
+          <span key={row} className="flex items-center justify-end">
+            {row + 1}
+          </span>
+        ))}
+      </div>
+      <div className="@container min-w-0">
+        <div
+          role="group"
+          aria-label={`Board, ${cols} columns by ${rows} rows`}
+          className="grid gap-px overflow-hidden rounded-md border border-gray-300 bg-gray-300"
+          style={{ ...cellFont, gridTemplateColumns: columns }}
+        >
+          {rowIndexes.map((row) =>
+            colIndexes.map((col) => {
+              const label = cellLabel(col, row);
+              const cell = board.cells[row * cols + col];
+              const pending = board.pending === label;
+              return (
+                <div
+                  key={label}
+                  role="img"
+                  aria-label={`${label} ${describeCell(cell)}${pending ? ", next pick" : ""}`}
+                >
+                  <Cell cell={cell} pending={pending} />
+                </div>
+              );
+            }),
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Stateless: everything it shows comes from the latest board frame. */
+export function BoardView({ board }: { board: GameBoardFrame | null }) {
+  return (
+    <section
+      aria-label="Minesweeper board"
+      className="flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-200 px-4 py-3">
+        {/* Always mounted, so a change of status is announced. */}
+        <p role="status" className="text-base font-semibold text-gray-900">
+          {board ? (
+            <>
+              {difficultyName(board)} · {describeMines(board)} ·{" "}
+              <span className={STATUS_TONES[board.status]}>
+                {STATUS_LABELS[board.status]}
+              </span>
+            </>
+          ) : (
+            "No board"
+          )}
+        </p>
+        {board?.pending && (
+          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 ring-1 ring-blue-200">
+            <span
+              aria-hidden
+              className="h-2.5 w-2.5 rounded-full border-2 border-blue-600 bg-white"
+            />
+            Next pick {board.pending}
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-1 items-start px-4 py-4">
+        {board ? (
+          <Board board={board} />
+        ) : (
+          <div className="flex min-h-48 w-full flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 px-6 py-8 text-center">
+            <p className="max-w-56 text-sm leading-relaxed text-gray-500">
+              Turn on Live game in the Director panel, then start a board.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
