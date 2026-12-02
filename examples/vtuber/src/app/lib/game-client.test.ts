@@ -5,6 +5,16 @@ import { createGameClient, type GameSocket } from "./game-client";
 const URL = "ws://127.0.0.1:3003/events";
 
 const context = JSON.stringify({ type: "context", key: "state", text: "L1" });
+const board = {
+  type: "board",
+  rev: 3,
+  cols: 2,
+  rows: 2,
+  mines: 1,
+  cells: "1.F*",
+  status: "lost",
+  pending: "B1",
+};
 
 class FakeSocket implements GameSocket {
   static instances: FakeSocket[] = [];
@@ -34,15 +44,17 @@ class FakeSocket implements GameSocket {
 function setup() {
   const onStatus = vi.fn();
   const onMessage = vi.fn();
+  const onBoard = vi.fn();
   const onRejected = vi.fn();
   const client = createGameClient({
     url: URL,
     WebSocketImpl: FakeSocket,
     onStatus,
     onMessage,
+    onBoard,
     onRejected,
   });
-  return { client, onStatus, onMessage, onRejected };
+  return { client, onStatus, onMessage, onBoard, onRejected };
 }
 
 function socket(index: number): FakeSocket {
@@ -71,7 +83,7 @@ describe("createGameClient", () => {
   });
 
   it("passes a valid frame to onMessage parsed", () => {
-    const { client, onMessage, onRejected } = setup();
+    const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).send(context);
@@ -81,10 +93,11 @@ describe("createGameClient", () => {
       text: "L1",
     });
     expect(onRejected).not.toHaveBeenCalled();
+    expect(onBoard).not.toHaveBeenCalled();
   });
 
   it("passes an invalid frame to onRejected with the reason, not to onMessage", () => {
-    const { client, onMessage, onRejected } = setup();
+    const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).send("{not json");
@@ -93,6 +106,33 @@ describe("createGameClient", () => {
       ["frame is not valid JSON"],
       ["frame is not text"],
     ]);
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onBoard).not.toHaveBeenCalled();
+  });
+
+  it("passes a board frame to onBoard only", () => {
+    const { client, onMessage, onBoard, onRejected } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).send(JSON.stringify(board));
+    expect(onBoard.mock.calls).toEqual([[board]]);
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onRejected).not.toHaveBeenCalled();
+
+    socket(0).send(context);
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes a malformed board frame to onRejected, not to onBoard", () => {
+    const { client, onMessage, onBoard, onRejected } = setup();
+    client.connect();
+    socket(0).open();
+    socket(0).send(JSON.stringify({ ...board, cells: "1.F" }));
+    expect(onRejected.mock.calls).toEqual([
+      ["cells must be 4 characters of . F * 0-8"],
+    ]);
+    expect(onBoard).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
   });
 

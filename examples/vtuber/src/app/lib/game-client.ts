@@ -2,7 +2,7 @@
 // that retries every 3 s until disconnect(). Each frame is validated here, so
 // only parsed messages leave this module.
 import { parseGameFrame } from "../../game/protocol";
-import type { GameMessage } from "../../game/protocol";
+import type { GameBoardFrame, GameMessage } from "../../game/protocol";
 
 /**
  * `connecting` is the first attempt after connect(); once a socket closes the
@@ -28,6 +28,8 @@ export interface GameClientOptions {
   WebSocketImpl?: new (url: string) => GameSocket;
   onStatus(status: GameClientStatus): void;
   onMessage(message: GameMessage): void;
+  /** Board frames come here only, never to onMessage. */
+  onBoard(frame: GameBoardFrame): void;
   onRejected(reason: string): void;
 }
 
@@ -43,6 +45,7 @@ export function createGameClient({
   WebSocketImpl = globalThis.WebSocket,
   onStatus,
   onMessage,
+  onBoard,
   onRejected,
 }: GameClientOptions): GameClient {
   let status: GameClientStatus = "off";
@@ -70,10 +73,12 @@ export function createGameClient({
         return;
       }
       const result = parseGameFrame(event.data);
-      if (result.success) {
-        onMessage(result.message);
-      } else {
+      if (!result.success) {
         onRejected(result.reason);
+      } else if ("board" in result) {
+        onBoard(result.board);
+      } else {
+        onMessage(result.message);
       }
     };
     // An error is always followed by a close, which does the retry.

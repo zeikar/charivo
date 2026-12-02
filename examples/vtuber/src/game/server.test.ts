@@ -126,7 +126,11 @@ describe("game server", () => {
     for (const raw of client.frames) {
       const parsed = parseGameFrame(raw);
       expect(parsed.success).toBe(true);
-      if (parsed.success) types.add(parsed.message.type);
+      if (parsed.success) {
+        types.add(
+          "message" in parsed ? parsed.message.type : parsed.board.type,
+        );
+      }
     }
     expect(types).toEqual(new Set(["context", "notify"]));
   });
@@ -149,7 +153,7 @@ describe("game server", () => {
       success: true,
       message: { type: "context" },
     });
-    if (frame.success) {
+    if (frame.success && "message" in frame) {
       expect(frame.message.text.toLowerCase()).toContain("canceled");
     }
   });

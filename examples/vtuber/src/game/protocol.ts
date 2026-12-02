@@ -1,6 +1,8 @@
 // The data plane between the mock game and the show: one JSON object per text
-// frame, game to show only. This module imports nothing so the browser bundle
-// and the Node process can both load it as is.
+// frame, game to show only. This module imports only the board rules, which
+// import nothing, so the browser bundle and the Node process can both load it
+// as is.
+import { cellLabel, parseCellLabel } from "./minesweeper/board.ts";
 
 export const GAME_HOST = "127.0.0.1";
 export const GAME_PORT = 3003;
@@ -45,8 +47,30 @@ export interface GameNotifyMessage {
 
 export type GameMessage = GameContextMessage | GameNotifyMessage;
 
+/**
+ * The whole board for the UI, sent on change and on connect. It is not a
+ * `GameMessage`: the show's feed and activity log never see it.
+ */
+export interface GameBoardFrame {
+  type: "board";
+  /** The board's revision; it only grows within one board. */
+  rev: number;
+  cols: number;
+  rows: number;
+  mines: number;
+  /**
+   * Row-major, one character per cell: `.` hidden, `F` flagged, `*` a mine
+   * shown after a loss, `0`-`8` open with that many adjacent mines.
+   */
+  cells: string;
+  status: "playing" | "won" | "lost" | "canceled";
+  /** The cell the player is about to reveal, as a label such as "D4". */
+  pending?: string;
+}
+
 export type GameFrameResult =
   | { success: true; message: GameMessage }
+  | { success: true; board: GameBoardFrame }
   | { success: false; reason: string };
 
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -54,6 +78,14 @@ const AFFECT_HINT_PATTERN = /^[a-z][a-z-]{0,23}$/;
 const URGENCIES: readonly string[] = ["low", "normal", "high"];
 const MIN_TTL_MS = 1_000;
 const MAX_TTL_MS = 60_000;
+const MAX_BOARD_SIDE = 30;
+const BOARD_CELLS_PATTERN = /^[.F*0-8]*$/;
+const BOARD_STATUSES: readonly string[] = [
+  "playing",
+  "won",
+  "lost",
+  "canceled",
+];
 
 function fail(reason: string): GameFrameResult {
   return { success: false, reason };
@@ -135,7 +167,74 @@ export function parseGameFrame(raw: string): GameFrameResult {
     return { success: true, message };
   }
 
-  return fail('type must be "context" or "notify"');
+  if (frame.type === "board") return parseBoardFrame(frame);
+
+  return fail('type must be "context", "notify", or "board"');
+}
+
+function parseBoardFrame(frame: Record<string, unknown>): GameFrameResult {
+  if (!Number.isSafeInteger(frame.rev) || (frame.rev as number) < 0) {
+    return fail("rev must be a non-negative integer");
+  }
+  if (!isBoardSide(frame.cols)) {
+    return fail(`cols must be an integer 1-${MAX_BOARD_SIDE}`);
+  }
+  if (!isBoardSide(frame.rows)) {
+    return fail(`rows must be an integer 1-${MAX_BOARD_SIDE}`);
+  }
+  const total = frame.cols * frame.rows;
+  if (
+    !Number.isInteger(frame.mines) ||
+    (frame.mines as number) < 0 ||
+    (frame.mines as number) > total
+  ) {
+    return fail(`mines must be an integer 0-${total}`);
+  }
+  if (
+    typeof frame.cells !== "string" ||
+    frame.cells.length !== total ||
+    !BOARD_CELLS_PATTERN.test(frame.cells)
+  ) {
+    return fail(`cells must be ${total} characters of . F * 0-8`);
+  }
+  if (
+    typeof frame.status !== "string" ||
+    !BOARD_STATUSES.includes(frame.status)
+  ) {
+    return fail("status must be playing, won, lost, or canceled");
+  }
+  const board: GameBoardFrame = {
+    type: "board",
+    rev: frame.rev as number,
+    cols: frame.cols,
+    rows: frame.rows,
+    mines: frame.mines as number,
+    cells: frame.cells,
+    status: frame.status as GameBoardFrame["status"],
+  };
+  if (frame.pending !== undefined) {
+    // Labels name 26 columns at most, so a wider board's far columns have none.
+    const pos =
+      typeof frame.pending === "string" ? parseCellLabel(frame.pending) : null;
+    if (
+      pos === null ||
+      pos.col >= board.cols ||
+      pos.row >= board.rows ||
+      cellLabel(pos.col, pos.row) !== frame.pending
+    ) {
+      return fail("pending must be a cell label on the board");
+    }
+    board.pending = frame.pending;
+  }
+  return { success: true, board };
+}
+
+function isBoardSide(value: unknown): value is number {
+  return (
+    Number.isInteger(value) &&
+    (value as number) >= 1 &&
+    (value as number) <= MAX_BOARD_SIDE
+  );
 }
 
 function isPositiveInteger(value: unknown): value is number {
