@@ -31,6 +31,7 @@
       "@charivo/render": ["../../packages/render/src/index.ts"],
       "@charivo/render-live2d": ["../../packages/render-live2d"],
       "@charivo/server/gemini": ["../../packages/server/src/gemini/index.ts"],
+      "@charivo/server/openai": ["../../packages/server/src/openai/index.ts"],
       "@/*": ["./src/*"]
     }
   },

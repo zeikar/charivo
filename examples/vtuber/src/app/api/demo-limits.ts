@@ -1,7 +1,7 @@
 /**
  * Bounds for this example's chat route, an unauthenticated proxy onto
- * `GEMINI_API_KEY`, so the defence is shape: pin the model, and bound what one
- * request can carry. The example is local-only (loopback), and deliberately
+ * `GEMINI_API_KEY` or `OPENAI_API_KEY` (per `VTUBER_LLM_PROVIDER`), so the
+ * defence is shape: pin the model, and bound what one request can carry. The example is local-only (loopback), and deliberately
  * has no rate limiting or request counting.
  */
 
@@ -101,3 +101,4 @@ export const CHAT_MAX_TOOL_CALL_ID_CHARS = 256;
 
 /** Pinned so the route picks the model it pays for instead of inheriting the provider default. */
 export const CHAT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const CHAT_OPENAI_MODEL = "gpt-5.6-terra";

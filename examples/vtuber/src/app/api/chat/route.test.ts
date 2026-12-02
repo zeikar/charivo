@@ -7,6 +7,17 @@ vi.mock("@charivo/server/gemini", () => ({
   createGeminiLLMProvider: () => ({ generateResponseWithTools }),
 }));
 
+const openaiGenerate = vi.fn();
+const openaiConfigs: Record<string, unknown>[] = [];
+let openaiLogAtCreate: string | undefined;
+vi.mock("@charivo/server/openai", () => ({
+  createOpenAILLMProvider: (config: Record<string, unknown>) => {
+    openaiConfigs.push(config);
+    openaiLogAtCreate = process.env.OPENAI_LOG;
+    return { generateResponseWithTools: openaiGenerate };
+  },
+}));
+
 import { POST } from "./route";
 
 function post(
@@ -26,8 +37,13 @@ const JSON_HEADERS = { "content-type": "application/json" };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  openaiConfigs.length = 0;
+  openaiLogAtCreate = undefined;
   vi.stubEnv("GEMINI_API_KEY", "test-key");
+  vi.stubEnv("VTUBER_LLM_PROVIDER", "");
   generateResponseWithTools.mockResolvedValue({ content: "Hello!" });
+  openaiGenerate.mockResolvedValue({ content: "From OpenAI" });
 });
 
 describe("POST /api/chat: caller checks", () => {
@@ -103,5 +119,124 @@ describe("POST /api/chat: tool calls", () => {
       })
     ).json();
     expect(body.toolCalls).toEqual(calls.slice(0, TOOL_CALLS_PER_ROUND));
+  });
+});
+
+describe("POST /api/chat: provider switch", () => {
+  it.each(["", "gemini"])(
+    "uses Gemini only when VTUBER_LLM_PROVIDER is %j",
+    async (value) => {
+      vi.stubEnv("VTUBER_LLM_PROVIDER", value);
+      const response = await post(JSON_HEADERS);
+      expect(response.status).toBe(200);
+      expect(generateResponseWithTools).toHaveBeenCalledTimes(1);
+      expect(openaiConfigs).toEqual([]);
+      expect(openaiGenerate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses Gemini when VTUBER_LLM_PROVIDER is unset", async () => {
+    delete process.env.VTUBER_LLM_PROVIDER;
+    const response = await post(JSON_HEADERS);
+    expect(response.status).toBe(200);
+    expect(generateResponseWithTools).toHaveBeenCalledTimes(1);
+    expect(openaiGenerate).not.toHaveBeenCalled();
+  });
+
+  it("builds the OpenAI provider with the pinned model and reasoning off", async () => {
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
+    const response = await post(JSON_HEADERS);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ message: "From OpenAI" });
+    expect(openaiConfigs).toEqual([
+      {
+        apiKey: "openai-test-key",
+        model: "gpt-5.6-terra",
+        reasoningEffort: "none",
+      },
+    ]);
+    expect(generateResponseWithTools).not.toHaveBeenCalled();
+  });
+
+  it("answers 500 without a provider call when the OpenAI key is missing", async () => {
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await post(JSON_HEADERS);
+    expect(response.status).toBe(500);
+    expect(openaiConfigs).toEqual([]);
+    expect(openaiGenerate).not.toHaveBeenCalled();
+    expect(generateResponseWithTools).not.toHaveBeenCalled();
+  });
+
+  it("answers 500 without a provider call for an unknown provider", async () => {
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "claude");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await post(JSON_HEADERS);
+    expect(response.status).toBe(500);
+    expect(openaiConfigs).toEqual([]);
+    expect(openaiGenerate).not.toHaveBeenCalled();
+    expect(generateResponseWithTools).not.toHaveBeenCalled();
+  });
+
+  it("bounds the reply and trims tool calls on the OpenAI path", async () => {
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
+    const calls = Array.from({ length: 6 }, (_, i) => ({
+      id: `c${i}`,
+      name: "setExpression",
+      arguments: {},
+    }));
+    openaiGenerate.mockResolvedValue({
+      content: "Word. ".repeat(CHAT_REPLY_MAX_CHARS),
+      toolCalls: calls,
+    });
+    const body = await (await post(JSON_HEADERS)).json();
+    expect(body.message.length).toBeLessThanOrEqual(CHAT_REPLY_MAX_CHARS);
+    expect(body.toolCalls).toEqual(calls.slice(0, TOOL_CALLS_PER_ROUND));
+  });
+
+  it("never leaks a provider error's text, only its numeric status", async () => {
+    const fakeKey = "sk-fake-secret-key-123";
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    const cause = Object.assign(new Error(`Incorrect API key ${fakeKey}`), {
+      status: 401,
+    });
+    openaiGenerate.mockRejectedValue(
+      new Error(`Provider failed: ${fakeKey}`, { cause }),
+    );
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const infoLog = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await post(JSON_HEADERS);
+    const text = await response.text();
+
+    expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: "Failed to generate response" });
+    expect(text).not.toContain(fakeKey);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(String(errorLog.mock.calls[0][0])).toContain("401");
+    for (const spy of [errorLog, warnLog, infoLog]) {
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(fakeKey);
+      for (const call of spy.mock.calls) {
+        for (const arg of call) expect(typeof arg).toBe("string");
+      }
+    }
+  });
+
+  it("forces OPENAI_LOG off before the OpenAI provider is built, and leaves it for Gemini", async () => {
+    vi.stubEnv("OPENAI_LOG", "debug");
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
+    await post(JSON_HEADERS);
+    expect(openaiLogAtCreate).toBe("off");
+
+    vi.stubEnv("OPENAI_LOG", "debug");
+    vi.stubEnv("VTUBER_LLM_PROVIDER", "gemini");
+    await post(JSON_HEADERS);
+    expect(process.env.OPENAI_LOG).toBe("debug");
   });
 });

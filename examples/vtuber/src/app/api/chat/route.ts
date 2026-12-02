@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createGeminiLLMProvider } from "@charivo/server/gemini";
+import { createOpenAILLMProvider } from "@charivo/server/openai";
 import { parseChatRequest } from "../chat-request";
-import { CHAT_GEMINI_MODEL, TOOL_CALLS_PER_ROUND } from "../demo-limits";
+import {
+  CHAT_GEMINI_MODEL,
+  CHAT_OPENAI_MODEL,
+  TOOL_CALLS_PER_ROUND,
+} from "../demo-limits";
 import { boundReply } from "../reply-budget";
 
 // The route is unauthenticated and the app is loopback-only, so a page on
@@ -13,12 +18,41 @@ const ALLOWED_ORIGINS = new Set([
   "http://localhost:3002",
 ]);
 
-function getGeminiKey(): string {
-  const apiKey = process.env.GEMINI_API_KEY;
+function getKey(name: "GEMINI_API_KEY" | "OPENAI_API_KEY"): string {
+  const apiKey = process.env[name];
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY not configured");
+    throw new Error(`${name} not configured`);
   }
   return apiKey;
+}
+
+function createProvider() {
+  const provider = process.env.VTUBER_LLM_PROVIDER;
+  if (provider === undefined || provider === "" || provider === "gemini") {
+    return createGeminiLLMProvider({
+      apiKey: getKey("GEMINI_API_KEY"),
+      model: CHAT_GEMINI_MODEL,
+    });
+  }
+  if (provider === "openai") {
+    // The SDK reads OPENAI_LOG when its client is built, and at `debug` it
+    // prints provider error bodies itself; the provider config has no log option.
+    process.env.OPENAI_LOG = "off";
+    return createOpenAILLMProvider({
+      apiKey: getKey("OPENAI_API_KEY"),
+      model: CHAT_OPENAI_MODEL,
+      // The model rejects `temperature` unless reasoning is off.
+      reasoningEffort: "none",
+    });
+  }
+  throw new Error("Unknown VTUBER_LLM_PROVIDER");
+}
+
+/** The upstream HTTP status, if the error's cause carries one. */
+function upstreamStatus(error: unknown): number | undefined {
+  const cause = (error as { cause?: unknown } | null)?.cause;
+  const status = (cause as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
 }
 
 export async function POST(request: NextRequest) {
@@ -47,10 +81,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const llmProvider = createGeminiLLMProvider({
-      apiKey: getGeminiKey(),
-      model: CHAT_GEMINI_MODEL,
-    });
+    const llmProvider = createProvider();
 
     const { messages, tools } = parsed.value;
     const result = await llmProvider.generateResponseWithTools(messages, tools);
@@ -64,7 +95,14 @@ export async function POST(request: NextRequest) {
       toolCalls: result.toolCalls?.slice(0, TOOL_CALLS_PER_ROUND),
     });
   } catch (error) {
-    console.error("Gemini LLM Provider Error:", error);
+    // The error, its message and its cause carry the provider's text, which
+    // can echo a key, so only a fixed message and the numeric status are logged.
+    const status = upstreamStatus(error);
+    console.error(
+      status === undefined
+        ? "LLM provider error"
+        : `LLM provider error (upstream status ${status})`,
+    );
 
     return NextResponse.json(
       { error: "Failed to generate response" },
