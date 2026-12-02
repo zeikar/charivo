@@ -17,6 +17,8 @@ const openaiMocks = vi.hoisted(() => {
   };
 
   type ChatCompletionLike = {
+    model?: string;
+    usage?: Record<string, unknown>;
     choices: Array<{
       message?: {
         content?: string | null;
@@ -479,5 +481,114 @@ describe("GeminiLLMProvider.generateResponseWithTools", () => {
     await expectation;
 
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("GeminiLLMProvider usage", () => {
+  const usage = {
+    // Measured: thinking tokens are counted only in the total.
+    prompt_tokens: 23,
+    completion_tokens: 2,
+    total_tokens: 1199,
+  };
+  const reported = {
+    model: "served-model",
+    inputTokens: 23,
+    outputTokens: 1176,
+  };
+  const tools: ToolDefinition[] = [];
+  const messages: LLMMessage[] = [{ role: "user", content: "hi" }];
+
+  function setup(
+    onUsage: (value: unknown) => void | Promise<void>,
+    completion: Record<string, unknown> = {},
+  ) {
+    openaiMocks.createCompletion.mockResolvedValue({
+      model: "served-model",
+      usage,
+      choices: [{ message: { content: "Final answer" } }],
+      ...completion,
+    });
+    return new GeminiLLMProvider({
+      apiKey: "key",
+      model: "asked-model",
+      dangerouslyAllowBrowser: true,
+      onUsage,
+    });
+  }
+
+  it("reports each request once, with and without tools", async () => {
+    const onUsage = vi.fn();
+    const provider = setup(onUsage);
+
+    await provider.generateResponse(messages);
+    expect(onUsage.mock.calls).toEqual([[reported]]);
+
+    await provider.generateResponseWithTools(messages, tools);
+    expect(onUsage.mock.calls).toEqual([[reported], [reported]]);
+  });
+
+  it("names the requested model when the API names none", async () => {
+    const onUsage = vi.fn();
+    await setup(onUsage, { model: undefined }).generateResponse(messages);
+    expect(onUsage.mock.calls[0]![0].model).toBe("asked-model");
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["incomplete", { prompt_tokens: 3 }],
+  ])("reports nothing when usage is %s", async (_name, value) => {
+    const onUsage = vi.fn();
+    const reply = await setup(onUsage, { usage: value }).generateResponse(
+      messages,
+    );
+    expect(reply).toBe("Final answer");
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing for a failed request", async () => {
+    const onUsage = vi.fn();
+    const provider = setup(onUsage);
+    openaiMocks.createCompletion.mockRejectedValue(new Error("down"));
+    await expect(provider.generateResponse(messages)).rejects.toThrow();
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it("reports a paid reply whose tool call cannot be read", async () => {
+    const onUsage = vi.fn();
+    const provider = setup(onUsage, {
+      choices: [{ message: { tool_calls: [null] } }],
+    });
+    await expect(
+      provider.generateResponseWithTools(messages, tools),
+    ).rejects.toThrow();
+    expect(onUsage.mock.calls).toEqual([[reported]]);
+  });
+
+  it.each([
+    [
+      "throws",
+      () => {
+        throw new Error("listener");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("listener"))],
+  ])("keeps the reply when the listener %s", async (_name, listener) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const reply = await setup(listener).generateResponse(messages);
+      expect(reply).toBe("Final answer");
+      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("does not wait for the listener", async () => {
+    const provider = setup(() => new Promise<void>(() => {}));
+    expect(await provider.generateResponse(messages)).toBe("Final answer");
+    expect(
+      (await provider.generateResponseWithTools(messages, tools)).content,
+    ).toBe("Final answer");
   });
 });

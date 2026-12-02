@@ -347,11 +347,13 @@ and the numeric HTTP status, and the chat route turns the OpenAI
 SDK's own logging off (`OPENAI_LOG`). Without the key the game runs rule-only.
 
 **Budget.** The player's token usage is logged and summed into the artifact's
-`playerTokens`; one live call on 2026-12-02 measured 297 tokens (272 prompt and 25
-completion) in about 2.8 s. Talker and classifier usage cannot be logged:
-`@charivo/llm`'s OpenAI provider discards `usage`, so read those totals on the
-OpenAI dashboard. This is a known gap in a published package, reported here and
-not worked around. The daily allowance on the key is unconfirmed.
+`playerTokens`; one live call on 2026-12-02 measured 297 tokens (272 prompt and
+25 completion) in about 2.8 s. The talker and the classifier share the chat
+route, which logs each request's tokens and a running total for both together.
+The total restarts with the server, and with a dev reload of the route. A
+request that times out or gets no answer is not counted even if it is billed, so
+the provider's dashboard stays the authority. The daily allowance on the key is
+unconfirmed.
 
 **Status.** Automated tests cover the rules, the solver, the players (with the
 network faked), the match, the outbox timing, the wire parsers, the A2A task

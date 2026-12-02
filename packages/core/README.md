@@ -488,6 +488,9 @@ Execution helpers, shared so both managers run tools with the same guarantees:
   either path
 - `LLMToolCall`: `{ id, name, arguments }`
 - `LLMToolResponse`: `{ content, toolCalls? }`
+- `LLMUsage`: `{ model, inputTokens, outputTokens, cachedInputTokens? }`, what
+  one request consumed; the `@charivo/llm` providers that report it take an
+  `onUsage` listener
 - `LLMProvider.generateResponseWithTools?(messages, tools)`: optional
   tool-calling variant a provider implements alongside `generateResponse`
 - `LLMClient.callWithTools?(messages, tools)`: optional tool-calling variant a

@@ -606,6 +606,18 @@ export interface LLMToolResponse {
   toolCalls?: LLMToolCall[];
 }
 
+/** What one LLM request consumed, in tokens. */
+export interface LLMUsage {
+  /** The model the API says answered, or the requested one if it names none. */
+  model: string;
+  /** Every input token, cached ones included. */
+  inputTokens: number;
+  /** Every token billed as output, including reasoning the reply never shows. */
+  outputTokens: number;
+  /** The part of `inputTokens` served from a prompt cache, if reported. */
+  cachedInputTokens?: number;
+}
+
 // LLM provider (generates LLM responses server-side)
 export interface LLMProvider {
   generateResponse(messages: LLMMessage[]): Promise<string>;

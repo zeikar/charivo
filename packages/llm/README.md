@@ -309,7 +309,8 @@ shown during generation, only with the speech.
   dev/testing only) and, for server-side use, `createOpenAILLMProvider(config)`,
   `OpenAILLMProvider`, `type OpenAILLMConfig`, `type OpenAIReasoningEffort`.
   The default model is `gpt-5.6-luna`, sent with `reasoning_effort: "none"`;
-  set `reasoningEffort` for other gpt-5 family models
+  set `reasoningEffort` for other gpt-5 family models. `onUsage` reports each
+  request's token usage (see below)
 - `@charivo/llm/openclaw`: `createOpenClawLLMClient(config)` (browser client,
   dev/testing only) and, for server-side use, `createOpenClawLLMProvider(config)`,
   `OpenClawLLMProvider`, `type OpenClawLLMConfig`. `sessionKey` exists only on
@@ -322,7 +323,19 @@ shown during generation, only with the speech.
   `GeminiLLMProvider`, `type GeminiLLMConfig`. Tool-call history is resent with
   Gemini's documented `skip_thought_signature_validator` placeholder because
   `LLMToolCall` carries no thought signature, so reasoning continuity across
-  tool rounds is lost.
+  tool rounds is lost. `onUsage` reports each request's token usage (see below).
+
+`onUsage(usage)` is called once for each request the API answered with usage,
+even when the reply itself then cannot be read, on both `generateResponse` and
+`generateResponseWithTools`, with `{ model, inputTokens, outputTokens,
+cachedInputTokens? }`. `outputTokens` includes reasoning or thinking tokens the
+reply never shows. It is computed as the API's total minus its input, because
+Gemini leaves thinking tokens out of its completion count. `cachedInputTokens`
+is absent when the API does not report it. The listener is not awaited, and one
+that throws or rejects is logged without failing the request. A request that
+times out or gets no answer reports nothing even if the API bills it, so the
+provider's dashboard stays the authority on cost. The OpenClaw provider does not
+report usage.
 
 ## Manager API
 

@@ -6,6 +6,7 @@ import {
   toCharivoError,
   type LLMMessage,
   type LLMToolResponse,
+  type LLMUsage,
   type ToolDefinition,
 } from "@charivo/core";
 import {
@@ -13,6 +14,7 @@ import {
   toOpenAIChatMessages,
   toOpenAITools,
 } from "../openai-tool-format";
+import { reportUsage } from "../usage";
 
 const GEMINI_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta/openai/";
@@ -27,6 +29,13 @@ export interface GeminiLLMConfig {
   model?: string;
   temperature?: number;
   maxTokens?: number;
+  /**
+   * Called once for each request the API answered with usage, even when the
+   * reply itself then cannot be read. It is not awaited, and an error it throws
+   * or rejects with is logged without failing the request. A request that
+   * times out or gets no answer reports nothing, even if the API bills it.
+   */
+  onUsage?: (usage: LLMUsage) => void | Promise<void>;
   dangerouslyAllowBrowser?: boolean;
 }
 
@@ -61,6 +70,7 @@ export class GeminiLLMProvider implements LLMProvider {
   private model: string;
   private temperature?: number;
   private maxTokens: number;
+  private onUsage?: (usage: LLMUsage) => void | Promise<void>;
 
   constructor(config: GeminiLLMConfig) {
     if (typeof window !== "undefined" && !config.dangerouslyAllowBrowser) {
@@ -78,6 +88,7 @@ export class GeminiLLMProvider implements LLMProvider {
     this.model = config.model || DEFAULT_MODEL;
     this.temperature = config.temperature;
     this.maxTokens = config.maxTokens || 1000;
+    this.onUsage = config.onUsage;
   }
 
   async generateResponse(messages: LLMMessage[]): Promise<string> {
@@ -98,6 +109,7 @@ export class GeminiLLMProvider implements LLMProvider {
         `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
       );
 
+      reportUsage(this.onUsage, this.model, completion);
       return completion.choices[0]?.message?.content || "";
     } catch (error) {
       throw toCharivoError("provider", error, "Gemini LLM request failed");
@@ -128,6 +140,7 @@ export class GeminiLLMProvider implements LLMProvider {
         `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
       );
 
+      reportUsage(this.onUsage, this.model, completion);
       return toLLMToolResponse(completion.choices[0]?.message);
     } catch (error) {
       throw toCharivoError("provider", error, "Gemini LLM request failed");

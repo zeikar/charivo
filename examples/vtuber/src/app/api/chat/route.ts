@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { LLMUsage } from "@charivo/core";
 import { createGeminiLLMProvider } from "@charivo/server/gemini";
 import { createOpenAILLMProvider } from "@charivo/server/openai";
 import { parseChatRequest } from "../chat-request";
@@ -32,6 +33,7 @@ function createProvider() {
     return createGeminiLLMProvider({
       apiKey: getKey("GEMINI_API_KEY"),
       model: CHAT_GEMINI_MODEL,
+      onUsage: logUsage,
     });
   }
   if (provider === "openai") {
@@ -43,9 +45,25 @@ function createProvider() {
       model: CHAT_OPENAI_MODEL,
       // The model rejects `temperature` unless reasoning is off.
       reasoningEffort: "none",
+      onUsage: logUsage,
     });
   }
   throw new Error("Unknown VTUBER_LLM_PROVIDER");
+}
+
+// Since this module was loaded, so a dev-server reload of it starts over.
+let totalTokens = 0;
+
+/** The talker and the avatar classifier both come through here. */
+function logUsage(usage: LLMUsage): void {
+  const { model, inputTokens, outputTokens, cachedInputTokens } = usage;
+  const tokens = inputTokens + outputTokens;
+  totalTokens += tokens;
+  const cached =
+    cachedInputTokens === undefined ? "" : ` (${cachedInputTokens} cached)`;
+  console.log(
+    `LLM usage: ${model} ${inputTokens} in${cached} + ${outputTokens} out = ${tokens} tokens (${totalTokens} in total)`,
+  );
 }
 
 /** The upstream HTTP status, if the error's cause carries one. */

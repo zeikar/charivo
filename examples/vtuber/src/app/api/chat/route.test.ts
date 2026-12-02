@@ -1,10 +1,15 @@
+import type { LLMUsage } from "@charivo/core";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_REPLY_MAX_CHARS, TOOL_CALLS_PER_ROUND } from "../demo-limits";
 
 const generateResponseWithTools = vi.fn();
+const geminiConfigs: Record<string, unknown>[] = [];
 vi.mock("@charivo/server/gemini", () => ({
-  createGeminiLLMProvider: () => ({ generateResponseWithTools }),
+  createGeminiLLMProvider: (config: Record<string, unknown>) => {
+    geminiConfigs.push(config);
+    return { generateResponseWithTools };
+  },
 }));
 
 const openaiGenerate = vi.fn();
@@ -39,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
   openaiConfigs.length = 0;
+  geminiConfigs.length = 0;
   openaiLogAtCreate = undefined;
   vi.stubEnv("GEMINI_API_KEY", "test-key");
   vi.stubEnv("VTUBER_LLM_PROVIDER", "");
@@ -154,6 +160,7 @@ describe("POST /api/chat: provider switch", () => {
         apiKey: "openai-test-key",
         model: "gpt-5.6-terra",
         reasoningEffort: "none",
+        onUsage: expect.any(Function),
       },
     ]);
     expect(generateResponseWithTools).not.toHaveBeenCalled();
@@ -238,5 +245,37 @@ describe("POST /api/chat: provider switch", () => {
     vi.stubEnv("VTUBER_LLM_PROVIDER", "gemini");
     await post(JSON_HEADERS);
     expect(process.env.OPENAI_LOG).toBe("debug");
+  });
+});
+
+describe("POST /api/chat: usage log", () => {
+  it.each([
+    ["gemini", geminiConfigs],
+    ["openai", openaiConfigs],
+  ])("logs each %s request and the running total", async (name, configs) => {
+    vi.stubEnv("VTUBER_LLM_PROVIDER", name);
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await post(JSON_HEADERS);
+      const onUsage = configs[0]!.onUsage as (usage: LLMUsage) => void;
+      onUsage({ model: "m", inputTokens: 100, outputTokens: 20 });
+      onUsage({
+        model: "m",
+        inputTokens: 50,
+        outputTokens: 5,
+        cachedInputTokens: 40,
+      });
+
+      const lines = log.mock.calls.map(([line]) => String(line));
+      expect(lines[0]).toContain("m 100 in + 20 out = 120 tokens");
+      expect(lines[1]).toContain("m 50 in (40 cached) + 5 out = 55 tokens");
+      const totals = lines.map((line) =>
+        Number(/\((\d+) in total\)/.exec(line)![1]),
+      );
+      expect(totals[1]! - totals[0]!).toBe(55);
+    } finally {
+      log.mockRestore();
+    }
   });
 });
