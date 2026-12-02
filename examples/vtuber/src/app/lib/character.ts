@@ -1,4 +1,5 @@
 import type { AffectMap, Character } from "@charivo/core";
+import type { PlayStyle } from "../../game/play-style";
 
 export const HARU_CHARACTER: Character = {
   id: "Haru",
@@ -11,6 +12,18 @@ export const HARU_CHARACTER: Character = {
   // names, which differ per browser and OS, and it takes no language. The
   // browser's default voice speaks instead.
   voice: { volume: 0.8 },
+};
+
+// How Haru plays a board: the show sends it with each start. She is careful
+// but warm, so she tolerates a small risk, pauses before a guess, flags what
+// she has proven, and opens in the middle where cascades are likely.
+export const HARU_PLAY_STYLE: PlayStyle = {
+  digest:
+    "Haru plays gently and thinks out loud: she trusts the numbers, hates a blind guess, and prefers the safer-looking cell when it is close.",
+  riskMargin: 0.05,
+  hesitationMs: 2500,
+  flagMines: true,
+  opening: "center",
 };
 
 export const HARU_MODEL_PATH = "/live2d/Haru/Haru.model3.json";

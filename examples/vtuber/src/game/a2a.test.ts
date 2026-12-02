@@ -6,6 +6,7 @@ import {
   A2A_METHOD_SEND_MESSAGE,
   A2A_RPC_PATH,
   A2A_VERSION,
+  dataOfMessage,
   isTerminalTaskState,
   parseAgentCard,
   parseMessage,
@@ -39,7 +40,7 @@ describe("parseRpcRequest", () => {
         message: {
           messageId: "m1",
           role: "ROLE_USER",
-          parts: [{ text: "start level 1" }],
+          parts: [{ text: "start board beginner" }],
         },
       },
     ],
@@ -227,6 +228,58 @@ describe("textOfMessage", () => {
         parts: [{ text: "start" }, {}, { text: "level 2" }],
       }),
     ).toBe("start\nlevel 2");
+  });
+});
+
+describe("data parts", () => {
+  const style = { riskMargin: 0.1, flagMines: true };
+  const withData: A2AMessage = {
+    ...message,
+    parts: [{ text: "start board beginner" }, { data: style }],
+  };
+
+  it("parses a message with a text part and a data part", () => {
+    const parsed = parseMessage(withData);
+    expect(parsed).toEqual(withData);
+    expect(dataOfMessage(parsed as A2AMessage)).toEqual([style]);
+  });
+
+  it("returns the data parts in order and none for a text-only message", () => {
+    const two = parseMessage({
+      ...message,
+      parts: [{ data: 1 }, { text: "x" }, { data: { b: 2 } }],
+    });
+    expect(dataOfMessage(two as A2AMessage)).toEqual([1, { b: 2 }]);
+    expect(dataOfMessage(message)).toEqual([]);
+  });
+
+  it("rejects a data part over 1,024 characters and keeps one at the cap", () => {
+    // JSON.stringify of a string adds two quote characters.
+    const at = "x".repeat(1_022);
+    const over = "x".repeat(1_023);
+    expect(parseMessage({ ...message, parts: [{ data: at }] })).not.toBeNull();
+    expect(parseMessage({ ...message, parts: [{ data: over }] })).toBeNull();
+  });
+
+  it("leaves textOfMessage ignoring data parts", () => {
+    expect(textOfMessage(withData)).toBe("start board beginner");
+  });
+
+  it("parses a task whose artifact carries a data part", () => {
+    const full = {
+      ...task,
+      status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [
+        { artifactId: "a1", parts: [{ text: "Cleared" }, { data: style }] },
+      ],
+    };
+    expect(parseTask(full)).toEqual({ success: true, task: full });
+    expect(
+      parseTask({
+        ...full,
+        artifacts: [{ artifactId: "a1", parts: [{ data: "x".repeat(1_100) }] }],
+      }).success,
+    ).toBe(false);
   });
 });
 

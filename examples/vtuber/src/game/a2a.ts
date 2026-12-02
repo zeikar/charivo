@@ -38,7 +38,11 @@ const TERMINAL_STATES: readonly A2ATaskState[] = [
 
 export interface A2APart {
   text?: string;
+  data?: unknown;
 }
+
+// A data part rides in one RPC body and one task, so its size is bounded.
+const MAX_DATA_PART_CHARS = 1_024;
 
 export interface A2AMessage {
   messageId: string;
@@ -140,6 +144,13 @@ export function textOfMessage(message: A2AMessage): string {
     .join("\n");
 }
 
+/** The data parts of a message, in order. */
+export function dataOfMessage(message: A2AMessage): unknown[] {
+  return message.parts
+    .filter((part) => part.data !== undefined)
+    .map((part) => part.data);
+}
+
 export function rpcResult(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result };
 }
@@ -180,7 +191,13 @@ function parseParts(value: unknown): A2APart[] | null {
   for (const item of value) {
     if (!isRecord(item)) return null;
     if (item.text !== undefined && typeof item.text !== "string") return null;
-    parts.push(typeof item.text === "string" ? { text: item.text } : {});
+    const part: A2APart = {};
+    if (typeof item.text === "string") part.text = item.text;
+    if (item.data !== undefined) {
+      if (JSON.stringify(item.data).length > MAX_DATA_PART_CHARS) return null;
+      part.data = item.data;
+    }
+    parts.push(part);
   }
   return parts;
 }
