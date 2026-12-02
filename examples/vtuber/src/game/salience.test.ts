@@ -1,0 +1,450 @@
+import { describe, expect, it } from "vitest";
+import {
+  createBoard,
+  DIFFICULTIES,
+  type BoardAction,
+  type BoardEvent,
+  type BoardObservation,
+  type Difficulty,
+} from "./minesweeper/board.ts";
+import { analyze } from "./minesweeper/solver.ts";
+import type { PlayStyle } from "./play-style.ts";
+import { certainMove, guessCandidates } from "./player.ts";
+import { GAME_MAX_TEXT_LENGTH, parseGameFrame } from "./protocol.ts";
+import {
+  BIG_CASCADE_CELLS,
+  guessPendingDraft,
+  rankMoments,
+  SPOKEN_TTL_MS,
+  stateText,
+  type BoardState,
+  type Moment,
+  type MoveFacts,
+  type NotifyDraft,
+  type RecentMove,
+} from "./salience.ts";
+
+const board: BoardState = {
+  difficulty: "beginner",
+  status: "playing",
+  safeTotal: 71,
+  safeLeft: 40,
+  minesLeft: 8,
+  guesses: 1,
+};
+
+const guess: MoveFacts = {
+  kind: "guess",
+  risk: 0.5,
+  alternative: { col: 4, row: 3 },
+  by: "llm",
+  reason: "corners feel lucky",
+  exact: true,
+};
+const certain: MoveFacts = {
+  kind: "certain",
+  risk: 0,
+  by: "rule",
+  reason: "proven safe",
+  exact: true,
+};
+
+const opened = (cascade: number, col = 3, row = 3): BoardEvent => ({
+  type: "opened",
+  col,
+  row,
+  number: 0,
+  cascade,
+});
+
+function moment(
+  events: BoardEvent[],
+  move: MoveFacts,
+  state: Partial<BoardState> = {},
+): Moment {
+  return { events, move, board: { ...board, ...state } };
+}
+
+function notifyFrame(draft: NotifyDraft) {
+  return parseGameFrame(
+    JSON.stringify({ type: "notify", id: "n-1", sentAt: 1, ...draft }),
+  );
+}
+
+function contextFrame(text: string) {
+  return parseGameFrame(
+    JSON.stringify({ type: "context", key: "state", text }),
+  );
+}
+
+const style: PlayStyle = {
+  digest: "Careful.",
+  riskMargin: 0.05,
+  hesitationMs: 2500,
+  flagMines: true,
+  opening: "corner",
+};
+
+/** Plays a seeded board to its end with the rule pick, collecting every candidate. */
+function playBoard(seed: number, difficulty: Difficulty) {
+  const preset = DIFFICULTIES[difficulty];
+  const game = createBoard({ ...preset, seed });
+  const safeTotal = preset.cols * preset.rows - preset.mines;
+  let guesses = 0;
+  const all: { candidates: ReturnType<typeof rankMoments>; state: string }[] =
+    [];
+  const recent: RecentMove[] = [];
+
+  const stateOf = (view: BoardObservation): BoardState => ({
+    difficulty,
+    status: view.status,
+    safeTotal,
+    safeLeft: safeTotal - view.cells.filter((c) => c.state === "open").length,
+    minesLeft:
+      view.mines - view.cells.filter((c) => c.state === "flagged").length,
+    guesses,
+  });
+
+  const play = (action: BoardAction, move: MoveFacts) => {
+    const result = game.apply(action);
+    if (!result.ok) throw new Error(result.reason);
+    recent.push({ action, kind: move.kind });
+    const state = stateOf(game.view());
+    all.push({
+      candidates: rankMoments({ events: result.events, move, board: state }),
+      state: stateText(state, recent),
+    });
+  };
+
+  play(
+    { type: "reveal", col: 0, row: 0 },
+    { kind: "opening", risk: 0, by: "rule", reason: "opening", exact: true },
+  );
+  for (;;) {
+    const view = game.view();
+    if (view.status === "won" || view.status === "lost") break;
+    const analysis = analyze(view);
+    const move = certainMove(analysis, view, style);
+    if (move) {
+      play(move, { ...certain, exact: analysis.exact });
+      continue;
+    }
+    const [best, next] = guessCandidates(analysis, view, style.riskMargin);
+    guesses++;
+    play(
+      { type: "reveal", col: best.col, row: best.row },
+      {
+        kind: "guess",
+        risk: best.risk,
+        alternative: next && { col: next.col, row: next.row },
+        by: "rule",
+        reason: "lowest risk left",
+        exact: analysis.exact,
+      },
+    );
+  }
+  return { all, status: game.view().status };
+}
+
+describe("rankMoments", () => {
+  it("ranks boom, win, survived guess by risk, near win, cascade by size, then board start", () => {
+    const top = (m: Moment) => rankMoments(m)[0].draft.text;
+    const ordered = [
+      moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
+      moment([opened(1), { type: "won" }], certain, {
+        status: "won",
+        safeLeft: 0,
+      }),
+      moment([opened(1)], { ...guess, risk: 0.5 }),
+      moment([opened(1)], { ...guess, risk: 0.25 }),
+      moment([opened(1)], certain, { safeLeft: 3 }),
+      moment([opened(40)], certain),
+      moment([opened(BIG_CASCADE_CELLS)], certain),
+      moment([opened(20, 0, 0)], { ...certain, kind: "opening" }),
+    ];
+    const scored = ordered.map((m) => ({
+      text: top(m),
+      score: rankMoments(m)[0].score,
+    }));
+    const sorted = [...scored].sort((a, b) => b.score - a.score);
+    expect(sorted.map((s) => s.text)).toEqual(scored.map((s) => s.text));
+    expect(new Set(scored.map((s) => s.score)).size).toBe(scored.length);
+  });
+
+  it("puts the win above the guess that won it, and the guess above the near win it reached", () => {
+    const won = rankMoments(
+      moment([opened(1), { type: "won" }], guess, {
+        status: "won",
+        safeLeft: 0,
+      }),
+    );
+    expect(won[0].draft.text).toMatch(/^That board is over: you won/);
+    expect(won[1].draft.text).toMatch(/^You had no safe cell/);
+
+    const near = rankMoments(moment([opened(2)], guess, { safeLeft: 2 }));
+    expect(near.map((c) => c.draft.text)).toEqual([
+      expect.stringMatching(/^You had no safe cell/),
+      expect.stringMatching(/^You are close to winning/),
+    ]);
+  });
+
+  it("yields nothing for a certain reveal or a flag", () => {
+    expect(rankMoments(moment([opened(1)], certain))).toEqual([]);
+    expect(
+      rankMoments(moment([opened(BIG_CASCADE_CELLS - 1)], certain)),
+    ).toEqual([]);
+    expect(
+      rankMoments(
+        moment([{ type: "flagged", col: 1, row: 1, flagged: true }], {
+          ...certain,
+          risk: 1,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("fires the near win once, on the move that crosses three safe cells", () => {
+    let nearWins = 0;
+    for (let safeLeft = 10; safeLeft >= 1; safeLeft--) {
+      const candidates = rankMoments(
+        moment([opened(1)], certain, { safeLeft }),
+      );
+      nearWins += candidates.filter((c) =>
+        c.draft.text.startsWith("You are close"),
+      ).length;
+    }
+    expect(nearWins).toBe(1);
+    // A cascade that jumps past the threshold still counts as the crossing.
+    expect(
+      rankMoments(moment([opened(6)], certain, { safeLeft: 2 })),
+    ).toHaveLength(1);
+  });
+
+  it("uses high only for a boom, and every spoken draft lives 20 s", () => {
+    const moments = [
+      moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
+      moment([opened(1), { type: "won" }], guess, {
+        status: "won",
+        safeLeft: 0,
+      }),
+      moment([opened(30)], guess),
+      moment([opened(1)], certain, { safeLeft: 3 }),
+      moment([opened(30)], certain),
+      moment([opened(30, 0, 0)], { ...certain, kind: "opening" }),
+    ];
+    const candidates = moments.flatMap(rankMoments);
+    expect(candidates).toHaveLength(7);
+    expect(SPOKEN_TTL_MS).toBe(20_000);
+    for (const { draft } of candidates) {
+      expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
+      expect(draft.speak).toBeUndefined();
+      expect(draft.urgency === "high").toBe(draft.text.includes("hit a mine"));
+    }
+  });
+
+  it("words the boom and the win as news about the board that ended", () => {
+    const [boom] = rankMoments(
+      moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
+    );
+    expect(boom.draft).toMatchObject({ urgency: "high", affectHint: "sad" });
+    expect(boom.draft.text).toBe(
+      "That board is over: you had no safe cell, took D4 over E4 on a coin flip (corners feel lucky), and hit a mine.",
+    );
+    const [win] = rankMoments(
+      moment([opened(1), { type: "won" }], certain, {
+        status: "won",
+        safeLeft: 0,
+        guesses: 2,
+      }),
+    );
+    expect(win.draft).toMatchObject({ urgency: "normal", affectHint: "happy" });
+    expect(win.draft.text).toBe(
+      "That board is over: you won your beginner board with 2 guesses.",
+    );
+  });
+
+  it("tells one self-contained second-person story per guess", () => {
+    const [result] = rankMoments(moment([opened(23)], guess));
+    expect(result.draft).toMatchObject({
+      urgency: "normal",
+      affectHint: "happy",
+    });
+    expect(result.draft.text).toBe(
+      "You had no safe cell and took D4 over E4 on a coin flip (corners feel lucky): safe, and it opened 23 cells.",
+    );
+  });
+
+  it("words the risk only when the analysis is exact", () => {
+    const text = (move: Partial<MoveFacts>) =>
+      rankMoments(moment([opened(1)], { ...guess, ...move }))[0].draft.text;
+    expect(text({ risk: 0.5 })).toContain("on a coin flip");
+    expect(text({ risk: 0.25 })).toContain(
+      "about a one in four chance of a mine",
+    );
+    const heuristic = text({ risk: 0.25, exact: false });
+    expect(heuristic).toBe(
+      "You had no safe cell and took D4 over E4 (corners feel lucky): safe.",
+    );
+  });
+
+  it("carries the reason only for an LLM pick", () => {
+    const text = (by: MoveFacts["by"]) =>
+      rankMoments(moment([opened(1)], { ...guess, by }))[0].draft.text;
+    expect(text("llm")).toContain("(corners feel lucky)");
+    expect(text("rule")).not.toContain("corners");
+    expect(text("fallback")).not.toContain("corners");
+  });
+});
+
+describe("guessPendingDraft", () => {
+  it("is a face-only reflex", () => {
+    const draft = guessPendingDraft();
+    expect(draft).toMatchObject({
+      speak: false,
+      affectHint: "surprised",
+      ttlMs: 3_000,
+    });
+    expect(notifyFrame(draft).success).toBe(true);
+  });
+});
+
+describe("stateText", () => {
+  it("summarises the board in the second person with the last moves", () => {
+    const text = stateText({ ...board, guesses: 2 }, [
+      { action: { type: "reveal", col: 0, row: 0 }, kind: "opening" },
+      { action: { type: "flag", col: 1, row: 1 }, kind: "certain" },
+      { action: { type: "reveal", col: 2, row: 2 }, kind: "certain" },
+      { action: { type: "reveal", col: 3, row: 3 }, kind: "guess" },
+    ]);
+    expect(text).toBe(
+      "You are playing your beginner board: 43% cleared, 8 mines left, 2 guesses so far. Your last moves: flagged B2, opened C3, guessed D4.",
+    );
+  });
+
+  it("says how a board ended", () => {
+    expect(stateText({ ...board, status: "won", safeLeft: 0 }, [])).toBe(
+      "You won your beginner board with one guess.",
+    );
+    expect(stateText({ ...board, status: "lost" }, [])).toBe(
+      "You lost your beginner board to a mine at 43% cleared, with one guess.",
+    );
+  });
+});
+
+describe("text bounds", () => {
+  const longest = { col: 15, row: 15 }; // P16
+  const astralReason = "\u{1F3B2}".repeat(60);
+  const intermediate: Partial<BoardState> = {
+    difficulty: "intermediate",
+    safeTotal: 216,
+    minesLeft: 40,
+    guesses: 999,
+  };
+  const risks = [0.05, 0.12, 0.25, 0.5, 0.7];
+
+  it("keeps every draft within the frame's text cap", () => {
+    const drafts: NotifyDraft[] = [guessPendingDraft()];
+    for (const risk of risks) {
+      for (const exact of [true, false]) {
+        const move: MoveFacts = {
+          ...guess,
+          risk,
+          exact,
+          alternative: { col: 14, row: 15 },
+          reason: astralReason,
+        };
+        const at = longest;
+        const moments = [
+          moment([{ type: "boom", ...at }], move, {
+            ...intermediate,
+            status: "lost",
+          }),
+          moment([opened(1, at.col, at.row), { type: "won" }], move, {
+            ...intermediate,
+            status: "won",
+            safeLeft: 0,
+          }),
+          moment([opened(200, at.col, at.row)], move, {
+            ...intermediate,
+            safeLeft: 3,
+          }),
+          moment([opened(200, at.col, at.row)], certain, intermediate),
+          moment(
+            [opened(200, at.col, at.row)],
+            { ...certain, kind: "opening" },
+            intermediate,
+          ),
+        ];
+        drafts.push(...moments.flatMap(rankMoments).map((c) => c.draft));
+      }
+    }
+    expect(drafts.length).toBeGreaterThan(40);
+    for (const draft of drafts) {
+      expect(notifyFrame(draft), draft.text).toMatchObject({ success: true });
+    }
+  });
+
+  it("keeps every state line within the cap", () => {
+    const moves: RecentMove[] = [
+      { action: { type: "reveal", ...longest }, kind: "guess" },
+      { action: { type: "flag", ...longest }, kind: "certain" },
+      { action: { type: "reveal", ...longest }, kind: "certain" },
+    ];
+    for (const status of ["playing", "won", "lost"] as const) {
+      const text = stateText({ ...board, ...intermediate, status }, moves);
+      expect(contextFrame(text), text).toMatchObject({ success: true });
+    }
+  });
+
+  it("drops the reason clause rather than lose an over-long boom", () => {
+    const [boom] = rankMoments(
+      moment(
+        [{ type: "boom", ...longest }],
+        {
+          ...guess,
+          risk: 0.25,
+          alternative: { col: 14, row: 15 },
+          reason: "\u{1F4A3}".repeat(120),
+        },
+        { ...intermediate, status: "lost" },
+      ),
+    );
+    expect(notifyFrame(boom.draft)).toMatchObject({ success: true });
+    expect(boom.draft.urgency).toBe("high");
+    expect(boom.draft.text).toBe(
+      "That board is over: you had no safe cell, took P16 over O16 with about a one in four chance of a mine, and hit a mine.",
+    );
+    expect([...boom.draft.text].length).toBeLessThanOrEqual(
+      GAME_MAX_TEXT_LENGTH,
+    );
+  });
+});
+
+describe("seeded boards end to end", () => {
+  it("fires the near win at most once, high only on a boom, and every frame parses", () => {
+    const outcomes = new Set<string>();
+    for (let seed = 1; seed <= 24; seed++) {
+      for (const difficulty of ["beginner", "intermediate"] as const) {
+        const { all, status } = playBoard(seed, difficulty);
+        outcomes.add(status);
+        const candidates = all.flatMap((m) => m.candidates);
+        expect(
+          candidates.filter((c) => c.draft.text.startsWith("You are close"))
+            .length,
+        ).toBeLessThanOrEqual(1);
+        const highs = candidates.filter((c) => c.draft.urgency === "high");
+        expect(highs.length).toBe(status === "lost" ? 1 : 0);
+        for (const { draft } of candidates) {
+          expect(notifyFrame(draft), draft.text).toMatchObject({
+            success: true,
+          });
+        }
+        for (const { state } of all) {
+          expect(contextFrame(state), state).toMatchObject({ success: true });
+        }
+      }
+    }
+    // The seeds cover both endings.
+    expect(outcomes).toEqual(new Set(["won", "lost"]));
+  });
+});
