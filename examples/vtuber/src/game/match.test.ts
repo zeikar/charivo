@@ -475,6 +475,40 @@ describe("guards", () => {
     await done;
   });
 
+  it("replaces a proven mine offered as a guess with the rule pick", async () => {
+    let offered: number | undefined;
+    const { player, seen } = recordingPlayer(FLAGS_OFF, (obs) => {
+      if (offered !== undefined || !isGuessTurn(obs, FLAGS_OFF)) {
+        return undefined;
+      }
+      offered = obs.analysis.mines[0];
+      return Promise.resolve({
+        action: {
+          type: "reveal" as const,
+          col: offered % obs.view.cols,
+          row: Math.floor(offered / obs.view.cols),
+        },
+        reason: "a mine",
+        by: "llm" as const,
+      });
+    });
+    const { match } = setup({
+      seed: FLAGS_OFF_FORCED_GUESS,
+      style: FLAGS_OFF,
+      player,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(offered).toBeDefined();
+    expect(seen[0].analysis.mines).toContain(offered);
+    const guess = moments().find((m) => m.move.kind === "guess")!;
+    expect(guess.move.by).toBe("fallback");
+
+    match.cancel();
+    await done;
+  });
+
   it("aborts an in-flight decision on cancel and sends only the canceled frames", async () => {
     const { player, calls } = gatedPlayer(true);
     const { match, frames, ends } = setup({ seed: WIN_WITH_GUESSES, player });

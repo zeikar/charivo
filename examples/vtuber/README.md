@@ -261,7 +261,8 @@ is queued.
 
 **The scripted fallback.** The scripted game events emit only while their
 toggle is on and the live game is not connected. Going offline clears the live
-state first.
+state first. A show started with the live game connected runs the Minesweeper
+plan, so the fallback stays silent for that whole show even if the game drops.
 
 **Control plane, show to game.** The show reads
 `GET /.well-known/agent-card.json`, then calls `POST /a2a` with `SendMessage`

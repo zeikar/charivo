@@ -396,10 +396,14 @@ export function useVtuberShow({
           FAKE_VIEWER_SCRIPT,
           () => scriptedViewersRef.current,
         ),
-        // The offline fallback: paused while the live game is connected.
+        // The offline fallback: paused while the live game is connected, and
+        // never run under the Minesweeper plan, whose segment it would contradict.
         createScriptedSource(
           FAKE_GAME_EVENT_SCRIPT,
-          () => scriptedGameEventsRef.current && !game.isConnected(),
+          () =>
+            scriptedGameEventsRef.current &&
+            !game.isConnected() &&
+            showPlan === DEFAULT_SHOW_PLAN,
         ),
         createCharivoGameSource({
           feed: game,

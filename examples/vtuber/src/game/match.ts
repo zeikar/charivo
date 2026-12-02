@@ -201,7 +201,8 @@ export function createMatch(options: MatchOptions): Match {
       action.col < cols &&
       action.row >= 0 &&
       action.row < rows &&
-      obs.analysis.risk.has(action.row * cols + action.col)
+      // A proven mine is in `risk` too (at 1); it is never a legal guess.
+      (obs.analysis.risk.get(action.row * cols + action.col) ?? 1) < 1
     );
   }
 
