@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { PlayStyle } from "../../game/play-style";
 import { createGameTaskClient, GameTaskError } from "./game-task-client";
 
 const BASE = "http://127.0.0.1:3003";
 
 const card = {
-  name: "Mock game",
-  description: "A fake game",
+  name: "Minesweeper",
+  description: "One board per task",
   version: "0.1.0",
   supportedInterfaces: [
     {
@@ -19,6 +20,15 @@ const card = {
   defaultInputModes: ["text/plain"],
   defaultOutputModes: ["text/plain"],
   skills: [],
+};
+
+const playStyle: PlayStyle = {
+  digest: "Plays carefully.",
+  riskMargin: 0.05,
+  hesitationMs: 2_500,
+  flagMines: true,
+  skill: "expert",
+  opening: "center",
 };
 
 const task = {
@@ -76,7 +86,7 @@ describe("createGameTaskClient", () => {
   it("discover() fetches and parses the Agent Card", async () => {
     const { client, fetch } = setup(json(card));
     const parsed = await client.discover();
-    expect(parsed.name).toBe("Mock game");
+    expect(parsed.name).toBe("Minesweeper");
     expect(fetch.mock.calls[0]?.[0]).toBe(
       `${BASE}/.well-known/agent-card.json`,
     );
@@ -106,11 +116,14 @@ describe("createGameTaskClient", () => {
     await rejection(client.discover());
   });
 
-  it("startLevel() posts SendMessage and returns the parsed task", async () => {
+  it("startBoard() posts SendMessage with the command and the play style", async () => {
     const { client, fetch } = setup(
       json({ jsonrpc: "2.0", id: 1, result: { task } }),
     );
-    const started = await client.startLevel(2);
+    const started = await client.startBoard({
+      difficulty: "intermediate",
+      playStyle,
+    });
     expect(started).toEqual(task);
 
     const call = rpcCall(fetch);
@@ -124,7 +137,7 @@ describe("createGameTaskClient", () => {
       message: {
         messageId: expect.any(String),
         role: "ROLE_USER",
-        parts: [{ text: "start level 2" }],
+        parts: [{ text: "start board intermediate" }, { data: playStyle }],
       },
       configuration: { returnImmediately: true },
     });
@@ -186,7 +199,7 @@ describe("createGameTaskClient", () => {
       json({ jsonrpc: "2.0", id: 2, result: { nope: true } }),
       json({ jsonrpc: "2.0", id: 3 }),
     );
-    await rejection(client.startLevel(1));
+    await rejection(client.startBoard({ difficulty: "beginner", playStyle }));
     await rejection(client.getTask("t1"));
     await rejection(client.getTask("t1"));
   });

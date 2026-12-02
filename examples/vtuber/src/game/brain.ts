@@ -1,6 +1,6 @@
-// The mock game's brain: the A2A task lifecycle over the fake game. It owns no
-// timers and no sockets; the server calls tick() on its own interval and
-// broadcasts what tick() returns.
+// The game's brain: the A2A task lifecycle, one Minesweeper board per task.
+// It owns the process's one outbox and hands it to every match; the server
+// owns the sockets and passes each frame the outbox sends to `send`.
 import {
   A2A_METHOD_CANCEL_TASK,
   A2A_METHOD_GET_TASK,
@@ -19,6 +19,7 @@ import {
   parseRpcRequest,
   rpcError,
   rpcResult,
+  dataOfMessage,
   textOfMessage,
 } from "./a2a.ts";
 import type {
@@ -29,32 +30,63 @@ import type {
   JsonRpcId,
   JsonRpcResponse,
 } from "./a2a.ts";
-import { GAME_CONTEXT_KEY } from "./protocol.ts";
-import type { GameMessage } from "./protocol.ts";
-import { createGameSim } from "./sim.ts";
+import type { Difficulty } from "./minesweeper/board.ts";
+import { createMatch } from "./match.ts";
+import type { Match, MatchResult, MatchSeat } from "./match.ts";
+import { createOutbox } from "./outbox.ts";
+import type { OutboxTiming } from "./outbox.ts";
+import { parsePlayStyle } from "./play-style.ts";
+import type { PlayStyle } from "./play-style.ts";
 
 const MAX_TASKS = 20;
-const START_COMMAND = /^start level ([1-3])$/;
+const START_COMMAND = /^start board (beginner|intermediate)$/;
+const START_HINT =
+  'Say "start board beginner" or "start board intermediate" with one play-style data part.';
 
 export interface GameBrainOptions {
   now: () => number;
   newTaskId: () => string;
-  /** Called for a message sent outside tick(), before handleRpc returns. */
-  onMessage: (message: GameMessage) => void;
+  /** The seed for each new board. */
+  newSeed: () => number;
+  /** The player for one board, built from the play style that started it. */
+  createSeat: (style: PlayStyle) => MatchSeat;
+  /** Receives every serialized frame the outbox sends. */
+  send: (raw: string) => void;
+  timing?: Partial<OutboxTiming>;
 }
 
 export interface GameBrain {
   handleRpc(raw: string, version: string | undefined): JsonRpcResponse;
-  tick(): GameMessage[];
   agentCard(baseUrl: string): AgentCard;
+  /** The last board frame sent, serialized, for a socket that connects later. */
+  lastBoard(): string | null;
+  /** Stops the running board and every outbox timer. */
+  close(): void;
+}
+
+function resultLine(difficulty: Difficulty, result: MatchResult): string {
+  const seconds = Math.round(result.durationMs / 1000);
+  const guesses = `${result.guesses} ${result.guesses === 1 ? "guess" : "guesses"}`;
+  return result.outcome === "won"
+    ? `Won the ${difficulty} board in ${seconds} s with ${guesses}`
+    : `Hit a mine on the ${difficulty} board after ${seconds} s and ${guesses}`;
 }
 
 export function createGameBrain(options: GameBrainOptions): GameBrain {
-  const sim = createGameSim();
   // Insertion order is age order; eviction walks it from the oldest.
   const tasks = new Map<string, A2ATask>();
-  let workingTaskId: string | undefined;
+  let running: { task: A2ATask; match: Match } | undefined;
   let messageCounter = 0;
+  let notifyCounter = 0;
+  // Notify ids carry the board's task id, for correlation in the panel.
+  let boardTaskId = "none";
+  // One outbox for the process, so its spoken gaps carry across boards.
+  const outbox = createOutbox({
+    send: options.send,
+    now: options.now,
+    newId: () => `${boardTaskId}:${++notifyCounter}`,
+    timing: options.timing,
+  });
 
   function agentMessage(task: A2ATask, text: string): A2AMessage {
     messageCounter += 1;
@@ -83,7 +115,8 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     }
   }
 
-  function newTask(state: A2ATaskState, text: string): A2ATask {
+  /** A task that no request can reach until it is remembered. */
+  function buildTask(state: A2ATaskState, text: string): A2ATask {
     const id = options.newTaskId();
     const task: A2ATask = {
       id,
@@ -91,7 +124,74 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
       status: { state },
     };
     setStatus(task, state, text);
+    return task;
+  }
+
+  function newTask(state: A2ATaskState, text: string): A2ATask {
+    const task = buildTask(state, text);
     remember(task);
+    return task;
+  }
+
+  function reject(id: JsonRpcId, text: string) {
+    return rpcResult(id, { task: newTask("TASK_STATE_REJECTED", text) });
+  }
+
+  function startBoard(difficulty: Difficulty, style: PlayStyle): A2ATask {
+    // Remembered only once the match is built, so a throwing seat leaves no
+    // working task behind.
+    const task = buildTask(
+      "TASK_STATE_WORKING",
+      `Board started: ${difficulty}`,
+    );
+    const match = createMatch({
+      difficulty,
+      seed: options.newSeed(),
+      style,
+      seat: options.createSeat(style),
+      outbox,
+      now: options.now,
+      onProgress: (line) => setStatus(task, "TASK_STATE_WORKING", line),
+      onEnd: (result) => {
+        running = undefined;
+        setStatus(
+          task,
+          "TASK_STATE_COMPLETED",
+          result.outcome === "won" ? "Board won" : "Board lost",
+        );
+        task.artifacts = [
+          {
+            artifactId: `${task.id}:result`,
+            name: "board-result",
+            parts: [
+              { text: resultLine(difficulty, result) },
+              {
+                data: {
+                  outcome: result.outcome,
+                  durationMs: result.durationMs,
+                  guesses: result.guesses,
+                  llmCalls: result.llmCalls,
+                  playerTokens: result.playerTokens,
+                },
+              },
+            ],
+          },
+        ];
+      },
+    });
+    // A held line about the previous board must not reach this one.
+    outbox.reset();
+    remember(task);
+    boardTaskId = task.id;
+    running = { task, match };
+    match.start().catch(() => {
+      // The error is never logged: it may carry a player's provider text.
+      console.error("A board stopped on an unexpected fault");
+      if (running?.task !== task) return;
+      running = undefined;
+      match.cancel();
+      setStatus(task, "TASK_STATE_CANCELED", "Board stopped on a game fault");
+    });
     return task;
   }
 
@@ -105,25 +205,26 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
       );
     }
     const text = textOfMessage(message).trim().toLowerCase();
-    const match = START_COMMAND.exec(text);
-    if (!match) {
-      const task = newTask(
-        "TASK_STATE_REJECTED",
-        'Unrecognised command. Say "start level 1", "start level 2", or "start level 3".',
+    const command = START_COMMAND.exec(text);
+    if (!command) return reject(id, `Unrecognised command. ${START_HINT}`);
+    const data = dataOfMessage(message);
+    if (data.length !== 1) {
+      return reject(
+        id,
+        `"start board" needs exactly one play-style data part. ${START_HINT}`,
       );
-      return rpcResult(id, { task });
     }
-    if (workingTaskId !== undefined) {
-      const task = newTask(
-        "TASK_STATE_REJECTED",
-        "A level is already running. Cancel it first.",
+    const style = parsePlayStyle(data[0]);
+    if (!style.success) {
+      return reject(
+        id,
+        `"start board" has a malformed play-style data part: ${style.reason}`,
       );
-      return rpcResult(id, { task });
     }
-    const level = Number(match[1]);
-    sim.start(level);
-    const task = newTask("TASK_STATE_WORKING", `Level ${level} started`);
-    workingTaskId = task.id;
+    if (running !== undefined) {
+      return reject(id, "A board is already running. Cancel it first.");
+    }
+    const task = startBoard(command[1] as Difficulty, style.style);
     return rpcResult(id, { task });
   }
 
@@ -178,59 +279,21 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
             "Task is already finished",
           );
         }
-        sim.stop();
-        workingTaskId = undefined;
-        // The socket stays open after a cancel, so without this the show
-        // would keep the last live beat as the game's current state.
-        options.onMessage({
-          type: "context",
-          key: GAME_CONTEXT_KEY,
-          text: "The level was canceled. No level is running.",
-        });
-        setStatus(task, "TASK_STATE_CANCELED", "Level canceled");
+        if (running?.task === task) {
+          running.match.cancel();
+          running = undefined;
+        }
+        setStatus(task, "TASK_STATE_CANCELED", "Board canceled");
         return rpcResult(id, task);
       }
       return rpcError(id, JSONRPC_METHOD_NOT_FOUND, `Unknown method ${method}`);
     },
 
-    tick() {
-      const task =
-        workingTaskId === undefined ? undefined : tasks.get(workingTaskId);
-      if (!task || !sim.isRunning()) return [];
-      const beat = sim.step();
-      const messages: GameMessage[] = [
-        { type: "context", key: GAME_CONTEXT_KEY, text: beat.stateText },
-      ];
-      if (beat.notification) {
-        messages.push({
-          type: "notify",
-          id: `${task.id}:${beat.progress.index}`,
-          sentAt: options.now(),
-          ...beat.notification,
-        });
-      }
-      if (beat.progress.finished) {
-        workingTaskId = undefined;
-        const result = beat.notification?.text ?? "Level finished";
-        setStatus(task, "TASK_STATE_COMPLETED", beat.progress.summary);
-        task.artifacts = [
-          {
-            artifactId: `${task.id}:result`,
-            name: "level-result",
-            parts: [{ text: result }],
-          },
-        ];
-      } else {
-        setStatus(task, "TASK_STATE_WORKING", beat.progress.summary);
-      }
-      return messages;
-    },
-
     agentCard(baseUrl) {
       return {
-        name: "Mock game",
+        name: "Minesweeper",
         description:
-          "A deterministic fake game that plays one scripted level at a time.",
+          "Plays one Minesweeper board per task: a solver opens the certain cells and the play style decides the forced guesses.",
         version: "0.1.0",
         supportedInterfaces: [
           {
@@ -244,14 +307,24 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
         defaultOutputModes: ["text/plain"],
         skills: [
           {
-            id: "play-level",
-            name: "Play a level",
-            description:
-              'Plays one scripted level. Say "start level 1", 2, or 3.',
+            id: "play-board",
+            name: "Play a board",
+            description: `Plays one Minesweeper board to a win or a loss. ${START_HINT}`,
             tags: ["game"],
           },
         ],
       };
+    },
+
+    lastBoard() {
+      return outbox.lastBoard();
+    },
+
+    close() {
+      running?.match.cancel();
+      running = undefined;
+      // Also drops a held end-of-board line and its timer.
+      outbox.reset();
     },
   };
 }

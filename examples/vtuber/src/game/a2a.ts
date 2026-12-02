@@ -1,4 +1,4 @@
-// The control plane between the show and the mock game: a hand-written subset
+// The control plane between the show and the game: a hand-written subset
 // of A2A v1.0 over JSON-RPC. It is A2A-shaped, not conformant (no streaming).
 // This module imports nothing so the browser bundle and the Node process can
 // both load it as is.
@@ -19,7 +19,7 @@ export const A2A_TASK_NOT_FOUND = -32001;
 export const A2A_TASK_NOT_CANCELABLE = -32002;
 export const A2A_VERSION_NOT_SUPPORTED = -32009;
 
-// Only the states the mock emits, so every task a client accepts is one the
+// Only the states the game emits, so every task a client accepts is one the
 // panel can resolve.
 const TASK_STATES = [
   "TASK_STATE_WORKING",
@@ -38,7 +38,11 @@ const TERMINAL_STATES: readonly A2ATaskState[] = [
 
 export interface A2APart {
   text?: string;
+  data?: unknown;
 }
+
+// A data part rides in one RPC body and one task, so its size is bounded.
+const MAX_DATA_PART_CHARS = 1_024;
 
 export interface A2AMessage {
   messageId: string;
@@ -140,6 +144,13 @@ export function textOfMessage(message: A2AMessage): string {
     .join("\n");
 }
 
+/** The data parts of a message, in order. */
+export function dataOfMessage(message: A2AMessage): unknown[] {
+  return message.parts
+    .filter((part) => part.data !== undefined)
+    .map((part) => part.data);
+}
+
 export function rpcResult(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result };
 }
@@ -180,7 +191,13 @@ function parseParts(value: unknown): A2APart[] | null {
   for (const item of value) {
     if (!isRecord(item)) return null;
     if (item.text !== undefined && typeof item.text !== "string") return null;
-    parts.push(typeof item.text === "string" ? { text: item.text } : {});
+    const part: A2APart = {};
+    if (typeof item.text === "string") part.text = item.text;
+    if (item.data !== undefined) {
+      if (JSON.stringify(item.data).length > MAX_DATA_PART_CHARS) return null;
+      part.data = item.data;
+    }
+    parts.push(part);
   }
   return parts;
 }

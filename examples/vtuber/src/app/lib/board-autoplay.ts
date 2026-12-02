@@ -1,0 +1,112 @@
+// Starts boards on the live game while the show is in its Minesweeper segment,
+// and cancels the running one when the show leaves it. A pure step function:
+// the hook feeds it the show and the task controller and carries out what it
+// returns.
+import type { DirectorSnapshot, ShowPlan } from "../../director";
+import { isTerminalTaskState } from "../../game/a2a";
+import type { GameTaskControllerState } from "./game-task-controller";
+import { MINESWEEPER_SEGMENT } from "./show-plan";
+
+/**
+ * The wait after a board ends, and between Start attempts. Above the game
+ * outbox's spoken gap (11 s) and its `high` gap (16 s), so a held win or boom
+ * has been sent before the next board drops it.
+ */
+export const NEXT_BOARD_DELAY_MS = 17_000;
+
+export interface AutoplayState {
+  wasActive: boolean;
+  /** The last task seen ended, so its end is stamped once. */
+  endedTaskId: string | null;
+  lastEndAt: number | null;
+  lastStartAt: number | null;
+  /** The show left the segment while a task was live or a Start was pending. */
+  cancelOwed: boolean;
+}
+
+export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
+  wasActive: false,
+  endedTaskId: null,
+  lastEndAt: null,
+  lastStartAt: null,
+  cancelOwed: false,
+};
+
+export interface AutoplayInput {
+  /** The show is running inside `MINESWEEPER_SEGMENT`. */
+  active: boolean;
+  task: GameTaskControllerState;
+  now: number;
+}
+
+export type AutoplayAction = "start" | "cancel" | "none";
+
+export interface AutoplayStep {
+  state: AutoplayState;
+  action: AutoplayAction;
+}
+
+/** True while a running show is in `MINESWEEPER_SEGMENT` of `plan`. */
+export function inBoardSegment(
+  snapshot: DirectorSnapshot | null,
+  plan: ShowPlan,
+): boolean {
+  return (
+    snapshot?.status === "running" &&
+    snapshot.segmentIndex !== null &&
+    plan.segments[snapshot.segmentIndex] === MINESWEEPER_SEGMENT
+  );
+}
+
+/** When the delay since the last end and the last attempt has run out; null if neither happened. */
+export function nextStartAt(state: AutoplayState): number | null {
+  if (state.lastEndAt === null && state.lastStartAt === null) return null;
+  return (
+    Math.max(state.lastEndAt ?? -Infinity, state.lastStartAt ?? -Infinity) +
+    NEXT_BOARD_DELAY_MS
+  );
+}
+
+export function stepAutoplay(
+  previous: AutoplayState,
+  { active, task: controller, now }: AutoplayInput,
+): AutoplayStep {
+  const { task } = controller;
+  const live = task !== null && !isTerminalTaskState(task.status.state);
+  const state: AutoplayState = { ...previous, wasActive: active };
+
+  // A rejected Start ran no board; the attempt's own stamp spaces the retry.
+  if (
+    task !== null &&
+    !live &&
+    task.status.state !== "TASK_STATE_REJECTED" &&
+    task.id !== state.endedTaskId
+  ) {
+    state.endedTaskId = task.id;
+    state.lastEndAt = now;
+  }
+
+  if (active) {
+    state.cancelOwed = false;
+  } else if (previous.wasActive && (live || controller.pending)) {
+    state.cancelOwed = true;
+  }
+
+  // canCancel is false while a Start is pending, so the debt waits for it to
+  // settle. Paid once: a refused or failed cancel is left to the
+  // controller's notice and poll.
+  if (state.cancelOwed) {
+    if (controller.canCancel) {
+      state.cancelOwed = false;
+      return { state, action: "cancel" };
+    }
+    if (!controller.pending && !live) state.cancelOwed = false;
+  }
+
+  const due = nextStartAt(state);
+  if (active && controller.canStart && !live && (due === null || now >= due)) {
+    state.lastStartAt = now;
+    return { state, action: "start" };
+  }
+  return { state, action: "none" };
+}

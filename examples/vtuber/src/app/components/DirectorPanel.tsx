@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 
 import type {
   DirectorLogEntry,
@@ -9,6 +9,7 @@ import type {
   ShowPlan,
 } from "../../director";
 import { textOfMessage, type A2ATask } from "../../game/a2a";
+import { DIFFICULTIES, type Difficulty } from "../../game/minesweeper/board";
 import type { GameUrgency } from "../../game/protocol";
 import type { GameActivity, GameLink } from "../hooks/useGameLink";
 import type { GameClientStatus } from "../lib/game-client";
@@ -202,7 +203,13 @@ const URGENCY_TONES: Record<GameUrgency, Tone> = {
   high: "warn",
 };
 
-const GAME_LEVELS = [1, 2, 3] as const;
+const GAME_DIFFICULTIES: ReadonlyArray<{ value: Difficulty; label: string }> = (
+  ["beginner", "intermediate"] as const
+).map((value) => {
+  const { cols, rows, mines } = DIFFICULTIES[value];
+  const name = value[0].toUpperCase() + value.slice(1);
+  return { value, label: `${name} (${cols}x${rows}, ${mines} mines)` };
+});
 
 function describeTask(task: A2ATask): string {
   const state = task.status.state.replace("TASK_STATE_", "").toLowerCase();
@@ -275,7 +282,6 @@ function describeGameActivity(activity: GameActivity): EntryView {
 }
 
 function GameSection({ game }: { game: GameLink }) {
-  const [level, setLevel] = useState<number>(1);
   const status = GAME_STATUS_STYLES[game.status];
   const { task } = game;
 
@@ -305,14 +311,19 @@ function GameSection({ game }: { game: GameLink }) {
 
       <div className="flex flex-wrap items-center gap-2">
         <select
-          aria-label="Level"
-          value={level}
-          onChange={(event) => setLevel(Number(event.target.value))}
+          aria-label="Difficulty"
+          value={game.difficulty}
+          onChange={(event) => {
+            const picked = GAME_DIFFICULTIES.find(
+              (item) => item.value === event.target.value,
+            );
+            if (picked) game.setDifficulty(picked.value);
+          }}
           className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
         >
-          {GAME_LEVELS.map((value) => (
+          {GAME_DIFFICULTIES.map(({ value, label }) => (
             <option key={value} value={value}>
-              Level {value}
+              {label}
             </option>
           ))}
         </select>
@@ -320,11 +331,11 @@ function GameSection({ game }: { game: GameLink }) {
           type="button"
           aria-disabled={!task.canStart}
           onClick={() => {
-            if (task.canStart) game.startLevel(level);
+            if (task.canStart) game.startBoard();
           }}
           className={`cursor-pointer rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:from-blue-600 hover:to-blue-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
         >
-          Start level
+          Start board
         </button>
         <button
           type="button"

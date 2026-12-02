@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { A2ATask, A2ATaskState, AgentCard } from "../../game/a2a";
-import { GameTaskError, type GameTaskClient } from "./game-task-client";
+import type { PlayStyle } from "../../game/play-style";
+import {
+  GameTaskError,
+  type BoardStartRequest,
+  type GameTaskClient,
+} from "./game-task-client";
 import {
   createGameTaskController,
   type GameTaskControllerState,
@@ -9,9 +14,26 @@ import {
 
 const POLL_MS = 1_000;
 
+const STYLE: PlayStyle = {
+  digest: "Plays carefully.",
+  riskMargin: 0.05,
+  hesitationMs: 2_500,
+  flagMines: true,
+  skill: "expert",
+  opening: "center",
+};
+const BEGINNER: BoardStartRequest = {
+  difficulty: "beginner",
+  playStyle: STYLE,
+};
+const INTERMEDIATE: BoardStartRequest = {
+  difficulty: "intermediate",
+  playStyle: STYLE,
+};
+
 const card: AgentCard = {
-  name: "Mock game",
-  description: "A fake game",
+  name: "Minesweeper",
+  description: "One board per task",
   version: "0.1.0",
   supportedInterfaces: [
     {
@@ -60,7 +82,10 @@ async function flush() {
 
 function fakeClient() {
   const discovers: Deferred<AgentCard>[] = [];
-  const starts: Array<{ level: number; reply: Deferred<A2ATask> }> = [];
+  const starts: Array<{
+    request: BoardStartRequest;
+    reply: Deferred<A2ATask>;
+  }> = [];
   const gets: Array<{ id: string; reply: Deferred<A2ATask> }> = [];
   const cancels: Array<{ id: string; reply: Deferred<A2ATask> }> = [];
   const client: GameTaskClient = {
@@ -69,9 +94,9 @@ function fakeClient() {
       discovers.push(reply);
       return reply.promise;
     }),
-    startLevel: vi.fn((level: number) => {
+    startBoard: vi.fn((request: BoardStartRequest) => {
       const reply = deferred<A2ATask>();
-      starts.push({ level, reply });
+      starts.push({ request, reply });
       return reply.promise;
     }),
     getTask: vi.fn((id: string) => {
@@ -117,7 +142,7 @@ async function ready() {
 /** Connected, discovered, and holding working task t1. */
 async function running() {
   const ctx = await ready();
-  ctx.controller.start(1);
+  ctx.controller.start(BEGINNER);
   at(ctx.starts, 0).reply.resolve(task("t1", "TASK_STATE_WORKING"));
   await flush();
   return ctx;
@@ -154,7 +179,7 @@ describe("createGameTaskController", () => {
       at(discovers, 0).resolve(card);
       await flush();
       expect(state().canStart).toBe(true);
-      expect(state().agentName).toBe("Mock game");
+      expect(state().agentName).toBe("Minesweeper");
       expect(onChange).toHaveBeenLastCalledWith(state());
     });
 
@@ -209,13 +234,13 @@ describe("createGameTaskController", () => {
   describe("start and cancel", () => {
     it("start() claims pending before it returns, so a second start() or cancel() sends nothing", async () => {
       const { controller, client, state } = await ready();
-      controller.start(1);
+      controller.start(INTERMEDIATE);
       expect(state().pending).toBe(true);
       expect(state().canStart).toBe(false);
-      controller.start(2);
+      controller.start(BEGINNER);
       controller.cancel();
-      expect(client.startLevel).toHaveBeenCalledTimes(1);
-      expect(client.startLevel).toHaveBeenCalledWith(1);
+      expect(client.startBoard).toHaveBeenCalledTimes(1);
+      expect(client.startBoard).toHaveBeenCalledWith(INTERMEDIATE);
       expect(client.cancelTask).not.toHaveBeenCalled();
     });
 
@@ -225,9 +250,9 @@ describe("createGameTaskController", () => {
       expect(state().pending).toBe(true);
       expect(state().canCancel).toBe(false);
       controller.cancel();
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       expect(client.cancelTask).toHaveBeenCalledTimes(1);
-      expect(client.startLevel).toHaveBeenCalledTimes(1);
+      expect(client.startBoard).toHaveBeenCalledTimes(1);
     });
 
     it("stores a returned working task and enables Cancel", async () => {
@@ -239,12 +264,12 @@ describe("createGameTaskController", () => {
 
     it("a rejected task sets notice with its reason and keeps a live held task", async () => {
       const { controller, starts, state } = await running();
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       at(starts, 1).reply.resolve(
-        task("t2", "TASK_STATE_REJECTED", "A level is already running."),
+        task("t2", "TASK_STATE_REJECTED", "A board is already running."),
       );
       await flush();
-      expect(state().notice).toBe("A level is already running.");
+      expect(state().notice).toBe("A board is already running.");
       expect(state().task?.id).toBe("t1");
       expect(state().canCancel).toBe(true);
     });
@@ -254,7 +279,7 @@ describe("createGameTaskController", () => {
       vi.advanceTimersByTime(POLL_MS);
       at(gets, 0).reply.resolve(task("t1", "TASK_STATE_COMPLETED"));
       await flush();
-      controller.start(4);
+      controller.start(INTERMEDIATE);
       at(starts, 1).reply.resolve(
         task("t2", "TASK_STATE_REJECTED", "Unrecognised command."),
       );
@@ -265,7 +290,7 @@ describe("createGameTaskController", () => {
 
     it("a failed start() sets notice and keeps the held task", async () => {
       const { controller, starts, state } = await running();
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       at(starts, 1).reply.reject(new GameTaskError("Game unreachable"));
       await flush();
       expect(state().notice).toMatch(/unreachable/);
@@ -307,7 +332,7 @@ describe("createGameTaskController", () => {
 
     it("a disconnect and reconnect while start() is pending keeps Start claimed, then applies the result", async () => {
       const { controller, client, discovers, starts, state } = await ready();
-      controller.start(1);
+      controller.start(BEGINNER);
       controller.setConnected(false);
       controller.setConnected(true);
       at(discovers, 1).resolve(card);
@@ -315,8 +340,8 @@ describe("createGameTaskController", () => {
       // Still pending: the new connection's discovery does not free Start.
       expect(state().pending).toBe(true);
       expect(state().canStart).toBe(false);
-      controller.start(2);
-      expect(client.startLevel).toHaveBeenCalledTimes(1);
+      controller.start(INTERMEDIATE);
+      expect(client.startBoard).toHaveBeenCalledTimes(1);
 
       at(starts, 0).reply.resolve(task("t1", "TASK_STATE_WORKING"));
       await flush();
@@ -330,9 +355,9 @@ describe("createGameTaskController", () => {
     it("start() and cancel() do nothing while disconnected", async () => {
       const { controller, client } = await running();
       controller.setConnected(false);
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       controller.cancel();
-      expect(client.startLevel).toHaveBeenCalledTimes(1);
+      expect(client.startBoard).toHaveBeenCalledTimes(1);
       expect(client.cancelTask).not.toHaveBeenCalled();
     });
 
@@ -372,18 +397,22 @@ describe("createGameTaskController", () => {
       const { gets, state } = await running();
       vi.advanceTimersByTime(POLL_MS);
       at(gets, 0).reply.resolve(
-        task("t1", "TASK_STATE_WORKING", "Level 1: halfway"),
+        task(
+          "t1",
+          "TASK_STATE_WORKING",
+          "Playing: 30 of 71 safe cells open, 0 guesses",
+        ),
       );
       await flush();
       expect(state().task?.status.message?.parts[0]?.text).toBe(
-        "Level 1: halfway",
+        "Playing: 30 of 71 safe cells open, 0 guesses",
       );
     });
 
     it("discards a poll result that settles after start() began", async () => {
       const { controller, gets, starts, state } = await running();
       vi.advanceTimersByTime(POLL_MS);
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       at(gets, 0).reply.resolve(task("t1", "TASK_STATE_COMPLETED"));
       await flush();
       expect(state().task?.status.state).toBe("TASK_STATE_WORKING");
@@ -426,7 +455,7 @@ describe("createGameTaskController", () => {
     it("starts no poll while start() is pending, even past pollMs", async () => {
       const { controller, client, starts } = await running();
       vi.advanceTimersByTime(POLL_MS - 10);
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       vi.advanceTimersByTime(POLL_MS * 5);
       expect(client.getTask).not.toHaveBeenCalled();
 
@@ -548,15 +577,15 @@ describe("createGameTaskController", () => {
 
     it("a successful poll keeps a notice the game itself answered", async () => {
       const { controller, starts, cancels, gets, state } = await running();
-      controller.start(2);
+      controller.start(INTERMEDIATE);
       at(starts, 1).reply.resolve(
-        task("t2", "TASK_STATE_REJECTED", "A level is already running."),
+        task("t2", "TASK_STATE_REJECTED", "A board is already running."),
       );
       await flush();
       vi.advanceTimersByTime(POLL_MS);
       at(gets, 0).reply.resolve(task("t1", "TASK_STATE_WORKING"));
       await flush();
-      expect(state().notice).toBe("A level is already running.");
+      expect(state().notice).toBe("A board is already running.");
 
       controller.cancel();
       at(cancels, 0).reply.reject(new GameTaskError("not cancelable", -32002));
@@ -591,9 +620,9 @@ describe("createGameTaskController", () => {
 
       controller.setConnected(false);
       controller.setConnected(true);
-      controller.start(1);
+      controller.start(BEGINNER);
       expect(client.discover).toHaveBeenCalledTimes(1);
-      expect(client.startLevel).toHaveBeenCalledTimes(1);
+      expect(client.startBoard).toHaveBeenCalledTimes(1);
     });
 
     it("dispose() while a mutation is pending ignores its result", async () => {

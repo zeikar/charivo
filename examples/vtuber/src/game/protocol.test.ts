@@ -231,3 +231,132 @@ describe("parseGameFrame: rejected frames", () => {
     expect(parse(frame).success).toBe(true);
   });
 });
+
+describe("parseGameFrame: board frames", () => {
+  // 16x16 with every cell character in use.
+  const cells = ("012345678.F*".repeat(22) + "0123").slice(0, 256);
+  const board = {
+    type: "board",
+    rev: 12,
+    cols: 16,
+    rows: 16,
+    mines: 40,
+    cells,
+    status: "playing",
+    pending: "D4",
+  };
+
+  it("round-trips a 16x16 frame under the frame cap", () => {
+    const raw = JSON.stringify(board);
+
+    expect(cells).toHaveLength(256);
+    expect(raw.length).toBeLessThan(GAME_MAX_FRAME_CHARS);
+    expect(parseGameFrame(raw)).toEqual({ success: true, board });
+  });
+
+  it("round-trips a frame without pending, and every status", () => {
+    const { pending: _omit, ...bare } = board;
+
+    expect(parse(bare)).toEqual({ success: true, board: bare });
+    for (const status of ["won", "lost", "canceled"]) {
+      expect(parse({ ...board, status })).toEqual({
+        success: true,
+        board: { ...board, status },
+      });
+    }
+  });
+
+  it("accepts the dimension edges and a pending cell in the last row and column", () => {
+    const tiny = { ...board, cols: 1, rows: 1, mines: 0, cells: "." };
+    expect(parse({ ...tiny, pending: "A1" })).toEqual({
+      success: true,
+      board: { ...tiny, pending: "A1" },
+    });
+    expect(
+      parse({
+        ...board,
+        cols: 30,
+        rows: 30,
+        cells: ".".repeat(900),
+        pending: "Z30",
+      }).success,
+    ).toBe(true);
+    expect(
+      parse({
+        ...board,
+        cols: 9,
+        rows: 9,
+        cells: ".".repeat(81),
+        pending: "I9",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("never reads unknown extra fields", () => {
+    expect(parse({ ...board, secret: "mines" })).toEqual({
+      success: true,
+      board,
+    });
+  });
+
+  it.each([cells.slice(1), cells + "."])(
+    "rejects cells of the wrong length",
+    (wrong) => {
+      expect(rejected({ ...board, cells: wrong })).toContain("cells");
+    },
+  );
+
+  it.each(["9", "f", "#", " ", "?"])(
+    "rejects the unknown cell character %j",
+    (char) => {
+      expect(rejected({ ...board, cells: char + cells.slice(1) })).toContain(
+        "cells",
+      );
+    },
+  );
+
+  it.each([
+    ["cols", 0],
+    ["cols", 31],
+    ["rows", 0],
+    ["rows", 31],
+    ["cols", 2.5],
+    ["rows", "16"],
+  ])("rejects %s of %j", (field, value) => {
+    expect(rejected({ ...board, [field]: value })).toContain(field);
+  });
+
+  it.each([-1, 257, 1.5, "40"])("rejects the mines %j", (mines) => {
+    expect(rejected({ ...board, mines })).toContain("mines");
+  });
+
+  it.each([-1, 1.5, "12", undefined])("rejects the rev %j", (rev) => {
+    expect(rejected({ ...board, rev })).toContain("rev");
+  });
+
+  it.each(["ready", "over", 1, undefined])(
+    "rejects the status %j",
+    (status) => {
+      expect(rejected({ ...board, status })).toContain("status");
+    },
+  );
+
+  it.each(["Q1", "A17", "A0", "d4", " D4", "D04", "4D", "", 7])(
+    "rejects the pending %j off or not on the board",
+    (pending) => {
+      expect(rejected({ ...board, pending })).toContain("pending");
+    },
+  );
+
+  it("rejects a pending in a column past Z on a wide board", () => {
+    expect(
+      rejected({
+        ...board,
+        cols: 30,
+        rows: 30,
+        cells: ".".repeat(900),
+        pending: "AD1",
+      }),
+    ).toContain("pending");
+  });
+});

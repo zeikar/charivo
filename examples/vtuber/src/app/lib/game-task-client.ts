@@ -11,7 +11,9 @@ import {
   parseAgentCard,
   parseTask,
 } from "../../game/a2a";
-import type { A2ATask, AgentCard } from "../../game/a2a";
+import type { A2APart, A2ATask, AgentCard } from "../../game/a2a";
+import type { Difficulty } from "../../game/minesweeper/board";
+import type { PlayStyle } from "../../game/play-style";
 
 export class GameTaskError extends Error {
   /** The JSON-RPC error code, when the game answered with one. */
@@ -30,9 +32,14 @@ export interface GameTaskClientOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+export interface BoardStartRequest {
+  difficulty: Difficulty;
+  playStyle: PlayStyle;
+}
+
 export interface GameTaskClient {
   discover(): Promise<AgentCard>;
-  startLevel(level: number): Promise<A2ATask>;
+  startBoard(request: BoardStartRequest): Promise<A2ATask>;
   getTask(id: string): Promise<A2ATask>;
   cancelTask(id: string): Promise<A2ATask>;
 }
@@ -109,6 +116,18 @@ export function createGameTaskClient({
     return body.result;
   }
 
+  async function sendMessage(parts: A2APart[]): Promise<A2ATask> {
+    const result = await rpc(A2A_METHOD_SEND_MESSAGE, {
+      message: {
+        messageId: crypto.randomUUID(),
+        role: "ROLE_USER",
+        parts,
+      },
+      configuration: { returnImmediately: true },
+    });
+    return toTask(isRecord(result) ? result.task : undefined);
+  }
+
   function toTask(raw: unknown): A2ATask {
     const parsed = parseTask(raw);
     if (!parsed.success) {
@@ -143,16 +162,11 @@ export function createGameTaskClient({
       return parsed.card;
     },
 
-    async startLevel(level) {
-      const result = await rpc(A2A_METHOD_SEND_MESSAGE, {
-        message: {
-          messageId: crypto.randomUUID(),
-          role: "ROLE_USER",
-          parts: [{ text: `start level ${level}` }],
-        },
-        configuration: { returnImmediately: true },
-      });
-      return toTask(isRecord(result) ? result.task : undefined);
+    startBoard({ difficulty, playStyle }) {
+      return sendMessage([
+        { text: `start board ${difficulty}` },
+        { data: playStyle },
+      ]);
     },
 
     async getTask(id) {

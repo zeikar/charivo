@@ -6,13 +6,19 @@ import {
   type DirectorStatus,
   type ExternalShowEvent,
   type ShowEventSource,
+  type ShowPlan,
 } from "../../director";
 import {
   createFakePort,
   type FakePort,
   type FakePortOptions,
 } from "../../director/fake-port";
-import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "./show-plan";
+import {
+  DEFAULT_SHOW_PLAN,
+  MINESWEEPER_SEGMENT,
+  MINESWEEPER_SHOW_PLAN,
+  SHOW_DIRECTOR_CONFIG,
+} from "./show-plan";
 
 const TEN_MINUTES_MS = 600_000;
 
@@ -40,11 +46,12 @@ const ENDING_CUE =
 function runShow(
   portOptions: FakePortOptions,
   sources: readonly ShowEventSource<ExternalShowEvent>[] = [],
+  plan: ShowPlan = DEFAULT_SHOW_PLAN,
 ) {
   const port = createFakePort(portOptions);
   const director = createDirector({
     port,
-    plan: DEFAULT_SHOW_PLAN,
+    plan,
     config: SHOW_DIRECTOR_CONFIG,
     sources,
   });
@@ -171,6 +178,60 @@ describe("DEFAULT_SHOW_PLAN", () => {
       "topic",
       "ending",
     ]);
+  });
+});
+
+describe("MINESWEEPER_SHOW_PLAN", () => {
+  it("gives the opening and the Minesweeper segment at least ten minutes", () => {
+    const total = MINESWEEPER_SHOW_PLAN.segments.reduce(
+      (sum, segment) =>
+        segment.kind === "ending" ? sum : sum + segment.durationMs,
+      0,
+    );
+    expect(total).toBeGreaterThanOrEqual(TEN_MINUTES_MS);
+    expect(MINESWEEPER_SHOW_PLAN.segments).toEqual([
+      DEFAULT_SHOW_PLAN.segments[0],
+      MINESWEEPER_SEGMENT,
+      DEFAULT_SHOW_PLAN.segments[DEFAULT_SHOW_PLAN.segments.length - 1],
+    ]);
+  });
+
+  it("runs in virtual time through its segments in order to its ending", async () => {
+    const { port, director, log } = runShow(
+      { durationMs: realisticDurationMs },
+      [],
+      MINESWEEPER_SHOW_PLAN,
+    );
+
+    await vi.advanceTimersByTimeAsync(TEN_MINUTES_MS - 1);
+    expect(director.getSnapshot().status).toBe("running");
+    expect(endingStarted(port)).toBe(false);
+
+    await runToEnd();
+    expect(director.getSnapshot().status).toBe("finished");
+    expect(vi.getTimerCount()).toBe(0);
+
+    const reached = log.flatMap((entry) =>
+      entry.kind === "segment" ? [entry.segment] : [],
+    );
+    expect(reached).toEqual(MINESWEEPER_SHOW_PLAN.segments);
+    const cuesSpoken = log.flatMap((entry) =>
+      entry.kind === "line-start" && entry.line.source === "segment"
+        ? [entry.line.input]
+        : [],
+    );
+    expect(cuesSpoken).toEqual(
+      MINESWEEPER_SHOW_PLAN.segments.map((segment) => ({
+        kind: "direction",
+        text: segment.cue,
+      })),
+    );
+    expect(port.calls[port.calls.length - 1].input).toEqual({
+      kind: "direction",
+      text: ENDING_CUE,
+    });
+    expectNoOverlap(port);
+    expectShowPacing(port);
   });
 });
 

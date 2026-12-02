@@ -1,6 +1,6 @@
-// The mock game as a loopback process: the Agent Card and JSON-RPC on HTTP,
+// The game as a loopback process: the Agent Card and JSON-RPC on HTTP,
 // game events on a WebSocket, both on one listener and one origin allowlist.
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,6 +8,9 @@ import { WebSocketServer } from "ws";
 import type { WebSocket } from "ws";
 import { A2A_AGENT_CARD_PATH, A2A_RPC_PATH, A2A_VERSION } from "./a2a.ts";
 import { createGameBrain } from "./brain.ts";
+import type { MatchSeat } from "./match.ts";
+import type { OutboxTiming } from "./outbox.ts";
+import type { PlayStyle } from "./play-style.ts";
 import {
   GAME_ALLOWED_ORIGINS,
   GAME_EVENTS_PATH,
@@ -19,7 +22,10 @@ const MAX_BUFFERED_BYTES = 64 * 1024;
 
 export interface GameServerOptions {
   port: number;
-  tickMs: number;
+  createSeat: (style: PlayStyle) => MatchSeat;
+  /** Defaults to a random 32-bit seed per board. */
+  newSeed?: () => number;
+  timing?: Partial<OutboxTiming>;
 }
 
 export interface GameServer {
@@ -36,7 +42,10 @@ export function createGameServer(options: GameServerOptions): GameServer {
   const brain = createGameBrain({
     now: () => Date.now(),
     newTaskId: () => randomUUID(),
-    onMessage: (message) => broadcast(JSON.stringify(message)),
+    newSeed: options.newSeed ?? (() => randomInt(2 ** 32)),
+    createSeat: options.createSeat,
+    send: (raw) => broadcast(raw),
+    timing: options.timing,
   });
   const sockets = new Set<WebSocket>();
   const wss = new WebSocketServer({
@@ -44,7 +53,6 @@ export function createGameServer(options: GameServerOptions): GameServer {
     // Inbound frames are ignored, so a small cap is enough.
     maxPayload: 1024,
   });
-  let timer: ReturnType<typeof setInterval> | undefined;
 
   function corsHeaders(origin: string | undefined): Record<string, string> {
     const headers: Record<string, string> = { Vary: "Origin" };
@@ -183,6 +191,9 @@ export function createGameServer(options: GameServerOptions): GameServer {
       ws.on("error", () => ws.terminate());
       // Frames from the show are ignored.
       ws.on("message", () => {});
+      // The board as it stands, so a page that loads mid-board draws it.
+      const board = brain.lastBoard();
+      if (board !== null) ws.send(board);
     });
   });
 
@@ -204,18 +215,14 @@ export function createGameServer(options: GameServerOptions): GameServer {
         server.once("error", reject);
         server.listen(options.port, GAME_HOST, () => {
           server.off("error", reject);
-          timer = setInterval(() => {
-            for (const message of brain.tick()) {
-              broadcast(JSON.stringify(message));
-            }
-          }, options.tickMs);
           resolve(server.address() as AddressInfo);
         });
       });
     },
     close() {
-      if (timer !== undefined) clearInterval(timer);
       for (const ws of sockets) ws.terminate();
+      // After the sockets, so the canceled frames reach no one on shutdown.
+      brain.close();
       return new Promise((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

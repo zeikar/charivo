@@ -2,6 +2,7 @@ import {
   DEFAULT_DIRECTOR_CONFIG,
   type DirectorConfig,
   type ShowPlan,
+  type Segment,
 } from "../../director";
 
 // The opening and topic durations add up to at least ten minutes, so the
@@ -37,6 +38,24 @@ export const DEFAULT_SHOW_PLAN: ShowPlan = {
       title: "Goodbye",
       cue: "The stream is ending. Thank the viewers for hanging out and say a warm goodbye until next time.",
     },
+  ],
+};
+
+/** While the show is in this segment, the app starts boards on the live game. */
+export const MINESWEEPER_SEGMENT: Segment = {
+  kind: "topic",
+  title: "Playing Minesweeper",
+  cue: "Time for Minesweeper. You are playing your own board on stream now, so talk the viewers through how it is going, based on the latest game update.",
+  durationMs: 540_000,
+};
+
+// Chosen at Start when the live game is connected. The opening and the
+// segment add up to ten minutes, as in the default plan.
+export const MINESWEEPER_SHOW_PLAN: ShowPlan = {
+  segments: [
+    DEFAULT_SHOW_PLAN.segments[0],
+    MINESWEEPER_SEGMENT,
+    DEFAULT_SHOW_PLAN.segments[DEFAULT_SHOW_PLAN.segments.length - 1],
   ],
 };
 

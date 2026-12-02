@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   A2A_TASK_NOT_CANCELABLE,
   A2A_TASK_NOT_FOUND,
@@ -9,47 +9,111 @@ import {
   parseAgentCard,
   parseTask,
   textOfMessage,
+  type A2APart,
   type A2ATask,
+  type A2ATaskState,
   type JsonRpcResponse,
 } from "./a2a";
 import { createGameBrain } from "./brain";
-import { GAME_CONTEXT_KEY, parseGameFrame } from "./protocol";
-import type { GameMessage } from "./protocol";
+import { CANCELED_STATE_TEXT, type MatchSeat } from "./match";
+import type { PlayStyle } from "./play-style";
+import { createRulePlayer, type MinesweeperPlayer } from "./player";
+import { parseGameFrame } from "./protocol";
+import type { GameBoardFrame, GameMessage } from "./protocol";
 
-function setup() {
-  let clock = 1_700_000_000_000;
+const STYLE: PlayStyle = {
+  digest: "Careful.",
+  riskMargin: 0.1,
+  hesitationMs: 2_500,
+  flagMines: true,
+  skill: "expert",
+  opening: "corner",
+};
+
+// Seeded beginner boards as the rule player plays them with STYLE (see
+// match.test.ts): a win whose line is still held at the end, and a boom.
+const WIN = 27;
+const BOOM = 24;
+
+const WIN_LINE = /^That board is over: you won/;
+
+/** Never decides; rejects once the match aborts it. */
+function stuckSeat(signals: AbortSignal[] = []): MatchSeat {
+  const player: MinesweeperPlayer = {
+    decide: (_obs, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  };
+  return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+}
+
+type Frame =
+  | { kind: "board"; board: GameBoardFrame }
+  | { kind: "message"; message: GameMessage };
+
+function setup(
+  options: {
+    seeds?: number[];
+    seats?: Array<(style: PlayStyle) => MatchSeat>;
+  } = {},
+) {
   let counter = 0;
-  const published: GameMessage[] = [];
+  const seeds = [...(options.seeds ?? [WIN])];
+  const seats = [...(options.seats ?? [])];
+  const styles: PlayStyle[] = [];
+  const frames: Frame[] = [];
   const brain = createGameBrain({
-    now: () => clock,
+    now: () => Date.now(),
     newTaskId: () => `task-${++counter}`,
-    onMessage: (message) => published.push(message),
+    newSeed: () => seeds.shift() ?? WIN,
+    createSeat: (style) => {
+      styles.push(style);
+      const seat = seats.shift();
+      if (seat) return seat(style);
+      return {
+        player: createRulePlayer(style),
+        usage: () => ({ llmCalls: 2, tokens: 345 }),
+      };
+    },
+    send: (raw) => {
+      const parsed = parseGameFrame(raw);
+      if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
+      frames.push(
+        "board" in parsed
+          ? { kind: "board", board: parsed.board }
+          : { kind: "message", message: parsed.message },
+      );
+    },
   });
+  brains.push(brain);
   let rpcId = 0;
   const call = (method: string, params?: unknown, version = "1.0") =>
     brain.handleRpc(
       JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
       version,
     );
-  const send = (text: string) =>
+  const sendParts = (parts: A2APart[]) =>
     call("SendMessage", {
-      message: {
-        messageId: `m${rpcId + 1}`,
-        role: "ROLE_USER",
-        parts: [{ text }],
-      },
+      message: { messageId: `m${rpcId + 1}`, role: "ROLE_USER", parts },
     });
-  return {
-    brain,
-    published,
-    call,
-    send,
-    advance: (ms: number) => {
-      clock += ms;
-    },
-    now: () => clock,
-  };
+  const send = (text: string, style: unknown = STYLE) =>
+    sendParts([{ text }, { data: style }]);
+  return { brain, frames, styles, call, send, sendParts };
 }
+
+const brains: ReturnType<typeof createGameBrain>[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  for (const brain of brains.splice(0)) brain.close();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function resultOf(response: JsonRpcResponse): unknown {
   if (!("result" in response)) throw new Error("expected a result");
@@ -68,199 +132,343 @@ function taskOf(response: JsonRpcResponse): A2ATask {
   return parsed.task;
 }
 
-describe("the task lifecycle", () => {
-  it("starts a level as a working task", () => {
-    const { send } = setup();
-    const task = taskOf(send("start level 2"));
+const statusText = (task: A2ATask) =>
+  task.status.message ? textOfMessage(task.status.message) : "";
+const boards = (frames: Frame[]) =>
+  frames.flatMap((f) => (f.kind === "board" ? [f.board] : []));
+const spokenTexts = (frames: Frame[]) =>
+  frames.flatMap((f) =>
+    f.kind === "message" &&
+    f.message.type === "notify" &&
+    f.message.speak !== false
+      ? [f.message.text]
+      : [],
+  );
+
+/** Steps timer by timer until the board's final frame has been sent. */
+async function playToEnd(frames: Frame[]) {
+  for (let step = 0; step < 10_000; step += 1) {
+    if (boards(frames).some((b) => b.status === "won" || b.status === "lost")) {
+      return;
+    }
+    await vi.advanceTimersToNextTimerAsync();
+  }
+  throw new Error("the board did not end");
+}
+
+describe("starting a board", () => {
+  it("starts a working task and builds the seat from the play-style data part", () => {
+    const { send, styles, frames } = setup();
+    const task = taskOf(
+      send("start board beginner", { ...STYLE, extra: "ignored" }),
+    );
     expect(task.id).toBe("task-1");
     expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(styles).toEqual([STYLE]);
+    // The opening click is published before SendMessage returns.
+    expect(boards(frames)[0]).toMatchObject({
+      cols: 9,
+      rows: 9,
+      mines: 10,
+      status: "playing",
+    });
   });
 
-  it("shows progress in the status message after some ticks", () => {
-    const { send, call, brain } = setup();
-    const { id } = taskOf(send("start level 2"));
-    brain.tick();
-    brain.tick();
-    brain.tick();
+  it("starts an intermediate board, ignoring case and outer spaces", () => {
+    const { send, frames } = setup();
+    const task = taskOf(send("  Start Board Intermediate "));
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(boards(frames)[0]).toMatchObject({ cols: 16, rows: 16, mines: 40 });
+  });
+
+  it("shows progress in the status message as the board plays", async () => {
+    const { send, call } = setup();
+    const { id } = taskOf(send("start board beginner"));
+    await vi.advanceTimersByTimeAsync(5_000);
     const task = taskOf(call("GetTask", { id }));
     expect(task.status.state).toBe("TASK_STATE_WORKING");
-    expect(textOfMessage(task.status.message!)).toContain("beat 3 of 8");
+    expect(statusText(task)).toMatch(/^Playing: \d+ of 71 safe cells open/);
   });
 
-  it("completes after the last tick with one text artifact", () => {
-    const { send, call, brain } = setup();
-    const { id } = taskOf(send("start level 1"));
-    for (let i = 0; i < 8; i += 1) brain.tick();
-    const task = taskOf(call("GetTask", { id }));
-    expect(task.status.state).toBe("TASK_STATE_COMPLETED");
-    expect(task.artifacts).toHaveLength(1);
-    expect(
-      textOfMessage({
-        ...task.status.message!,
-        parts: task.artifacts![0].parts,
-      }),
-    ).toContain("cleared");
+  it("rejects a start with no data part, naming the command and the part", () => {
+    const { sendParts, styles, frames } = setup();
+    const task = taskOf(sendParts([{ text: "start board beginner" }]));
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toContain('"start board"');
+    expect(statusText(task)).toContain("play-style data part");
+    expect(styles).toEqual([]);
+    expect(frames).toEqual([]);
   });
 
-  it("cancels a working task and stops the sim", () => {
-    const { send, call, brain } = setup();
-    const { id } = taskOf(send("start level 1"));
-    brain.tick();
-    const task = taskOf(call("CancelTask", { id }));
-    expect(task.status.state).toBe("TASK_STATE_CANCELED");
-    expect(taskOf(call("GetTask", { id })).status.state).toBe(
-      "TASK_STATE_CANCELED",
+  it("rejects a start with two data parts", () => {
+    const { sendParts, styles } = setup();
+    const task = taskOf(
+      sendParts([
+        { text: "start board beginner" },
+        { data: STYLE },
+        { data: STYLE },
+      ]),
     );
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toContain("play-style data part");
+    expect(styles).toEqual([]);
   });
 
-  it("publishes a terminal context while handling the cancel, once", () => {
-    const { send, call, brain, published } = setup();
-    const { id } = taskOf(send("start level 1"));
-    brain.tick();
-    expect(published).toEqual([]);
-    call("CancelTask", { id });
-    expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({
-      type: "context",
-      key: GAME_CONTEXT_KEY,
-    });
-    expect(published[0].text.toLowerCase()).toContain("canceled");
-    expect(brain.tick()).toEqual([]);
-    expect(published).toHaveLength(1);
+  it("rejects a malformed play style with its reason", () => {
+    const { send, styles, frames } = setup();
+    const task = taskOf(
+      send("start board beginner", { ...STYLE, riskMargin: 0.5 }),
+    );
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toContain("play-style data part");
+    expect(statusText(task)).toContain("riskMargin");
+    expect(styles).toEqual([]);
+    expect(frames).toEqual([]);
   });
 
-  it("still publishes it when a new level starts before the next tick", () => {
-    const { send, call, brain, published } = setup();
-    const { id } = taskOf(send("start level 1"));
-    brain.tick();
-    call("CancelTask", { id });
-    send("start level 2");
-    expect(published).toHaveLength(1);
-    expect(brain.tick()[0]).toMatchObject({ type: "context" });
-  });
-
-  it("publishes nothing for a refused cancel", () => {
-    const { send, call, published } = setup();
-    const { id } = taskOf(send("start level 1"));
-    call("CancelTask", { id });
-    call("CancelTask", { id });
-    expect(published).toHaveLength(1);
-  });
-
-  it("says the level completed in the final beat's context", () => {
-    const { send, brain } = setup();
-    send("start level 1");
-    let last = "";
-    for (let i = 0; i < 8; i += 1) {
-      for (const message of brain.tick()) {
-        if (message.type === "context") last = message.text;
-      }
+  it("rejects an unknown difficulty and an unknown command", () => {
+    const { send, styles } = setup();
+    for (const text of ["start board expert", "start level 1", "dance"]) {
+      const task = taskOf(send(text));
+      expect(task.status.state).toBe("TASK_STATE_REJECTED");
+      expect(statusText(task)).toContain("start board beginner");
     }
-    expect(last.toLowerCase()).toContain("complete");
+    expect(styles).toEqual([]);
   });
 
-  it("allows a new level after the previous one ended", () => {
-    const { send, call, brain } = setup();
-    const { id } = taskOf(send("start level 1"));
-    call("CancelTask", { id });
-    expect(taskOf(send("start level 3")).status.state).toBe(
-      "TASK_STATE_WORKING",
-    );
-    expect(brain.tick().length).toBeGreaterThan(0);
+  it("leaves no task behind when the seat throws, and the next start works", () => {
+    const { send, call } = setup({
+      seats: [
+        () => {
+          throw new Error("seat failed");
+        },
+      ],
+    });
+    expect(() => send("start board beginner")).toThrow("seat failed");
+    expect(codeOf(call("GetTask", { id: "task-1" }))).toBe(A2A_TASK_NOT_FOUND);
+    const task = taskOf(send("start board beginner"));
+    expect(task.id).toBe("task-2");
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+  });
+
+  it("rejects a second start while a board runs", () => {
+    const { send, styles } = setup();
+    send("start board beginner");
+    const task = taskOf(send("start board intermediate"));
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toContain("already");
+    expect(styles).toHaveLength(1);
   });
 });
 
-describe("tick", () => {
-  it("returns nothing with no level running", () => {
-    expect(setup().brain.tick()).toEqual([]);
+describe("the end of a board", () => {
+  it("completes a win on the final move, with the result in the artifact, while its line is held", async () => {
+    const { send, call, frames } = setup({ seeds: [WIN] });
+    const start = Date.now();
+    const { id } = taskOf(send("start board beginner"));
+    await playToEnd(frames);
+
+    expect(boards(frames).at(-1)?.status).toBe("won");
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(statusText(task)).toBe("Board won");
+    expect(task.artifacts).toHaveLength(1);
+    const [artifact] = task.artifacts!;
+    expect(artifact.name).toBe("board-result");
+    expect(artifact.parts[0].text).toMatch(
+      /^Won the beginner board in \d+ s with 3 guesses$/,
+    );
+    expect(artifact.parts[1].data).toEqual({
+      outcome: "won",
+      durationMs: Date.now() - start,
+      guesses: 3,
+      llmCalls: 2,
+      playerTokens: 345,
+    });
+    // The precondition: the end result is still held by the spoken gap.
+    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(true);
   });
 
-  it("returns one context under the state key per beat", () => {
-    const { send, brain } = setup();
-    send("start level 1");
-    for (let i = 0; i < 8; i += 1) {
-      const contexts = brain
-        .tick()
-        .filter((message) => message.type === "context");
-      expect(contexts).toHaveLength(1);
-      expect(contexts[0]).toMatchObject({ key: GAME_CONTEXT_KEY });
-    }
+  it("completes a loss on the final move with the outcome in the artifact", async () => {
+    const { send, call, frames } = setup({ seeds: [BOOM] });
+    const { id } = taskOf(send("start board beginner"));
+    await playToEnd(frames);
+
+    expect(boards(frames).at(-1)?.status).toBe("lost");
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(statusText(task)).toBe("Board lost");
+    expect(task.artifacts?.[0].parts[0].text).toMatch(/^Hit a mine/);
+    expect(task.artifacts?.[0].parts[1].data).toMatchObject({
+      outcome: "lost",
+      guesses: 3,
+    });
   });
 
-  it("stamps each notify with now() and <task id>:<beat index>", () => {
-    const { send, brain, advance, now } = setup();
-    const { id } = taskOf(send("start level 1"));
-    const notifies: { id: string; sentAt: number }[] = [];
-    for (let i = 0; i < 8; i += 1) {
-      advance(6_000);
-      for (const message of brain.tick()) {
-        if (message.type === "notify") {
-          notifies.push({ id: message.id, sentAt: message.sentAt });
-          expect(message.sentAt).toBe(now());
-        }
-      }
-    }
-    expect(notifies.map((n) => n.id)).toEqual([
-      `${id}:1`,
-      `${id}:3`,
-      `${id}:4`,
-      `${id}:5`,
-      `${id}:7`,
+  it("answers CancelTask on a completed board with -32002 and keeps its artifact", async () => {
+    const { send, call, frames } = setup();
+    const { id } = taskOf(send("start board beginner"));
+    await playToEnd(frames);
+    const sent = frames.length;
+
+    expect(codeOf(call("CancelTask", { id }))).toBe(A2A_TASK_NOT_CANCELABLE);
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(task.artifacts?.[0].parts[1].data).toMatchObject({ outcome: "won" });
+    expect(frames).toHaveLength(sent);
+  });
+
+  it("drops the previous board's held end result when the next board starts", async () => {
+    const { send, frames } = setup({
+      seeds: [WIN, BOOM],
+      seats: [
+        (style) => ({
+          player: createRulePlayer(style),
+          usage: () => ({ llmCalls: 0, tokens: 0 }),
+        }),
+        () => stuckSeat(),
+      ],
+    });
+    send("start board beginner");
+    await playToEnd(frames);
+    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
+
+    expect(taskOf(send("start board beginner")).status.state).toBe(
+      "TASK_STATE_WORKING",
+    );
+    // Past every gap: without the drop, the held win would be sent here.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const spoken = spokenTexts(frames);
+    expect(spoken.some((t) => WIN_LINE.test(t))).toBe(false);
+    // The new board's own opening line was held in its place and sent.
+    expect(spoken.at(-1)).toMatch(/^You started a new beginner board/);
+  });
+
+  it("allows a new board after the previous one ended", async () => {
+    const { send, frames } = setup({ seeds: [WIN, BOOM] });
+    send("start board beginner");
+    await playToEnd(frames);
+    expect(taskOf(send("start board beginner")).status.state).toBe(
+      "TASK_STATE_WORKING",
+    );
+  });
+});
+
+describe("cancel", () => {
+  it("cancels a running board, aborts its decision and sends the canceled frames", async () => {
+    const signals: AbortSignal[] = [];
+    const { send, call, frames } = setup({ seats: [() => stuckSeat(signals)] });
+    const { id } = taskOf(send("start board beginner"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+    const sent = frames.length;
+
+    const task = taskOf(call("CancelTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_CANCELED");
+    expect(signals[0].aborted).toBe(true);
+    expect(taskOf(call("GetTask", { id })).status.state).toBe(
+      "TASK_STATE_CANCELED",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    const after = frames.slice(sent);
+    expect(after.filter((f) => f.kind === "board")).toEqual([
+      { kind: "board", board: expect.objectContaining({ status: "canceled" }) },
     ]);
+    expect(
+      after.flatMap((f) => (f.kind === "message" ? [f.message] : [])),
+    ).toEqual([{ type: "context", key: "state", text: CANCELED_STATE_TEXT }]);
   });
 
-  it("emits only messages that pass parseGameFrame once serialized", () => {
-    const { send, brain } = setup();
-    send("start level 3");
-    for (let i = 0; i < 8; i += 1) {
-      for (const message of brain.tick()) {
-        const parsed = parseGameFrame(JSON.stringify(message));
-        expect(parsed).toEqual({ success: true, message });
-      }
-    }
+  it("allows a new board after a cancel", () => {
+    const { send, call } = setup({ seats: [() => stuckSeat()] });
+    const { id } = taskOf(send("start board beginner"));
+    call("CancelTask", { id });
+    expect(taskOf(send("start board beginner")).status.state).toBe(
+      "TASK_STATE_WORKING",
+    );
   });
 
-  it("replays the same texts under new ids when a level is played twice", () => {
-    const { send, brain } = setup();
-    const play = () => {
-      send("start level 2");
-      const out = [];
-      for (let i = 0; i < 8; i += 1) out.push(...brain.tick());
-      return out;
+  it("cancels the task when the match faults, logging only a fixed message", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { send, call, frames } = setup({
+      seats: [
+        (style) => ({
+          player: createRulePlayer(style),
+          // Read on the final move, so the match faults there.
+          usage: () => {
+            throw new Error("usage failed");
+          },
+        }),
+      ],
+    });
+    const { id } = taskOf(send("start board beginner"));
+    await playToEnd(frames);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_CANCELED");
+    expect(statusText(task)).toBe("Board stopped on a game fault");
+    expect(task.artifacts).toBeUndefined();
+    expect(errors.mock.calls).toEqual([
+      ["A board stopped on an unexpected fault"],
+    ]);
+    expect(taskOf(send("start board beginner")).status.state).toBe(
+      "TASK_STATE_WORKING",
+    );
+  });
+
+  it("only ever reports the four task states", async () => {
+    const seen = new Set<A2ATaskState>();
+    const { send, call, frames } = setup({
+      seeds: [WIN, BOOM],
+      seats: [
+        (style) => ({
+          player: createRulePlayer(style),
+          usage: () => ({ llmCalls: 0, tokens: 0 }),
+        }),
+        () => stuckSeat(),
+      ],
+    });
+    const record = (task: A2ATask) => {
+      seen.add(task.status.state);
+      return task;
     };
-    const first = play();
-    const second = play();
-    const texts = (messages: typeof first) => messages.map((m) => m.text);
-    const ids = (messages: typeof first) =>
-      messages.flatMap((m) => (m.type === "notify" ? [m.id] : []));
-    expect(texts(second)).toEqual(texts(first));
-    expect(ids(first)).toHaveLength(5);
-    expect(ids(first).filter((id) => ids(second).includes(id))).toEqual([]);
+    record(taskOf(send("dance")));
+    const won = record(taskOf(send("start board beginner")));
+    await playToEnd(frames);
+    record(taskOf(call("GetTask", { id: won.id })));
+    const stuck = record(taskOf(send("start board beginner")));
+    record(taskOf(call("CancelTask", { id: stuck.id })));
+    expect(seen).toEqual(
+      new Set([
+        "TASK_STATE_REJECTED",
+        "TASK_STATE_WORKING",
+        "TASK_STATE_COMPLETED",
+        "TASK_STATE_CANCELED",
+      ]),
+    );
+  });
+});
+
+describe("lastBoard", () => {
+  it("is null before any board and the last board frame after", async () => {
+    const { brain, send, frames } = setup();
+    expect(brain.lastBoard()).toBeNull();
+    send("start board beginner");
+    await vi.advanceTimersByTimeAsync(5_000);
+    const last = brain.lastBoard();
+    expect(last).not.toBeNull();
+    expect(parseGameFrame(last!)).toEqual({
+      success: true,
+      board: boards(frames).at(-1),
+    });
   });
 });
 
 describe("refusals", () => {
-  it("rejects an unrecognised command with a reason", () => {
-    const { send } = setup();
-    const task = taskOf(send("dance"));
-    expect(task.status.state).toBe("TASK_STATE_REJECTED");
-    expect(textOfMessage(task.status.message!).length).toBeGreaterThan(0);
-  });
-
-  it("rejects a level outside 1-3", () => {
-    expect(taskOf(setup().send("start level 4")).status.state).toBe(
-      "TASK_STATE_REJECTED",
-    );
-  });
-
-  it("rejects a second start while a level runs", () => {
-    const { send } = setup();
-    send("start level 1");
-    const task = taskOf(send("start level 2"));
-    expect(task.status.state).toBe("TASK_STATE_REJECTED");
-    expect(textOfMessage(task.status.message!)).toContain("already");
-  });
-
   it("answers GetTask and CancelTask on an unknown id with -32001", () => {
     const { call } = setup();
     expect(codeOf(call("GetTask", { id: "nope" }))).toBe(A2A_TASK_NOT_FOUND);
@@ -268,8 +476,8 @@ describe("refusals", () => {
   });
 
   it("answers CancelTask on a terminal task with -32002", () => {
-    const { send, call } = setup();
-    const { id } = taskOf(send("start level 1"));
+    const { send, call } = setup({ seats: [() => stuckSeat()] });
+    const { id } = taskOf(send("start board beginner"));
     call("CancelTask", { id });
     expect(codeOf(call("CancelTask", { id }))).toBe(A2A_TASK_NOT_CANCELABLE);
   });
@@ -292,7 +500,7 @@ describe("refusals", () => {
           message: {
             messageId: "m",
             role: "ROLE_AGENT",
-            parts: [{ text: "start level 1" }],
+            parts: [{ text: "start board beginner" }, { data: STYLE }],
           },
         }),
       ),
@@ -332,8 +540,8 @@ describe("refusals", () => {
 
 describe("retention", () => {
   it("keeps the working task reachable while old rejected ones are evicted", () => {
-    const { send, call } = setup();
-    const { id } = taskOf(send("start level 1"));
+    const { send, call } = setup({ seats: [() => stuckSeat()] });
+    const { id } = taskOf(send("start board beginner"));
     const rejected: string[] = [];
     for (let i = 0; i < 25; i += 1) rejected.push(taskOf(send("dance")).id);
 
@@ -372,6 +580,8 @@ describe("agentCard", () => {
     expect(card.capabilities.streaming).toBe(false);
     expect(card.defaultInputModes).toEqual(["text/plain"]);
     expect(card.defaultOutputModes).toEqual(["text/plain"]);
-    expect(card.skills.map((skill) => skill.id)).toEqual(["play-level"]);
+    expect(card.name).toBe("Minesweeper");
+    expect(card.skills.map((skill) => skill.id)).toEqual(["play-board"]);
+    expect(card.skills[0].description).toContain("start board beginner");
   });
 });

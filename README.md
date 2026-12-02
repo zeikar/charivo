@@ -50,8 +50,8 @@ menu switches it between Gemini Live and OpenAI Realtime.
 
 To see an app decide when the character speaks, run
 [`examples/vtuber`](./examples/vtuber): an autonomous show with a Director that
-queues, paces, and interrupts speech. It needs only a Gemini key and runs on
-loopback; see its [README](./examples/vtuber/README.md).
+queues, paces, and interrupts speech. It needs only one chat key (Gemini or
+OpenAI) and runs on loopback; see its [README](./examples/vtuber/README.md).
 
 The snippets below are for adding Charivo to your own app, not for pasting into
 an empty file — a Live2D scene needs a canvas, the Cubism runtime, model assets,

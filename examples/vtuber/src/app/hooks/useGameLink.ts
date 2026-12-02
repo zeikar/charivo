@@ -7,8 +7,10 @@ import type {
   GameFeedEvent,
   GameSourceReport,
 } from "../../adapters/charivo-game-source";
+import type { Difficulty } from "../../game/minesweeper/board";
 import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
-import type { GameMessage } from "../../game/protocol";
+import type { GameBoardFrame, GameMessage } from "../../game/protocol";
+import { HARU_PLAY_STYLE } from "../lib/character";
 import {
   createGameClient,
   type GameClient,
@@ -60,9 +62,15 @@ export interface GameLink {
   setEnabled(enabled: boolean): void;
   status: GameClientStatus;
   task: GameTaskControllerState;
+  /** The latest board while connected; it bypasses the feed and the activity. */
+  board: GameBoardFrame | null;
   /** Newest first, capped. */
   activity: GameActivityEntry[];
-  startLevel(level: number): void;
+  /** The difficulty the next Start board uses. */
+  difficulty: Difficulty;
+  setDifficulty(difficulty: Difficulty): void;
+  /** Starts a board at `difficulty` with Haru's play style. */
+  startBoard(): void;
   cancelTask(): void;
   bridge: GameBridge;
 }
@@ -71,6 +79,8 @@ export function useGameLink(): GameLink {
   const [enabled, setEnabledState] = useState(false);
   const [status, setStatus] = useState<GameClientStatus>("off");
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
+  const [board, setBoard] = useState<GameBoardFrame | null>(null);
+  const [difficulty, setDifficulty] = useState<Difficulty>("intermediate");
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
   const enabledRef = useRef(false);
@@ -127,6 +137,7 @@ export function useGameLink(): GameLink {
         connectedRef.current = next === "connected";
         setStatus(next);
         controller.setConnected(next === "connected");
+        if (next !== "connected") setBoard(null);
         // In this same call, so the adapter replaces the live state before
         // the scripted fallback, which reads isConnected(), can emit.
         if (wasConnected && next !== "connected") fan({ kind: "offline" });
@@ -135,6 +146,7 @@ export function useGameLink(): GameLink {
         appendActivity({ kind: "message", message });
         fan({ kind: "message", message });
       },
+      onBoard: setBoard,
       onRejected: (reason) => {
         appendActivity({ kind: "rejected", reason });
       },
@@ -161,9 +173,9 @@ export function useGameLink(): GameLink {
   }, []);
 
   // The controller holds every guard (connection, discovery, pending).
-  const startLevel = useCallback((level: number) => {
-    controllerRef.current?.start(level);
-  }, []);
+  const startBoard = useCallback(() => {
+    controllerRef.current?.start({ difficulty, playStyle: HARU_PLAY_STYLE });
+  }, [difficulty]);
 
   const cancelTask = useCallback(() => {
     controllerRef.current?.cancel();
@@ -174,8 +186,11 @@ export function useGameLink(): GameLink {
     setEnabled,
     status,
     task,
+    board,
     activity,
-    startLevel,
+    difficulty,
+    setDifficulty,
+    startBoard,
     cancelTask,
     bridge,
   };
