@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { PlayStyle } from "../../game/play-style";
 import { createGameTaskClient, GameTaskError } from "./game-task-client";
 
 const BASE = "http://127.0.0.1:3003";
@@ -19,6 +20,14 @@ const card = {
   defaultInputModes: ["text/plain"],
   defaultOutputModes: ["text/plain"],
   skills: [],
+};
+
+const playStyle: PlayStyle = {
+  digest: "Plays carefully.",
+  riskMargin: 0.05,
+  hesitationMs: 2_500,
+  flagMines: true,
+  opening: "center",
 };
 
 const task = {
@@ -128,6 +137,39 @@ describe("createGameTaskClient", () => {
       },
       configuration: { returnImmediately: true },
     });
+  });
+
+  it("startBoard() posts SendMessage with the command and the play style", async () => {
+    const { client, fetch } = setup(
+      json({ jsonrpc: "2.0", id: 1, result: { task } }),
+    );
+    const started = await client.startBoard({
+      difficulty: "intermediate",
+      playStyle,
+    });
+    expect(started).toEqual(task);
+
+    const call = rpcCall(fetch);
+    expect(call.url).toBe(`${BASE}/a2a`);
+    expect(call.headers.get("A2A-Version")).toBe("1.0");
+    expect(call.body.method).toBe("SendMessage");
+    expect(call.body.params).toEqual({
+      message: {
+        messageId: expect.any(String),
+        role: "ROLE_USER",
+        parts: [{ text: "start board intermediate" }, { data: playStyle }],
+      },
+      configuration: { returnImmediately: true },
+    });
+  });
+
+  it("startBoard() rejects a malformed result with a GameTaskError", async () => {
+    const { client } = setup(
+      json({ jsonrpc: "2.0", id: 1, result: { task: { id: "t1" } } }),
+      json({ jsonrpc: "2.0", id: 2, result: { nope: true } }),
+    );
+    await rejection(client.startBoard({ difficulty: "beginner", playStyle }));
+    await rejection(client.startBoard({ difficulty: "beginner", playStyle }));
   });
 
   it("getTask() and cancelTask() post GetTask and CancelTask", async () => {

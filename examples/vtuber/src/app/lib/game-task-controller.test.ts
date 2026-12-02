@@ -74,6 +74,7 @@ function fakeClient() {
       starts.push({ level, reply });
       return reply.promise;
     }),
+    startBoard: vi.fn(() => Promise.reject(new Error("not used"))),
     getTask: vi.fn((id: string) => {
       const reply = deferred<A2ATask>();
       gets.push({ id, reply });
