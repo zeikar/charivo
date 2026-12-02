@@ -1,4 +1,4 @@
-// Turns the mock game's messages into what the show does with them. A
+// Turns the game's messages into what the show does with them. A
 // `notify` becomes a reflex on the face at once, then an agent event the
 // Director paces like any other; a `context` becomes silent history that
 // replaces the game's previous state; the feed going offline replaces that

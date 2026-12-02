@@ -149,8 +149,8 @@ describe("parseTask", () => {
 });
 
 const card = {
-  name: "Mock game",
-  description: "A fake game",
+  name: "Test game",
+  description: "A game for tests",
   version: "0.1.0",
   supportedInterfaces: [
     {

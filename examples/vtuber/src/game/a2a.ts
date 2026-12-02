@@ -1,4 +1,4 @@
-// The control plane between the show and the mock game: a hand-written subset
+// The control plane between the show and the game: a hand-written subset
 // of A2A v1.0 over JSON-RPC. It is A2A-shaped, not conformant (no streaming).
 // This module imports nothing so the browser bundle and the Node process can
 // both load it as is.
@@ -19,7 +19,7 @@ export const A2A_TASK_NOT_FOUND = -32001;
 export const A2A_TASK_NOT_CANCELABLE = -32002;
 export const A2A_VERSION_NOT_SUPPORTED = -32009;
 
-// Only the states the mock emits, so every task a client accepts is one the
+// Only the states the game emits, so every task a client accepts is one the
 // panel can resolve.
 const TASK_STATES = [
   "TASK_STATE_WORKING",

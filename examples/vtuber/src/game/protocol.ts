@@ -1,4 +1,4 @@
-// The data plane between the mock game and the show: one JSON object per text
+// The data plane between the game and the show: one JSON object per text
 // frame, game to show only. This module imports only the board rules, which
 // import nothing, so the browser bundle and the Node process can both load it
 // as is.
@@ -12,7 +12,7 @@ export const GAME_ALLOWED_ORIGINS: readonly string[] = [
   "http://127.0.0.1:3002",
   "http://localhost:3002",
 ];
-/** The one context key the mock has. */
+/** The one context key the game has. */
 export const GAME_CONTEXT_KEY = "state";
 /**
  * Code points. Chosen so the longest text, fully escaped by the event

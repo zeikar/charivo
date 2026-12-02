@@ -13,8 +13,8 @@ does an app that feeds it from several sources do that? See
 It runs a scripted ten-minute livestream on its own. A Live2D character (Haru)
 opens the show, moves through topics, answers a mock viewer chat, reacts to
 game events, fills quiet moments, and says goodbye. The game events are
-scripted by default; an optional mock game, a separate loopback process, can
-supply them live. A Director panel shows each decision as it is made.
+scripted by default; an optional game, a separate loopback process that plays
+real Minesweeper boards, can supply them live. A Director panel shows each decision as it is made.
 
 It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
 
@@ -33,9 +33,11 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   [text-driven director](./avatar.md#text-driven-director) picks the expression
   and motion from that line with a second LLM call, so a failed classification
   does not stop the line
-- A mock game process that feeds the show over a WebSocket (a reflex on the
-  face, then a paced line, plus silent state context) and takes level tasks
-  over a hand-written, A2A-shaped JSON-RPC control plane
+- A Minesweeper game process whose Player Brain (a solver, plus a model only on
+  forced guesses) plays real boards while Haru narrates them. It feeds the show
+  over a WebSocket (a reflex on the face, then a paced line, silent state
+  context, and the board for the UI) and takes board tasks over a hand-written,
+  A2A-shaped JSON-RPC control plane
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,
@@ -56,19 +58,21 @@ stage directions, and a reply that repeats one verbatim throws, so the line
 fails and nothing is spoken. See [LLM](./llm.md) for the brain and
 [Architecture](./architecture.md) for the body.
 
-With the mock game on, game messages enter through a source:
+With the game on, game messages enter through a source:
 
 ```text
 game process --notify--> game source --> reflex on the face (body.react)
                                      \--> agent event --> Director --> line
 game process --context-> game source --> silent history (replace by key)
-operator (panel) --SendMessage / GetTask / CancelTask--> game process
+game process --board---> board view in the UI (not the source, not the log)
+operator (panel) or the show's Minesweeper segment
+  --SendMessage / GetTask / CancelTask--> game process
 ```
 
 A `notify` shows its reflex even when the Director ignores the event, and a
 `context` never becomes a line. The control plane is A2A-shaped, not
 conformant: no streaming, and no SDK. See
-[Mock Game Brain](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#mock-game-brain)
+[Game Brain](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#game-brain)
 in the README for the protocol, the deadline rule and the reasons.
 
 ## Package List
@@ -81,22 +85,27 @@ in the README for the protocol, the deadline rule and the reasons.
 @charivo/server (one route)
 ```
 
-Chat goes through Gemini on the server. Speech is the browser's Web Speech API,
-with lip sync simulated from the text. Nothing in the app uses OpenAI.
+Chat goes through Gemini or OpenAI on the server, chosen by
+`VTUBER_LLM_PROVIDER`. Speech is the browser's Web Speech API, with lip sync
+simulated from the text. The game process uses OpenAI directly, only for forced
+guesses, and runs rule-only without a key.
 
 ## API Routes
 
 The only server route is chat:
 
 - `POST /api/chat`
-  Uses `@charivo/server/gemini` with model `gemini-3.5-flash-lite`. The model is
-  pinned by the route, and the request's message count, size, and tool schemas
+  Uses `@charivo/server/gemini` (model `gemini-3.5-flash-lite`) by default, or
+  `@charivo/server/openai` (model `gpt-5.6-terra`) when `VTUBER_LLM_PROVIDER` is
+  `openai`. The model is pinned by the route, and the request's message count, size, and tool schemas
   are capped. It has no authentication and no rate limiting. It serves two
   callers, the talker and the avatar classifier, and neither sends tools
 
-The mock game is not a route. It is a separate Node process on
+The game is not a route. It is a separate Node process on
 `127.0.0.1:3003` (`pnpm --filter ./examples/vtuber game`) that the browser
-reaches directly, and it accepts only the app's own origin.
+reaches directly, and it accepts only the app's own origin. It is the one place
+that reads `OPENAI_API_KEY` outside the chat route, and it caps its model calls
+at 8 per board and 60 per process.
 
 Because the route is unauthenticated and the show makes requests without anyone
 typing, the `dev` and `start` scripts both pass `--hostname 127.0.0.1`. Do not expose the app on a
@@ -118,7 +127,8 @@ in the README.
 - [`examples/vtuber/src/adapters/charivo-cascade-port.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-cascade-port.ts)
   for how a settled brain turn becomes the end of a line
 - [`examples/vtuber/src/game/`](https://github.com/zeikar/charivo/tree/main/examples/vtuber/src/game)
-  for the mock game: protocol, fake game, and A2A-shaped control plane
+  for the game: the Minesweeper rules and solver, the players, the match runner,
+  the outbox timing, the protocol, and the A2A-shaped control plane
 - [`examples/vtuber/src/adapters/charivo-game-source.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-game-source.ts)
   for how a game message becomes a reflex, a line, or silent context
 - [`examples/vtuber/src/app/hooks/useVtuberShow.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/app/hooks/useVtuberShow.ts)
@@ -128,7 +138,7 @@ Two sections of the README matter beyond this app:
 
 - [Architecture](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#architecture)
   maps the Director, through the brain, onto a talker plus skill agents, and
-  says what is not built and what the mock game builds
+  says what is not built and what the game agent builds
 - [Findings: non-user input](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#findings-non-user-input)
   records what feeding a character stage directions cost before typed inputs,
   and which API now answers each of the three findings: typed inputs, the
@@ -137,7 +147,8 @@ Two sections of the README matter beyond this app:
 ## Run It
 
 From the repository root, with `GEMINI_API_KEY` set in
-`examples/vtuber/.env.local`:
+`examples/vtuber/.env.local` (or `OPENAI_API_KEY` and
+`VTUBER_LLM_PROVIDER=openai`):
 
 ```bash
 pnpm install
@@ -148,13 +159,16 @@ pnpm --filter ./examples/vtuber dev
 Then open `http://127.0.0.1:3002` and press Start. The show spends the key
 unattended until its ending segment, at least ten minutes in.
 
-To use the mock game, run it in a second terminal. It needs no key:
+To use the game, run it in a second terminal. It reads `.env.local` too: with
+`OPENAI_API_KEY` it spends that key on forced guesses, and without it, it plays
+rule-only. A key already exported in your shell wins over the file:
 
 ```bash
 pnpm --filter ./examples/vtuber game
 ```
 
-Then turn on Live game in the Director panel and start a level there. Node
+Then turn on Live game in the Director panel and start a board there; with it on,
+the show's Minesweeper segment also starts boards by itself. Node
 22.13 or newer is required; the script uses `--experimental-strip-types`.
 
 ## When To Use It

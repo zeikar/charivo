@@ -1,4 +1,4 @@
-// The mock game as a loopback process: the Agent Card and JSON-RPC on HTTP,
+// The game as a loopback process: the Agent Card and JSON-RPC on HTTP,
 // game events on a WebSocket, both on one listener and one origin allowlist.
 import { randomInt, randomUUID } from "node:crypto";
 import { createServer } from "node:http";

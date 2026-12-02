@@ -3,8 +3,9 @@
 An autonomous AI VTuber built on Charivo's public API. It runs a scripted
 ten-minute show on its own: a Live2D character (Haru) opens the stream, talks
 through topics, answers a mock viewer chat, reacts to game events (scripted, or
-from an optional mock game process), fills quiet moments, and says goodbye. A
-Director panel next to the stage shows every decision the show makes.
+from an optional Minesweeper game process that plays real boards), fills quiet
+moments, and says goodbye. A Director panel next to the stage shows every
+decision the show makes.
 
 The point is the part Charivo deliberately does not do: **deciding when to
 speak**. Charivo gives the character a voice, a face and a conversation, and
@@ -22,12 +23,13 @@ It is a worked example of:
 
 - a Director that decides what the character says next from four inputs (viewer
   chat, external agent events, an idle timer, and a segment schedule)
-- an optional mock game, a separate loopback process, that feeds the show events
-  and takes level tasks over an A2A-shaped control plane (see
-  [Mock Game Brain](#mock-game-brain))
+- an optional game, a separate loopback process that plays real Minesweeper
+  boards with a Player Brain, feeds the show events about the play and takes
+  board tasks over an A2A-shaped control plane (see
+  [Game Brain](#game-brain))
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
-- a cascade stack (Gemini chat through a server route, browser speech) driving a
+- a cascade stack (chat through a server route on Gemini or OpenAI, browser speech) driving a
   Live2D character, with `@charivo/avatar`'s
   [text-driven director](../../packages/avatar/README.md#text-driven-director)
   choosing its expression and motion from the spoken line
@@ -35,9 +37,9 @@ It is a worked example of:
 It is a minimum viable demo, not a product. Out of scope:
 
 - real viewer chat (the chat is a mock: a text box plus scripted viewers)
-- a real game, the official A2A SDK, or commands the talker issues through LLM
-  tools (the game is a fixed fake, and the operator starts its tasks from the
-  panel)
+- the official A2A SDK, or commands the talker issues through LLM tools (the
+  operator, or the show's own segment, starts the game's tasks, never the
+  talker)
 - realtime voice (the cascade adapter is the only adapter)
 - authentication, rate limiting, or deployment
 - persistence: each Start begins an empty conversation
@@ -45,10 +47,16 @@ It is a minimum viable demo, not a product. Out of scope:
 
 ## Run it
 
-You need one key. Create `examples/vtuber/.env.local`:
+You need one key, and you pick the provider for the chat route. Create
+`examples/vtuber/.env.local` with one of:
 
 ```bash
+# Gemini (the default)
 GEMINI_API_KEY=your_gemini_api_key_here
+
+# or OpenAI
+OPENAI_API_KEY=your_openai_api_key_here
+VTUBER_LLM_PROVIDER=openai
 ```
 
 Then, from the repository root:
@@ -63,53 +71,160 @@ Open `http://127.0.0.1:3002`, wait for the stage to load, and press **Start**.
 The Start click is also the user gesture the browser needs before it allows
 speech.
 
-**The chat route is unauthenticated.** `POST /api/chat` forwards to Gemini with
-your `GEMINI_API_KEY` and checks only the shape of the request. That is why
+**The chat route is unauthenticated.** `POST /api/chat` forwards to the
+provider with your key and checks only the shape of the request. That is why
 `dev` and `start` pass `--hostname 127.0.0.1`: `next dev` and `next start`
 listen on every interface by default, which would let anyone on your network
 spend the key. Do not remove the flag or deploy this app as it is.
 
-**Optional: the mock game.** In a second terminal, from the repository root:
+**Optional: the game.** In a second terminal, from the repository root:
 
 ```bash
 pnpm --filter ./examples/vtuber game
 ```
 
-It listens on `127.0.0.1:3003`, needs no key, and reads no environment file.
-Then turn on **Live game** in the Director panel (off by default) and use
-**Start level** 1 to 3 and **Cancel** there. With it off or the game not
-running, the show behaves as before. The script is
-`node --experimental-strip-types src/game/main.ts`, checked on Node 26.8.1. On
-Node 22.13 to 22.17, the repo's minimum, the Node docs say that flag is what
-enables it; that was not run here. See [Mock Game Brain](#mock-game-brain).
+It listens on `127.0.0.1:3003` and reads `examples/vtuber/.env.local` through
+`--env-file-if-exists` (a missing file is fine). With `OPENAI_API_KEY` set, the
+game spends that key on forced guesses; without it, it plays rule-only and
+makes no paid call. A key already exported in your shell wins over the file, so
+unset it if you want the file's key. Then turn on **Live game** in the Director
+panel (off by default), pick a difficulty, and use **Start board** and
+**Cancel** there. With it off or the game not running, the show behaves as
+before; with it on and connected, Start picks a show plan whose long
+Minesweeper segment starts boards by itself (see [Game Brain](#game-brain)).
+The script is `node --env-file-if-exists=.env.local --experimental-strip-types
+src/game/main.ts`, checked on Node 26.8.1. On Node 22.13 to 22.17, the repo's
+minimum, the Node docs say that flag is what enables it; that was not run here.
 
 **The show spends the key unattended.** Once started it keeps making chat
 requests, with nobody typing, until the ending segment finishes (at least ten
-minutes) or you press **Stop**.
+minutes) or you press **Stop**. A connected game adds its own spend, up to the
+caps under [Safety](#game-brain).
 
-## Mock Game Brain
+## Game Brain
 
-A separate Node process (`src/game/`) plays a fixed fake game: three levels of
-eight beats each, no randomness, one beat every 6 s. It talks to the show over
-two planes on one port, `127.0.0.1:3003`.
+A separate Node process (`src/game/`) plays real Minesweeper, one board per
+task, on `127.0.0.1:3003`. It talks to the show over two planes on one port.
+"Brain" names three things here: `src/game/brain.ts` is the A2A task lifecycle,
+`PlayerBrain` is the move chooser, and the Character Brain is Charivo's cascade
+brain that speaks.
+
+**Two brains.** The **Player Brain** (in the game process) chooses moves: a
+solver opens every cell it can prove, and a language model is asked only to pick
+among near-tied forced guesses. The **Character Brain** (Haru, in the browser)
+narrates the play as her own, from second-person game events such as "You opened
+D4". She never decides a move and the talker issues no commands.
+
+**Modules under `src/game/`:**
+
+| File                    | Role                                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `minesweeper/board.ts`  | The rules: seeded board, first-click safety, cascade, flags, win and loss. Beginner is 9x9 with 10 mines, intermediate 16x16 with 40. Imports nothing |
+| `minesweeper/solver.ts` | Analysis of the public view: proven safe cells, proven mines, and the mine probability of every other hidden cell                                     |
+| `player.ts`             | The `PlayerBrain` interface, `certainMove`, the rule player and the hybrid player                                                                     |
+| `llm-player.ts`         | The one file that holds the network call and the key                                                                                                  |
+| `play-style.ts`         | How the persona plays; the show sends it with each board. Imports nothing                                                                             |
+| `match.ts`              | Plays one board: observe, analyze once per revision, ask the player, check, apply, publish                                                            |
+| `salience.ts`           | A pure ranking of what a move is worth saying, and the second-person texts                                                                            |
+| `outbox.ts`             | Every frame the game sends, and all of its timing                                                                                                     |
+| `brain.ts`              | The A2A task lifecycle: one board per task                                                                                                            |
+| `server.ts`, `main.ts`  | The HTTP and WebSocket listener; `main.ts` reads the key and builds the player                                                                        |
+| `protocol.ts`, `a2a.ts` | The wire shapes; both import nothing the browser cannot load                                                                                          |
+
+**The players.** `PlayerBrain<V, A>` has one method, `decide(observation,
+{ signal, deadlineAt })`, and answers `{ action, reason, by }` where `by` is
+`rule`, `llm` or `fallback`. Kind (opening, certain, guess) and risk are derived
+by the match from the solver, never reported by the player. Three players ship:
+
+- the rule player takes the certain move when there is one, else the
+  lowest-risk guess
+- the LLM player (`gpt-5.6-terra`, 6 s timeout, 150 completion tokens) picks one
+  of at most four near-tied candidates and gives a short reason
+- the hybrid player asks the LLM only when `shouldUseLlm` says the turn is a real
+  choice (`defaultShouldUseLlm`: no certain move, and two or more candidates
+  within the play style's risk margin), else the rule player
+
+A certain move has one definition, `certainMove`: a proven safe reveal, or a
+proven unflagged mine when the play style flags mines. The match replaces any
+other decision made while one exists with the rule pick, and replaces an illegal
+or failed LLM answer with it too. On beginner boards the solver usually settles
+everything: 9 of 10 smoke-run boards needed no guess, so LLM decisions are rare
+there.
+
+**The solver** (`minesweeper/solver.ts`) enumerates each connected group of
+unknown cells exactly, up to 35 cells per group and 200,000 search nodes per
+analysis. A group over the cap, or a search that runs out of budget, makes the
+analysis heuristic (`exact: false`) and the LLM prompt says the chances are
+estimates. A flag is a belief, not a proof, so flagged cells stay unknowns.
+
+**The guess flow.** A forced guess does not get a spoken "about to click" line.
+The Director spaces lines 9 s apart and holds a 10 s per-source cooldown, so a
+pending line followed by a fixed-time reveal loses most reveals: a virtual-time
+run against the real Director spoke 5 of 60 safe results that way. Instead:
+
+1. The player starts deciding and a face-only reflex notify (`speak: false`)
+   goes out at once.
+2. The pending cell is sent in a `board` frame when the decision resolves, so an
+   LLM call fits inside the hold and the highlight is always seen.
+3. The reveal happens at the later of the guess start plus the play style's
+   hold (2 to 3 s) and the decision plus 1 s.
+4. The result is one self-contained second-person `notify`, for example a boom
+   as `high`. It names the cell and the outcome so the talker needs nothing
+   else.
+
+**Timing.** All of it sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) beside the
+Director's own pacing, so the game never sends a result the Director would
+refuse:
+
+| Constant          | Value             | Why                                          |
+| ----------------- | ----------------- | -------------------------------------------- |
+| Move cadence      | 1,200 ms          | Between certain moves                        |
+| Cascade pause     | +2,000 ms         | After a cascade of 15 cells or more          |
+| Guess hold        | 2,000 to 3,000 ms | The play style's hesitation                  |
+| Pending highlight | at least 1,000 ms | Always seen before the reveal                |
+| Spoken gap        | 11,000 ms         | Above the Director's 10 s agent cooldown     |
+| `high` gap        | 16,000 ms         | Above the Director's 15 s interrupt cooldown |
+| Reflex gap        | 4,000 ms          | Between face-only notifies                   |
+| `state` gap       | 3,000 ms          | Latest state wins                            |
+| Spoken `ttlMs`    | 20,000 ms         | A late result is dropped, not spoken stale   |
+| Next board        | 17,000 ms         | The show's wait after a board ends           |
+
+The next-board wait (`NEXT_BOARD_DELAY_MS`, in the app) is above the 16 s `high`
+gap, so a held win or boom has been sent by the time the next board starts. One
+outbox serves the whole process, so its gaps carry across boards, and a held end
+result that has not been sent when the next board starts is dropped.
+
+Because the spoken gap is longer than the move cadence, the game itself drops
+most safe results while the gap is closed. A simulation against the real
+Director (`src/app/lib/guess-timing.simulation.test.ts`) found that at a normal
+pace every result is spoken, and with guesses 6 s apart all booms are spoken but
+only 31 of 60 safe results.
 
 **Data plane, game to show.** The browser opens `ws://127.0.0.1:3003/events`
 directly (loopback, not relayed: Next's App Router cannot accept a WebSocket
 upgrade without a custom server, which would replace `next dev` / `next start`).
 One JSON object per text frame; frames from the show are ignored.
 
-| Message | Fields | Limits |
-| --- | --- | --- |
-| `context` | `type`, `key`, `text` | `key` is `state`, the one key the mock has |
-| `notify` | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
+| Message   | Fields                                                                      | Limits                                                                                                                                                                                                                                                                                                                         |
+| --------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `context` | `type`, `key`, `text`                                                       | `key` is `state`, the one key the game has; sent after a move and coalesced to one per 3 s                                                                                                                                                                                                                                     |
+| `notify`  | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
+| `board`   | `type`, `rev`, `cols`, `rows`, `mines`, `cells`, `status`, `pending?`       | `cols` and `rows` 1 to 30; `cells` is `cols` x `rows` characters of `.` `F` `*` `0`-`8`; `status` is `playing`, `won`, `lost` or `canceled`; `pending` is a cell label on the board such as `D4`                                                                                                                               |
 
-`text` is flattened to one line and must be 1 to 180 code points, so the longest
-text, fully escaped by the event projection, fits one history slot. A frame over
-4,096 characters, invalid JSON, an unknown `type`, or a field out of range is
-rejected and shown in the panel. The game sends only to sockets connected at
-that moment and repeats its state as `context` on every beat (the last beat says the level is
-complete; a cancel sends one more saying no level is running), so a show that
-starts mid-level learns the state within one beat.
+A `board` frame is not a `GameMessage`: it is sent on every change and again to a
+socket that connects mid-board, and the app routes it to the board view only,
+past the feed, the adapter and the activity log. `text` in `context` and
+`notify` is flattened to one line and must be 1 to 180 code points, so the
+longest text, fully escaped by the event projection, fits one history slot.
+Every frame is validated by the same parser before the game sends it, so a bad
+text is dropped at the source and logged by field name only. A frame over 4,096
+characters, invalid JSON, an unknown `type`, or a field out of range is rejected
+on the show's side and shown in the panel. The game sends only to sockets
+connected at that moment. A cancel sends one more `state` saying no board is
+running.
+
+The board view sits beside the stage from the `xl` breakpoint up and below it on
+narrower screens.
 
 **What each message becomes** (`src/adapters/charivo-game-source.ts`, a
 `ShowEventSource`):
@@ -126,7 +241,7 @@ starts mid-level learns the state within one beat.
   history and never becomes a line.
 - The feed going offline (a dropped socket, or the toggle): if this show wrote a
   game state, that history slot is replaced with one silent note that the feed
-  is offline, so later lines are not prompted with a level that is no longer
+  is offline, so later lines are not prompted with a board that is no longer
   reported.
 
 **The deadline.** A notification expires at `sentAt + ttlMs`, never later than
@@ -150,14 +265,31 @@ state first.
 
 **Control plane, show to game.** The show reads
 `GET /.well-known/agent-card.json`, then calls `POST /a2a` with `SendMessage`
-(text `start level N`, N 1 to 3), `GetTask` and `CancelTask`. The operator
-starts and cancels levels from the panel. A level's result reaches the
-character as the game's own final `notify`; the task's artifact reaches the
-panel.
+(text `start board <difficulty>`, where the difficulty is `beginner` or
+`intermediate`), `GetTask` and `CancelTask`. The message must carry exactly one
+play-style data part: `digest` (at most 200 characters), `riskMargin` (0 to
+0.15), `hesitationMs` (an integer from 2,000 to 3,000), `flagMines` and
+`opening` (`corner` or `center`). The game keeps no copy; Haru's style is
+`HARU_PLAY_STYLE` in `src/app/lib/character.ts`. A missing or malformed part, an
+unknown command, or a start while a board runs is `TASK_STATE_REJECTED` with a
+reason.
 
-**A2A-shaped, not conformant.** The mock follows the v1.0 shape for what it
+One task is one board. A win and a loss both end `TASK_STATE_COMPLETED`, with the
+outcome in the artifact `board-result`: a text line and a data part with
+`outcome`, `durationMs`, `guesses`, `llmCalls` and `playerTokens`. There is no
+`FAILED` state. A cancel ends `TASK_STATE_CANCELED`, and so does a game fault
+("Board stopped on a game fault"; the error itself is never logged). A board's
+result also reaches the character as the game's own final `notify`; the task's
+artifact reaches the panel.
+
+The operator can start and cancel a board from the panel. During a show with the
+live game connected, the show also starts the next board itself, 17 s after the
+last one ends, while it is in the Minesweeper segment, and cancels the running
+board when the segment ends or on Stop.
+
+**A2A-shaped, not conformant.** The game follows the v1.0 shape for what it
 needs: the `A2A-Version: 1.0` header, `TASK_STATE_*` states,
-`ROLE_USER` / `ROLE_AGENT`, text parts, and error codes -32001 (task not found)
+`ROLE_USER` / `ROLE_AGENT`, text and data parts, and error codes -32001 (task not found)
 and -32002 (not cancelable). Known deviations: no streaming (the card says
 `streaming: false`, so the show polls `GetTask` for progress), `SendMessage`
 always returns at once, and there is no SDK. The official SDK exists
@@ -166,17 +298,43 @@ on the npm registry and its README on 2026-11-29) and is not used: its server
 integration needs `express` as a peer, the package is 4.5 MB unpacked, and its
 README does not state browser support for the client.
 
-**Safety.** The process binds `127.0.0.1` only, reads no key, and accepts a
-request only when `Origin` is absent or is `http://127.0.0.1:3002` or
-`http://localhost:3002`, the rule `/api/chat` uses.
+**Safety.** The process binds `127.0.0.1` only and accepts a request only when
+`Origin` is absent or is `http://127.0.0.1:3002` or `http://localhost:3002`, the
+rule `/api/chat` uses. Unlike before, this process now holds a key
+(`OPENAI_API_KEY`, read only in `src/game/main.ts`). An absent `Origin` is
+accepted, so any local process can start boards; that is why LLM calls are
+capped at 8 per board and 60 per process. The key and provider error bodies
+never reach a frame, a task's text or a log: a failed call logs a fixed message
+(and, on the chat route, the numeric status), and the chat route turns the OpenAI
+SDK's own logging off (`OPENAI_LOG`). Without the key the game runs rule-only.
 
-**Status.** This path is covered by automated tests and has not been measured
-live.
+**Budget.** The player's token usage is logged and summed into the artifact's
+`playerTokens`; one live call on 2026-12-02 measured 297 tokens (272 prompt and 25
+completion) in about 2.8 s. Talker and classifier usage cannot be logged:
+`@charivo/llm`'s OpenAI provider discards `usage`, so read those totals on the
+OpenAI dashboard. This is a known gap in a published package, reported here and
+not worked around. The daily allowance on the key is unconfirmed.
+
+**Status.** Automated tests cover the rules, the solver, the players (with the
+network faked), the match, the outbox timing, the wire parsers, the A2A task
+lifecycle, the server, the show-side client and autoplay, and the guess-timing
+simulation above. Two things were measured live. A narration probe on
+2026-12-02 against `gpt-5.6-terra` (the talker told, in second person, what the
+game did) got 5 of 5 replies in the first person, and none named a cell the event
+did not name. The LLM player made one live call (the figures under Budget). A
+full live show on OpenAI, and a full show with the game running against a real
+browser and voice, have not been measured.
 
 ## The chat route
 
-`POST /api/chat` uses `@charivo/server/gemini` with the model pinned in
-`src/app/api/demo-limits.ts` (`gemini-3.5-flash-lite`). The browser reaches it
+`POST /api/chat` picks its provider from `VTUBER_LLM_PROVIDER`: unset or
+`gemini` uses `@charivo/server/gemini`, `openai` uses `@charivo/server/openai`,
+anything else fails the request. The model is pinned for each provider in
+`src/app/api/demo-limits.ts` (`gemini-3.5-flash-lite`, `gpt-5.6-terra`). The
+OpenAI model accepts `temperature` only with reasoning off, and Charivo's
+OpenAI provider always sends one, so the route passes `reasoningEffort:
+"none"`. The route also sets `OPENAI_LOG=off` before it builds the OpenAI
+client, so the SDK cannot print a provider error body. The browser reaches it
 through the remote LLM client (the hook passes `apiEndpoint: "/api/chat"`). It
 serves two callers: the talker, and the avatar classifier that picks an
 expression and motion for each line. Neither sends tools. Its
@@ -195,6 +353,8 @@ limits are about the shape of a request, not its rate:
 - a request must be `application/json` (else 415), and a browser request must
   come from `http://127.0.0.1:3002` or `http://localhost:3002` (else 403)
 - there is no authentication, no rate limiting, and no request counting
+- on a provider error the route logs a fixed message and the numeric upstream
+  status only, never the error's text
 
 ## Pacing and quotas
 
@@ -223,11 +383,12 @@ The Director's pacing, set in `src/app/lib/show-plan.ts`:
 
 These shape the show. They are **not request limits**. A line makes two browser
 requests to `/api/chat`: one from the talker and one from the avatar classifier.
-Both count against the same key. The model's stated quota on this key is 15
-requests per minute; the most browser requests to `/api/chat` seen in any 60 s
+Both count against the same key. On Gemini the model's stated quota on the demo
+key is 15 requests per minute; the most browser requests to `/api/chat` seen in any 60 s
 window was 12 (see [the 2026-11-23 run](#avatar-director-measured-2026-11-23)).
 That is observed browser traffic, not proof that the limit holds: retries on the
-provider side are invisible to the browser.
+provider side are invisible to the browser. The OpenAI path's rate limits have
+not been measured.
 
 A failed line (a provider 429 or 503, which the route returns as a 500, or a
 client timeout) is logged, counted, and skipped. It is
@@ -238,12 +399,12 @@ not retried, and the show continues on schedule.
 The code is three layers with an import rule, so the middle piece can be lifted
 into another app:
 
-| Layer | Path | May import |
-| --- | --- | --- |
-| Director (portable) | `src/director/` | its own files only (tests also `vitest`, `node:*`) |
-| Mock game (Node process) | `src/game/` | `ws`, `node:*`; `protocol.ts` and `a2a.ts` import nothing, so the browser can import them |
-| Charivo cascade adapter | `src/adapters/` | `@charivo/core` (types), `../director`, `../game` (types) |
-| App | `src/app/` | Next.js, React, `@charivo/*`, the layers above |
+| Layer                   | Path            | May import                                                                                                                                                                                         |
+| ----------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Director (portable)     | `src/director/` | its own files only (tests also `vitest`, `node:*`)                                                                                                                                                 |
+| Game (Node process)     | `src/game/`     | `ws`, `node:*` and global `fetch`; no `openai` SDK. `a2a.ts`, `play-style.ts` and `minesweeper/board.ts` import nothing, and `protocol.ts` imports only `board.ts`, so the browser can import them |
+| Charivo cascade adapter | `src/adapters/` | `@charivo/core` (types), `../director`, `../game` (types)                                                                                                                                          |
+| App                     | `src/app/`      | Next.js, React, `@charivo/*`, the layers above                                                                                                                                                     |
 
 `src/director/boundary.test.ts` enforces the Director's rule only; the other two
 rows are convention. The Director uses the global
@@ -261,7 +422,7 @@ rows are convention. The Director uses the global
 **All four inputs are sources.** Two are passed in as `sources`, typed so they
 can emit only `chat` and `agent` events: the chat box (`createPushSource()`) and
 the scripted viewers emit chat, and the scripted game events and the live game
-source (`createCharivoGameSource`, see [Mock Game Brain](#mock-game-brain)) emit
+source (`createCharivoGameSource`, see [Game Brain](#game-brain)) emit
 agent events. Two are created
 by the Director itself and emit internal events: the idle timer (`idle`, 3 s after
 a drain finds nothing to say) and the segment scheduler (`segment`, at each
@@ -302,14 +463,14 @@ reload.
 
 **The policy** (`src/director/policy.ts`, pure) ranks and filters events:
 
-| Input | Priority | Ignored when | Expires |
-| --- | --- | --- | --- |
-| Ending cue | -1 (lowest) | never | no |
-| Segment cue | 4 | never | no |
-| Super chat, or `high` agent event | 3 | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
-| Chat, or `normal` agent event | 2 | empty; agent event past its own deadline; same viewer or source within 10 s; queue full | chat never; agent at its deadline, at most 30 s |
-| `low` agent event | 1 | as `normal` | at its deadline, at most 30 s |
-| Idle filler | 0 | anything is playing or waiting | n/a |
+| Input                             | Priority    | Ignored when                                                                                                                                       | Expires                                         |
+| --------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Ending cue                        | -1 (lowest) | never                                                                                                                                              | no                                              |
+| Segment cue                       | 4           | never                                                                                                                                              | no                                              |
+| Super chat, or `high` agent event | 3           | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
+| Chat, or `normal` agent event     | 2           | empty; agent event past its own deadline; same viewer or source within 10 s; queue full                                                            | chat never; agent at its deadline, at most 30 s |
+| `low` agent event                 | 1           | as `normal`                                                                                                                                        | at its deadline, at most 30 s                   |
+| Idle filler                       | 0           | anything is playing or waiting                                                                                                                     | n/a                                             |
 
 The queue holds at most five chats and three agent events. Equal priorities are
 spoken in arrival order. A super chat or `high` event interrupts only idle
@@ -335,10 +496,11 @@ builds them):
   only when it should be spoken, so it asks for the reply.
 
 Viewer names and text, and agent source names and text, are still flattened to
-one line and length capped, because they come from outside the show. The route
-is Gemini, which folds every system message into its system instruction, so
-the app creates the LLM manager with `directionRole: "user"` and a direction
-reaches the model as a user turn (see the [LLM guide](../../docs/guide/llm.md)).
+one line and length capped, because they come from outside the show. Gemini,
+the default provider, folds every system message into its system instruction,
+so the app creates the LLM manager with `directionRole: "user"` for both
+providers and a direction reaches the model as a user turn (see the
+[LLM guide](../../docs/guide/llm.md)).
 
 - `{ kind: "event", source: "game", text, respond: "silent", history: { replaceKey: "game:state" } }`:
   the game's `context`. It is stored, replacing the previous state, and never
@@ -363,12 +525,12 @@ built here.
 
 The module follows a simple model of an agent that appears to act on its own:
 
-| Part | Here |
-| --- | --- |
-| Perception | the event sources |
-| Reflex (cheap, immediate decisions) | `policy.ts`, which decides without calling a model |
-| Conscious (deliberate, in character) | the cascade brain over Charivo's LLM |
-| Action | `CharacterPort`, then the brain's `perform()` on the body, plus the avatar director (expression, motion) |
+| Part                                 | Here                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Perception                           | the event sources                                                                                        |
+| Reflex (cheap, immediate decisions)  | `policy.ts`, which decides without calling a model                                                       |
+| Conscious (deliberate, in character) | the cascade brain over Charivo's LLM                                                                     |
+| Action                               | `CharacterPort`, then the brain's `perform()` on the body, plus the avatar director (expression, motion) |
 
 The talker is the character. Skill agents are separate processes that do work
 the talker should not, such as playing a game. They exchange information with it
@@ -380,18 +542,19 @@ skill agent <-- commands (LLM tools) ----------------- brain
 skill agent --- async results, as events --> Director
 ```
 
-Two parts are **not built**: the command arrow from the talker (the talker
-delegating work to an agent through LLM tools) and a real agent. The mock game
-builds the other two arrows: its events reach the Director, and the operator
-(not the talker) starts and cancels its tasks over an A2A-shaped control plane
-(see [Mock Game Brain](#mock-game-brain)). The game is a fixed fake.
+One part is **not built**: the command arrow from the talker (the talker
+delegating work to an agent through LLM tools). The game agent builds the other
+two arrows: its events reach the Director, and the operator or the show's own
+segment (not the talker) starts and cancels its tasks over an A2A-shaped control
+plane (see [Game Brain](#game-brain)). The game agent is a real Minesweeper
+player, not a script.
 
 ### Where this could go
 
-- **A2A.** The mock builds a hand-written, A2A-shaped control plane and an event
+- **A2A.** The game builds a hand-written, A2A-shaped control plane and an event
   source. Still missing: the official SDK and a conformant client (streaming,
-  push), a real game agent, and the talker issuing commands through LLM tools.
-  Nothing in the Director would change.
+  push), and the talker issuing commands through LLM tools. Nothing in the
+  Director would change.
 - **An event loop, not a graph workflow.** The Director reacts to events in
   continuous time and can be interrupted mid-line. A graph workflow models
   discrete steps, which fits inside a skill agent but not the show loop.
