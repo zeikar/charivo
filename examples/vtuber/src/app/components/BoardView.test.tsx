@@ -28,7 +28,10 @@ function render(board: GameBoardFrame) {
   const status = /<p role="status"[^>]*>(.*?)<\/p>/.exec(html)?.[1] ?? "";
   return {
     html,
-    status: status.replace(/<[^>]*>/g, ""),
+    // The text between tags, collected rather than stripped out.
+    status: [...status.matchAll(/(?:^|>)([^<]*)/g)]
+      .map((match) => match[1])
+      .join(""),
     labels: [...html.matchAll(/role="img" aria-label="([^"]*)"/g)].map(
       (match) => match[1],
     ),
