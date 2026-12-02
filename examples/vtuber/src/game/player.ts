@@ -128,22 +128,22 @@ export function createRulePlayer(style: PlayStyle): MinesweeperPlayer {
   };
 }
 
-/** Asks `llm` only when `useLlm` says the turn is a real choice, else `rule`. */
+/** Asks `llm` only when `shouldUseLlm` says the turn is a real choice, else `rule`. */
 export function createHybridPlayer<V, A>(options: {
   rule: PlayerBrain<V, A>;
   llm: PlayerBrain<V, A>;
-  useLlm: (obs: Observation<V>) => boolean;
+  shouldUseLlm: (obs: Observation<V>) => boolean;
 }): PlayerBrain<V, A> {
-  const { rule, llm, useLlm } = options;
+  const { rule, llm, shouldUseLlm } = options;
   return {
     decide(obs, decideOptions) {
-      return (useLlm(obs) ? llm : rule).decide(obs, decideOptions);
+      return (shouldUseLlm(obs) ? llm : rule).decide(obs, decideOptions);
     },
   };
 }
 
-/** The default `useLlm`: no certain move, and two or more guesses within the margin. */
-export function defaultUseLlm(
+/** The default `shouldUseLlm`: no certain move, and two or more guesses within the margin. */
+export function defaultShouldUseLlm(
   style: PlayStyle,
 ): (obs: Observation<BoardObservation>) => boolean {
   return ({ view, analysis }) =>

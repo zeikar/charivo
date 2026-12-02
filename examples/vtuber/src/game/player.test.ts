@@ -11,7 +11,7 @@ import {
   certainMove,
   createHybridPlayer,
   createRulePlayer,
-  defaultUseLlm,
+  defaultShouldUseLlm,
   guessCandidates,
   type GuessCandidate,
   type MinesweeperPlayer,
@@ -234,7 +234,7 @@ describe("createHybridPlayer", () => {
     const player = createHybridPlayer({
       rule: createRulePlayer(style),
       llm: llm.player,
-      useLlm: defaultUseLlm(style),
+      shouldUseLlm: defaultShouldUseLlm(style),
     });
     return { player, llmDecide: llm.decide };
   }
