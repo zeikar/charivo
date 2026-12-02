@@ -9,7 +9,7 @@
     "start": "next start -p 3002 --hostname 127.0.0.1",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "game": "node --experimental-strip-types src/game/main.ts"
+    "game": "node --env-file-if-exists=.env.local --experimental-strip-types src/game/main.ts"
   },
   "dependencies": {
     "@charivo/avatar": "workspace:*",

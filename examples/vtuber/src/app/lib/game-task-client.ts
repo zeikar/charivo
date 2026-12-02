@@ -39,7 +39,6 @@ export interface BoardStartRequest {
 
 export interface GameTaskClient {
   discover(): Promise<AgentCard>;
-  startLevel(level: number): Promise<A2ATask>;
   startBoard(request: BoardStartRequest): Promise<A2ATask>;
   getTask(id: string): Promise<A2ATask>;
   cancelTask(id: string): Promise<A2ATask>;
@@ -161,10 +160,6 @@ export function createGameTaskClient({
         );
       }
       return parsed.card;
-    },
-
-    startLevel(level) {
-      return sendMessage([{ text: `start level ${level}` }]);
     },
 
     startBoard({ difficulty, playStyle }) {

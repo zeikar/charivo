@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect as tcpConnect } from "node:net";
 import { WebSocket } from "ws";
 import {
@@ -8,6 +8,12 @@ import {
   parseAgentCard,
   parseTask,
 } from "./a2a.ts";
+import { CANCELED_STATE_TEXT } from "./match.ts";
+import type { MatchSeat } from "./match.ts";
+import type { OutboxTiming } from "./outbox.ts";
+import type { PlayStyle } from "./play-style.ts";
+import { createRulePlayer } from "./player.ts";
+import type { MinesweeperPlayer } from "./player.ts";
 import { GAME_EVENTS_PATH, parseGameFrame } from "./protocol.ts";
 import { createGameServer } from "./server.ts";
 import type { GameServer } from "./server.ts";
@@ -16,8 +22,50 @@ const ALLOWED = "http://127.0.0.1:3002";
 const servers: GameServer[] = [];
 const sockets: WebSocket[] = [];
 
-async function start(tickMs = 5) {
-  const server = createGameServer({ port: 0, tickMs });
+const STYLE: PlayStyle = {
+  digest: "Careful.",
+  riskMargin: 0.1,
+  hesitationMs: 2_000,
+  flagMines: true,
+  opening: "corner",
+};
+
+// Every wait the game makes, cut to a millisecond so a board ends quickly.
+const FAST: OutboxTiming = {
+  moveCadenceMs: 1,
+  cascadePauseMs: 1,
+  guessHoldMinMs: 1,
+  guessHoldMaxMs: 1,
+  pendingMinShowMs: 1,
+  spokenGapMs: 1,
+  highGapMs: 1,
+  reflexGapMs: 1,
+  stateGapMs: 1,
+};
+
+const ruleSeat = (style: PlayStyle): MatchSeat => ({
+  player: createRulePlayer(style),
+  usage: () => ({ llmCalls: 0, tokens: 0 }),
+});
+
+/** Plays the opening, then never decides, so the board stays mid-game. */
+const stuckSeat = (): MatchSeat => {
+  const player: MinesweeperPlayer = {
+    decide: (_obs, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  };
+  return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+};
+
+async function start(createSeat: (style: PlayStyle) => MatchSeat = ruleSeat) {
+  const server = createGameServer({
+    port: 0,
+    createSeat,
+    newSeed: () => 27,
+    timing: FAST,
+  });
   servers.push(server);
   const address = await server.listen();
   return { address, base: `http://127.0.0.1:${address.port}` };
@@ -26,6 +74,7 @@ async function start(tickMs = 5) {
 afterEach(async () => {
   for (const ws of sockets.splice(0)) ws.terminate();
   for (const server of servers.splice(0)) await server.close();
+  vi.restoreAllMocks();
 });
 
 function connect(port: number, origin?: string) {
@@ -60,12 +109,12 @@ function rpc(
   });
 }
 
-function startLevel(base: string, level: number) {
+function startBoard(base: string) {
   return rpc(base, "SendMessage", {
     message: {
       messageId: "m1",
       role: "ROLE_USER",
-      parts: [{ text: `start level ${level}` }],
+      parts: [{ text: "start board beginner" }, { data: STYLE }],
     },
   });
 }
@@ -76,6 +125,12 @@ async function taskOf(response: Response) {
   const parsed = parseTask(body.result.task ?? body.result);
   if (!parsed.success) throw new Error(parsed.reason);
   return parsed.task;
+}
+
+function frameKind(raw: string): string {
+  const parsed = parseGameFrame(raw);
+  if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
+  return "board" in parsed ? "board" : parsed.message.type;
 }
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -99,9 +154,9 @@ describe("game server", () => {
     expect(parseAgentCard(await response.json()).success).toBe(true);
   });
 
-  it("runs a level to completion over repeated GetTask", async () => {
+  it("runs a board to completion over repeated GetTask", async () => {
     const { base } = await start();
-    const started = await taskOf(await startLevel(base, 1));
+    const started = await taskOf(await startBoard(base));
     expect(started.status.state).toBe("TASK_STATE_WORKING");
     let state = started.status.state;
     await until(async () => {
@@ -112,63 +167,108 @@ describe("game server", () => {
     expect(state).toBe("TASK_STATE_COMPLETED");
   });
 
-  it("sends context and notify frames to a socket connected before the level", async () => {
+  it("sends board, state and notify frames to a socket connected before the board", async () => {
     const { address, base } = await start();
     const client = connect(address.port);
     await client.opened;
-    const started = await taskOf(await startLevel(base, 1));
+    const started = await taskOf(await startBoard(base));
     await until(async () => {
       const task = await taskOf(await rpc(base, "GetTask", { id: started.id }));
       return task.status.state === "TASK_STATE_COMPLETED";
     });
-    await until(() => client.frames.length >= 8);
-    const types = new Set<string>();
-    for (const raw of client.frames) {
-      const parsed = parseGameFrame(raw);
-      expect(parsed.success).toBe(true);
-      if (parsed.success) {
-        types.add(
-          "message" in parsed ? parsed.message.type : parsed.board.type,
-        );
-      }
-    }
-    expect(types).toEqual(new Set(["context", "notify"]));
-  });
-
-  it("sends the canceled-state frame when a level is canceled", async () => {
-    // No tick can fire during the test, so only the cancel itself can send.
-    const { address, base } = await start(60_000);
-    const client = connect(address.port);
-    await client.opened;
-    const started = await taskOf(await startLevel(base, 1));
-    expect(client.frames).toEqual([]);
-    const canceled = await taskOf(
-      await rpc(base, "CancelTask", { id: started.id }),
+    await until(() =>
+      client.frames.some((raw) => raw.includes('"status":"won"')),
     );
-    expect(canceled.status.state).toBe("TASK_STATE_CANCELED");
-    // The two connections are read independently, so wait for the frame.
-    await until(() => client.frames.length === 1);
-    const frame = parseGameFrame(client.frames[0] ?? "");
-    expect(frame).toMatchObject({
-      success: true,
-      message: { type: "context" },
-    });
-    if (frame.success && "message" in frame) {
-      expect(frame.message.text.toLowerCase()).toContain("canceled");
-    }
+    expect(new Set(client.frames.map(frameKind))).toEqual(
+      new Set(["board", "context", "notify"]),
+    );
+    // The opening's board, then its state, then its line.
+    expect(client.frames.slice(0, 3).map(frameKind)).toEqual([
+      "board",
+      "context",
+      "notify",
+    ]);
   });
 
-  it("sends nothing from an ended level to a socket connected afterwards", async () => {
-    const { address, base } = await start();
-    const started = await taskOf(await startLevel(base, 1));
-    await until(async () => {
-      const task = await taskOf(await rpc(base, "GetTask", { id: started.id }));
-      return task.status.state === "TASK_STATE_COMPLETED";
-    });
+  it("sends nothing to a socket connected before any board", async () => {
+    const { address } = await start();
     const client = connect(address.port);
     await client.opened;
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(client.frames).toEqual([]);
+  });
+
+  it("sends the current board at once to a socket connected mid-board", async () => {
+    const { address, base } = await start(stuckSeat);
+    const started = await taskOf(await startBoard(base));
+    expect(started.status.state).toBe("TASK_STATE_WORKING");
+    const client = connect(address.port);
+    await client.opened;
+    await until(() => client.frames.length > 0);
+    const first = parseGameFrame(client.frames[0] ?? "");
+    expect(first).toMatchObject({
+      success: true,
+      board: { type: "board", status: "playing" },
+    });
+  });
+
+  it("sends the canceled frames when a board is canceled", async () => {
+    const { address, base } = await start(stuckSeat);
+    const client = connect(address.port);
+    await client.opened;
+    const started = await taskOf(await startBoard(base));
+    await until(() => client.frames.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const before = client.frames.length;
+    const canceled = await taskOf(
+      await rpc(base, "CancelTask", { id: started.id }),
+    );
+    expect(canceled.status.state).toBe("TASK_STATE_CANCELED");
+    // The two connections are read independently, so wait for the frames.
+    await until(() => client.frames.length >= before + 2);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const after = client.frames.slice(before).map((raw) => parseGameFrame(raw));
+    expect(after).toEqual([
+      {
+        success: true,
+        board: expect.objectContaining({ status: "canceled" }),
+      },
+      {
+        success: true,
+        message: { type: "context", key: "state", text: CANCELED_STATE_TEXT },
+      },
+    ]);
+  });
+
+  it("lets no text from a throwing player reach a frame, a task or the console", async () => {
+    const fakeKey = "sk-test-FAKEKEY0123456789abcdefghij";
+    const logged: unknown[] = [];
+    for (const method of ["log", "warn", "error"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => {
+        logged.push(...args);
+      });
+    }
+    const { address, base } = await start((style) => ({
+      player: {
+        decide: () => Promise.reject(new Error(`401 for key ${fakeKey}`)),
+      },
+      usage: ruleSeat(style).usage,
+    }));
+    const client = connect(address.port);
+    await client.opened;
+    const started = await taskOf(await startBoard(base));
+    let task = started;
+    await until(async () => {
+      task = await taskOf(await rpc(base, "GetTask", { id: started.id }));
+      return task.status.state === "TASK_STATE_COMPLETED";
+    });
+    await until(() =>
+      client.frames.some((raw) => raw.includes('"status":"won"')),
+    );
+    expect(logged.length).toBeGreaterThan(0);
+    expect(client.frames.join("\n")).not.toContain(fakeKey);
+    expect(JSON.stringify(task)).not.toContain(fakeKey);
+    expect(logged.map(String).join("\n")).not.toContain(fakeKey);
   });
 
   describe("refusals", () => {

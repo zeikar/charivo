@@ -7,8 +7,10 @@ import type {
   GameFeedEvent,
   GameSourceReport,
 } from "../../adapters/charivo-game-source";
+import type { Difficulty } from "../../game/minesweeper/board";
 import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
 import type { GameBoardFrame, GameMessage } from "../../game/protocol";
+import { HARU_PLAY_STYLE } from "../lib/character";
 import {
   createGameClient,
   type GameClient,
@@ -64,7 +66,11 @@ export interface GameLink {
   board: GameBoardFrame | null;
   /** Newest first, capped. */
   activity: GameActivityEntry[];
-  startLevel(level: number): void;
+  /** The difficulty the next Start board uses. */
+  difficulty: Difficulty;
+  setDifficulty(difficulty: Difficulty): void;
+  /** Starts a board at `difficulty` with Haru's play style. */
+  startBoard(): void;
   cancelTask(): void;
   bridge: GameBridge;
 }
@@ -74,6 +80,7 @@ export function useGameLink(): GameLink {
   const [status, setStatus] = useState<GameClientStatus>("off");
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
   const [board, setBoard] = useState<GameBoardFrame | null>(null);
+  const [difficulty, setDifficulty] = useState<Difficulty>("beginner");
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
   const enabledRef = useRef(false);
@@ -166,9 +173,9 @@ export function useGameLink(): GameLink {
   }, []);
 
   // The controller holds every guard (connection, discovery, pending).
-  const startLevel = useCallback((level: number) => {
-    controllerRef.current?.start(level);
-  }, []);
+  const startBoard = useCallback(() => {
+    controllerRef.current?.start({ difficulty, playStyle: HARU_PLAY_STYLE });
+  }, [difficulty]);
 
   const cancelTask = useCallback(() => {
     controllerRef.current?.cancel();
@@ -181,7 +188,9 @@ export function useGameLink(): GameLink {
     task,
     board,
     activity,
-    startLevel,
+    difficulty,
+    setDifficulty,
+    startBoard,
     cancelTask,
     bridge,
   };
