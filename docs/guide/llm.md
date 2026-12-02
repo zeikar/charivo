@@ -118,6 +118,23 @@ family model, set `reasoningEffort` yourself (`"none"` if you use tools);
 models without reasoning, such as `gpt-4.1-mini`, reject the parameter, so it
 is not sent for them unless you set it.
 
+To count tokens, pass `onUsage` to the OpenAI or Gemini provider:
+
+```ts
+const provider = createOpenAILLMProvider({
+  apiKey: process.env.OPENAI_API_KEY!,
+  onUsage: ({ model, inputTokens, outputTokens, cachedInputTokens }) => {
+    console.log({ model, inputTokens, outputTokens, cachedInputTokens });
+  },
+});
+```
+
+It is called once for each request the API answered with usage, and is not
+awaited. `outputTokens` includes reasoning or thinking tokens the reply never
+shows, and `cachedInputTokens` is absent when the API does not report it. A
+request that times out or gets no answer reports nothing even if the API bills
+it, and the OpenClaw provider does not report usage.
+
 ## What `@charivo/llm` Owns
 
 - message history
