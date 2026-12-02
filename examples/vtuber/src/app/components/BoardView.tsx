@@ -48,7 +48,6 @@ function difficultyName({ cols, rows, mines }: GameBoardFrame): string {
 }
 
 function describeMines(board: GameBoardFrame): string {
-  if (board.status === "won") return "0 mines left";
   // A lost board shows every mine, flagged or not, so its flags are gone.
   if (board.status === "lost") return `${board.mines} mines`;
   let flags = 0;
@@ -126,12 +125,16 @@ function Board({ board }: { board: GameBoardFrame }) {
   const colIndexes = Array.from({ length: cols }, (_, col) => col);
   const rowIndexes = Array.from({ length: rows }, (_, row) => row);
   const columns = `repeat(${cols}, minmax(0, 1fr))`;
-  // A cell is at most 2.25rem on a small board and 1.75rem on a large one;
-  // below that it shrinks with the card.
-  const cellMax = cols <= 9 ? 2.25 : 1.75;
-  const boardStyle: CSSProperties = {
-    maxWidth: `calc(1.5rem + ${cols * cellMax}rem + ${cols + 1}px)`,
-  };
+  // A cell is at most 3rem on a small board and 2.25rem on a large one; below
+  // that it shrinks with the card.
+  const cellMax = cols <= 9 ? 3 : 2.25;
+  // --board-fit, used beside the stage only, is the width at which the card is
+  // as tall as the stage (its lg height in Stage.tsx): 6.5rem is the card's
+  // header, padding and column letters, 1.5rem the row numbers.
+  const boardStyle = {
+    "--board-max": `calc(1.5rem + ${cols * cellMax}rem + ${cols + 1}px)`,
+    "--board-fit": `calc((max(20rem, min(62vh, 36rem)) - 6.5rem) * ${cols / rows} + 1.5rem)`,
+  } as CSSProperties;
   // About 60% of a cell's width, from the cells' container width.
   const cellFont: CSSProperties = {
     fontSize: `min(${cellMax * 0.55}rem, ${60 / cols}cqw)`,
@@ -139,7 +142,7 @@ function Board({ board }: { board: GameBoardFrame }) {
 
   return (
     <div
-      className="mx-auto grid w-full grid-cols-[1.5rem_minmax(0,1fr)] text-[11px] font-medium text-gray-500 sm:text-xs"
+      className="mx-auto grid w-full max-w-(--board-max) grid-cols-[1.125rem_minmax(0,1fr)] text-[11px] font-medium text-gray-500 sm:grid-cols-[1.5rem_minmax(0,1fr)] sm:text-xs xl:max-w-[min(var(--board-max),var(--board-fit))]"
       style={boardStyle}
     >
       {/* The labels repeat what each cell's name says, so they are hidden from
@@ -156,7 +159,7 @@ function Board({ board }: { board: GameBoardFrame }) {
       </div>
       <div
         aria-hidden
-        className="grid gap-px py-px pr-1.5 text-right tabular-nums"
+        className="grid gap-px py-px pr-0.5 text-right tabular-nums sm:pr-1.5"
         style={{ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
       >
         {rowIndexes.map((row) => (
@@ -196,6 +199,7 @@ function Board({ board }: { board: GameBoardFrame }) {
 
 /** Stateless: everything it shows comes from the latest board frame. */
 export function BoardView({ board }: { board: GameBoardFrame | null }) {
+  // Below sm the card drops most of its side padding, so the cells get the width.
   return (
     <section
       aria-label="Minesweeper board"
@@ -226,11 +230,11 @@ export function BoardView({ board }: { board: GameBoardFrame | null }) {
         )}
       </div>
 
-      <div className="flex flex-1 items-start px-4 py-4">
+      <div className="flex flex-1 items-start px-1 py-4 sm:px-4">
         {board ? (
           <Board board={board} />
         ) : (
-          <div className="flex min-h-48 w-full flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 px-6 py-8 text-center">
+          <div className="mx-3 flex min-h-48 w-full flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 px-6 py-8 text-center sm:mx-0">
             <p className="max-w-56 text-sm leading-relaxed text-gray-500">
               Turn on Live game in the Director panel, then start a board.
             </p>

@@ -34,9 +34,11 @@ export default function Home() {
       />
 
       {/* DOM order is the narrow-screen order: stage, board, chat, director. */}
-      <main className="mx-auto grid max-w-7xl grid-cols-1 gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+      {/* From lg up, the first row fits the stage and board, and the second
+          takes whatever else the chat column needs. */}
+      <main className="mx-auto grid max-w-7xl grid-cols-1 gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)] lg:grid-rows-[auto_1fr] xl:grid-cols-[minmax(0,1fr)_22rem]">
         {/* The board sits beside the stage from xl up, below it before that. */}
-        <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-start-1 lg:row-start-1 xl:grid-cols-[minmax(0,1fr)_24rem]">
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-start-1 lg:row-start-1 xl:grid-cols-[minmax(0,1fr)_30rem]">
           <Stage
             canvasContainerRef={canvasContainerRef}
             portReady={show.portReady}

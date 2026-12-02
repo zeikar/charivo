@@ -365,5 +365,6 @@ describe("analyze: depth", () => {
     }
     expect(missed.casual).toBeGreaterThan(0);
     expect(missed.novice).toBeGreaterThan(missed.casual);
-  });
+    // Analyzes every turn of 60 boards three times, which takes seconds.
+  }, 30_000);
 });

@@ -128,17 +128,19 @@ export function ChatPanel({ log, canSend, onSend }: ChatPanelProps) {
     followRef.current = true;
   };
 
+  // From lg up, the viewport less the show bar and the page's padding (6rem), so
+  // the input row stays in the first screen.
   return (
     <section
       aria-label="Stream chat"
-      className="flex h-[28rem] min-w-0 flex-col rounded-xl border border-gray-200 bg-white lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-auto"
+      className="flex h-[28rem] min-w-0 flex-col rounded-xl border border-gray-200 bg-white lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-[calc(100dvh-6rem)] lg:self-start"
     >
       <h2 className="border-b border-gray-200 px-4 py-3 text-base font-semibold text-gray-900">
         Stream chat
       </h2>
 
-      {/* h-0 with flex-1: the list takes the space left over and scrolls,
-          instead of its content stretching the page grid's rows. */}
+      {/* The card's height is fixed, so the list takes the space left over and
+          scrolls. */}
       <div
         ref={listRef}
         role="log"
@@ -149,7 +151,7 @@ export function ChatPanel({ log, canSend, onSend }: ChatPanelProps) {
           followRef.current =
             list.scrollHeight - list.scrollTop - list.clientHeight < 24;
         }}
-        className={`h-0 min-h-0 flex-1 overflow-y-auto px-4 py-3 ${FOCUS_RING} focus-visible:ring-inset focus-visible:ring-offset-0`}
+        className={`min-h-0 flex-1 overflow-y-auto px-4 py-3 ${FOCUS_RING} focus-visible:ring-inset focus-visible:ring-offset-0`}
       >
         {transcript.length === 0 ? (
           <p className="text-sm text-gray-500">No chat yet.</p>

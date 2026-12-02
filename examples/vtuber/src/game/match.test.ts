@@ -642,6 +642,37 @@ describe("the end of a board", () => {
     expect(frames[finalBoard].at).toBe(end.at);
   });
 
+  it.each([
+    ["without flagging", FLAGS_OFF],
+    ["with flagging", STYLE],
+  ])("flags every mine on the frame of a win %s", async (_, style) => {
+    const { match, frames } = setup({ seed: WIN_NO_GUESS, style });
+    await runToEnd(match);
+
+    const sent = boards(frames);
+    const won = sent[sent.length - 1];
+    expect(won.status).toBe("won");
+    expect(won.cells.match(/F/g)).toHaveLength(won.mines);
+    expect(won.cells).not.toMatch(/[.*]/);
+    // Only the win adds flags: until then a frame shows the player's own.
+    if (!style.flagMines) {
+      for (const board of sent.slice(0, -1)) {
+        expect(board.cells).not.toContain("F");
+      }
+    }
+  });
+
+  it("adds no flags to a lost board", async () => {
+    const { match, frames } = setup({ seed: BOOM, style: FLAGS_OFF });
+    await runToEnd(match);
+
+    const lost = boards(frames).at(-1);
+    expect(lost?.status).toBe("lost");
+    expect(lost?.cells.match(/\*/g)).toHaveLength(10);
+    expect(lost?.cells).toContain(".");
+    expect(lost?.cells).not.toContain("F");
+  });
+
   it("reports a boom's stats on the final move", async () => {
     const start = Date.now();
     const { match, frames, ends } = setup({ seed: BOOM });

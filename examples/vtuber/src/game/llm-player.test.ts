@@ -374,6 +374,75 @@ describe("a valid reply", () => {
     },
   );
 
+  // The prompt forbids odds whether or not the chances are exact, so the check
+  // does not depend on it.
+  describe.each([true, false])("with exact %s chances", (exact) => {
+    const decide = (said: string) => {
+      const obs = twoGuesses();
+      obs.analysis.exact = exact;
+      const fetchImpl = vi.fn<typeof fetch>(async () => answer(1, said));
+      return player(fetchImpl).decide(obs, decideOptions());
+    };
+
+    it.each([
+      "basically a coin flip",
+      "a coin-toss either way",
+      "Coin flips favor edges",
+      "a toss-up really",
+      "a better CHANCE here",
+      "lower chances of a mine",
+      "the odds look kinder",
+      "under ten percent",
+      "a small percentage",
+      "ten per cent or so",
+      "ten % at most",
+      "ten\uFF05 at most",
+      "fifty-fifty call",
+      "fifty fifty call",
+      "one in five feels fine",
+      "one-in-five feels fine",
+      "one out of five at worst",
+      "likely safe",
+      "unlikely to blow up",
+      "likeliest to be clear",
+      "a low likelihood of trouble",
+      "low probability of a mine",
+      "probably clear",
+      "the less probable mine",
+      "about half as risky",
+      "_likely_ fine",
+    ])(
+      "keeps the choice but replaces a reason naming odds: %s",
+      async (said) => {
+        await expect(decide(said)).resolves.toEqual({
+          action: { type: "reveal", ...at("C3") },
+          reason: LLM_NEUTRAL_REASON,
+          by: "llm",
+        });
+      },
+    );
+
+    it.each([
+      "feels open",
+      "behalf of the corner",
+      "a chancellor's hunch",
+      "it oddly feels calm",
+      "percentile-free hunch",
+      "coins and flips aside",
+      "a likeable corner",
+      "safer by feel",
+    ])("keeps a reason that names no odds: %s", async (said) => {
+      await expect(decide(said)).resolves.toMatchObject({ reason: said });
+    });
+  });
+
+  it("does not ask for a reason in words the check rejects", () => {
+    const asks =
+      LLM_PLAYER_SYSTEM_PROMPT.split("so choose by")[1].split("Reply with")[0];
+    expect(asks).toContain("open an area");
+    expect(asks).not.toMatch(/likely|chance|odds|probab/i);
+  });
+
   it("strips control and format characters before capping", async () => {
     const c = String.fromCharCode;
     // NUL, BEL, zero-width space, zero-width joiner, RTL override, BOM, and

@@ -80,7 +80,7 @@ export function useGameLink(): GameLink {
   const [status, setStatus] = useState<GameClientStatus>("off");
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
   const [board, setBoard] = useState<GameBoardFrame | null>(null);
-  const [difficulty, setDifficulty] = useState<Difficulty>("beginner");
+  const [difficulty, setDifficulty] = useState<Difficulty>("intermediate");
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
   const enabledRef = useRef(false);

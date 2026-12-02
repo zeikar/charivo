@@ -21,10 +21,14 @@ export const LLM_PLAYER_MAX_COMPLETION_TOKENS = 150;
 export const MAX_LLM_CALLS_PER_BOARD = 8;
 export const MAX_LLM_CALLS_PER_PROCESS = 60;
 export const LLM_REASON_MAX_CODE_POINTS = 60;
-/** Replaces a reason that names a number or a cell, which the narration could contradict. */
+/** Replaces a reason that names a number, a cell or odds, which the narration could contradict. */
 export const LLM_NEUTRAL_REASON = "a near tie, settled on a hunch";
 // Every cell label carries a digit, so this catches labels and numbers alike.
 const NAMES_A_NUMBER_OR_CELL = /\p{Nd}/u;
+// Whole words only. Broad on purpose: a harmless "half" lost to the neutral
+// reason costs less than odds the board does not back.
+const NAMES_ODDS =
+  /[%\uFF05]|(?<![\p{L}\p{N}])(?:(?:coin|toss)[\s\p{Pd}]*(?:flip|toss|up)(?:s|es)?|chances?|odds|per\s?cent(?:ages?)?|fifty|one[\s\p{Pd}]+(?:in|out[\s\p{Pd}]of)|(?:un)?likely|likelier|likeliest|likelihood|probabl[ey]|probabilit(?:y|ies)|half)(?![\p{L}\p{N}])/iu;
 
 const CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions";
 
@@ -34,7 +38,7 @@ export const LLM_PLAYER_SYSTEM_PROMPT =
   "You choose one Minesweeper move. You see no cell that is certainly safe, " +
   "so this is a guess. Each candidate comes with its mine chance, and the " +
   "candidates look close to equally risky, so choose by the play style given, " +
-  "a hunch, a pattern, or a preference for cells likely to open an area. " +
+  "a hunch, a pattern, or a preference for cells that could open an area. " +
   "Reply with JSON. `choice` is the candidate's number. `reason` is one short " +
   "clause with no subject, at most 10 words, with no numbers, percentages, " +
   "odds or cell names.";
@@ -331,9 +335,10 @@ export function createLlmPlayer(options: LlmPlayerOptions): LlmPlayer {
       const picked = candidates[choice - 1];
       return {
         action: { type: "reveal", col: picked.col, row: picked.row },
-        reason: NAMES_A_NUMBER_OR_CELL.test(capped)
-          ? LLM_NEUTRAL_REASON
-          : capped,
+        reason:
+          NAMES_A_NUMBER_OR_CELL.test(capped) || NAMES_ODDS.test(capped)
+            ? LLM_NEUTRAL_REASON
+            : capped,
         by: "llm",
       };
     },

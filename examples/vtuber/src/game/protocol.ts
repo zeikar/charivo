@@ -59,8 +59,9 @@ export interface GameBoardFrame {
   rows: number;
   mines: number;
   /**
-   * Row-major, one character per cell: `.` hidden, `F` flagged, `*` a mine
-   * shown after a loss, `0`-`8` open with that many adjacent mines.
+   * Row-major, one character per cell: `.` hidden, `F` flagged (on a won
+   * board, every mine), `*` a mine shown after a loss, `0`-`8` open with that
+   * many adjacent mines.
    */
   cells: string;
   status: "playing" | "won" | "lost" | "canceled";

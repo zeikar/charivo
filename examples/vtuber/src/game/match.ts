@@ -80,6 +80,12 @@ function boardFrame(
   status: GameBoardFrame["status"],
   pending?: { col: number; row: number },
 ): GameBoardFrame {
+  // A won board hides only mines, so it shows them flagged, as the classic
+  // game does.
+  const chars =
+    status === "won"
+      ? { ...CELL_CHARS, hidden: CELL_CHARS.flagged }
+      : CELL_CHARS;
   const frame: GameBoardFrame = {
     type: "board",
     rev: view.revision,
@@ -88,7 +94,7 @@ function boardFrame(
     mines: view.mines,
     cells: view.cells
       .map((cell) =>
-        cell.state === "open" ? String(cell.number) : CELL_CHARS[cell.state],
+        cell.state === "open" ? String(cell.number) : chars[cell.state],
       )
       .join(""),
     status,

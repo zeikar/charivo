@@ -88,10 +88,10 @@ It listens on `127.0.0.1:3003` and reads `examples/vtuber/.env.local` through
 game spends that key on forced guesses; without it, it plays rule-only and
 makes no paid call. A key already exported in your shell wins over the file, so
 unset it if you want the file's key. Then turn on **Live game** in the Director
-panel (off by default), pick a difficulty, and use **Start board** and
-**Cancel** there. With it off or the game not running, the show behaves as
-before; with it on and connected, Start picks a show plan whose long
-Minesweeper segment starts boards by itself (see [Game Brain](#game-brain)).
+panel (off by default), pick a difficulty (intermediate by default), and use
+**Start board** and **Cancel** there. With it off or the game not running, the
+show behaves as before; with it on and connected, Start picks a show plan whose
+long Minesweeper segment starts boards by itself (see [Game Brain](#game-brain)).
 The script is `node --env-file-if-exists=.env.local --experimental-strip-types
 src/game/main.ts`, checked on Node 26.8.1. On Node 22.13 to 22.17, the repo's
 minimum, the Node docs say that flag is what enables it; that was not run here.
@@ -159,17 +159,22 @@ sets how far one analysis reasons, and the player sees nothing past it:
 | `expert` | Also enumerates each connected group of unknown cells      | Exact        |
 
 What is proven is true at every skill; a lower one proves less, so it guesses
-where an expert would not, and a mine can go off. At every skill, a mine counter
-down to zero proves the rest safe. The expert's enumeration is bounded to 35
+where an expert would not, and a mine can go off. At every skill, once every mine
+is proven (flags do not count), the rest are proven safe. The expert's enumeration is bounded to 35
 cells per group and 200,000 search nodes per analysis; past that its chances are
 estimates too. Estimates are marked `exact: false`: the LLM prompt says so, and
-the narration quotes no odds. Because the board may have held a provably safe
+the game's own guess texts then quote no odds. An LLM reason never may: at every
+skill the prompt forbids it, and a reason with a digit or an odds word ("coin
+flip", "chance", "likely", "half" and the like) is replaced with a neutral one.
+Because the board may have held a provably safe
 cell the player missed, the guess texts say "You saw no safe cell", never "had".
 A flag is a belief, not a proof, so flagged cells stay unknowns.
 
 Measured on 1,000 seeded boards per row (seeds 1 to 1,000), with the rule player
-and Haru's style (centre opening, flags on, 0.05 margin). A second range of 1,000
-seeds was within 2 points on win rate and boards with a guess:
+and Haru's style (centre opening, flags on, 0.05 margin). In seeds 1,001 to
+4,000, taken 1,000 at a time, win rate and boards with a guess differed from this
+table by up to 3.5 points (beginner `novice` boards with a guess: 37.4% in seeds
+1,001 to 2,000):
 
 | Board        | Skill    | Won   | Guesses per board | Boards with a guess | Guess turns with 2+ candidates | Guesses with a provably safe cell missed |
 | ------------ | -------- | ----- | ----------------- | ------------------- | ------------------------------ | ---------------------------------------- |
@@ -182,10 +187,10 @@ seeds was within 2 points on win rate and boards with a guess:
 
 Haru is a `novice`: the only level that guesses on most intermediate boards, and
 it still wins more than half of them. No level guesses on most beginner boards,
-so play intermediate to see her choose. The candidates column is the share of
-guess turns that reach the LLM: about 2.8 per novice intermediate board. 6.5% of
-those boards have more than 8 such turns, and the per-board cap sends the rest
-to the rule pick.
+so the panel starts on intermediate, to show her choose. The candidates column
+is the share of guess turns that reach the LLM: about 2.8 per novice
+intermediate board. 6.5% of those boards have more than 8 such turns, and the
+per-board cap sends the rest to the rule pick.
 
 **The guess flow.** A forced guess does not get a spoken "about to click" line.
 The Director spaces lines 9 s apart and holds a 10 s per-source cooldown, so a
@@ -239,7 +244,7 @@ One JSON object per text frame; frames from the show are ignored.
 | --------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `context` | `type`, `key`, `text`                                                       | `key` is `state`, the one key the game has; sent after a move and coalesced to one per 3 s                                                                                                                                                                                                                                     |
 | `notify`  | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
-| `board`   | `type`, `rev`, `cols`, `rows`, `mines`, `cells`, `status`, `pending?`       | `cols` and `rows` 1 to 30; `cells` is `cols` x `rows` characters of `.` `F` `*` `0`-`8`; `status` is `playing`, `won`, `lost` or `canceled`; `pending` is a cell label on the board such as `D4`                                                                                                                               |
+| `board`   | `type`, `rev`, `cols`, `rows`, `mines`, `cells`, `status`, `pending?`       | `cols` and `rows` 1 to 30; `cells` is `cols` x `rows` characters of `.` `F` `*` `0`-`8`, with every mine `F` on a won board; `status` is `playing`, `won`, `lost` or `canceled`; `pending` is a cell label on the board such as `D4`                                                                                           |
 
 A `board` frame is not a `GameMessage`: it is sent on every change and again to a
 socket that connects mid-board, and the app routes it to the board view only,
@@ -315,8 +320,10 @@ artifact reaches the panel.
 
 The operator can start and cancel a board from the panel. During a show with the
 live game connected, the show also starts the next board itself, 17 s after the
-last one ends, while it is in the Minesweeper segment, and cancels the running
-board when the segment ends or on Stop.
+last one ends, while it is in the Minesweeper segment. When the show leaves that
+segment, by its end or by Stop, it cancels the board running then. A board
+started from the panel outside the segment is not canceled: it keeps running
+after Stop until it ends or you press **Cancel**.
 
 **A2A-shaped, not conformant.** The game follows the v1.0 shape for what it
 needs: the `A2A-Version: 1.0` header, `TASK_STATE_*` states,

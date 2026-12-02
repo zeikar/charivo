@@ -14,14 +14,15 @@ export const HARU_CHARACTER: Character = {
   voice: { volume: 0.8 },
 };
 
-// How Haru plays a board: the show sends it with each start. She is careful
-// but warm, so she tolerates a small risk, pauses before a guess, flags what
-// she has proven, and opens in the middle where cascades are likely. She reads
-// one number at a time, so she guesses on most intermediate boards; the README's
-// Game Brain section has the measured rates per skill.
+// How Haru plays a board: the show sends it with each start. She plays
+// by feel, so she tolerates a small risk, pauses before a guess, flags what she
+// has proven, and opens in the middle where cascades are likely. She reads one
+// number at a time and often misses a safe cell, so she guesses on most
+// intermediate boards; the README's Game Brain section has the measured rates
+// per skill. The digest is for the LLM player's prompt and says the same.
 export const HARU_PLAY_STYLE: PlayStyle = {
   digest:
-    "Haru plays gently and thinks out loud: she trusts the numbers, hates a blind guess, and prefers the safer-looking cell when it is close.",
+    "Haru plays by feel and talks it out: she reads only the numbers right beside a cell, and when it is close she goes with the cell that feels safer.",
   riskMargin: 0.05,
   hesitationMs: 2500,
   flagMines: true,

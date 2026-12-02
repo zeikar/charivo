@@ -109,7 +109,6 @@ function oddsPhrase(risk: number): string {
   return `with about a one in ${NUMBER_WORDS[Math.round(1 / risk)]} chance of a mine`;
 }
 
-// "Saw no safe cell", never "had": a lower skill may have missed a provable one.
 /** "D4 over E4 on a coin flip (reason)": odds only when exact, the reason only when an LLM chose. */
 function guessPart(cell: CellPos, move: MoveFacts, withReason: boolean) {
   let text = label(cell);
@@ -151,7 +150,8 @@ export function rankMoments({
   for (const event of events) {
     if (event.type === "boom") {
       // The boom and the win name the board as over, so they still read right
-      // when spoken after the next board's state has arrived.
+      // when spoken after the next board's state has arrived. "Saw no safe
+      // cell", never "had": a lower skill may have missed a provable one.
       const text = guarded((withReason) =>
         move.kind === "guess"
           ? `That board is over: you saw no safe cell, took ${guessPart(event, move, withReason)}, and hit a mine.`
@@ -181,6 +181,7 @@ export function rankMoments({
           event.cascade >= BIG_CASCADE_CELLS
             ? `, and it opened ${event.cascade} cells`
             : "";
+        // "Saw", never "had", as for the boom above.
         const text = guarded(
           (withReason) =>
             `You saw no safe cell and took ${guessPart(event, move, withReason)}: safe${cascade}.`,
