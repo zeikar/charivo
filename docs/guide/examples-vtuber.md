@@ -103,7 +103,8 @@ The only server route is chat:
 
 The game is not a route. It is a separate Node process on
 `127.0.0.1:3003` (`pnpm --filter ./examples/vtuber game`) that the browser
-reaches directly, and it accepts only the app's own origin. It is the one place
+reaches directly, and it accepts only the app's own origin or a request with no
+`Origin` (any local process). It is the one place
 that reads `OPENAI_API_KEY` outside the chat route, and it caps its model calls
 at 8 per board and 60 per process.
 

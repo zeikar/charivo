@@ -306,7 +306,7 @@ rule `/api/chat` uses. Unlike before, this process now holds a key
 accepted, so any local process can start boards; that is why LLM calls are
 capped at 8 per board and 60 per process. The key and provider error bodies
 never reach a frame, a task's text or a log: a failed call logs a fixed message
-(and, on the chat route, the numeric status), and the chat route turns the OpenAI
+and the numeric HTTP status, and the chat route turns the OpenAI
 SDK's own logging off (`OPENAI_LOG`). Without the key the game runs rule-only.
 
 **Budget.** The player's token usage is logged and summed into the artifact's
