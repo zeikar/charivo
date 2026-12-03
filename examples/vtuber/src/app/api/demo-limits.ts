@@ -16,7 +16,7 @@
 export const SHOW_MAX_HISTORY_TURNS = 20;
 
 /**
- * The show's callers no longer send tools (the avatar director classifies in
+ * The show's callers no longer send tools (the avatar classifier runs in
  * a separate, tool-free request), but the route's request contract is
  * unchanged, so the tool headroom below stays.
  *

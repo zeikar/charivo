@@ -16,7 +16,7 @@ import { agentEventInput, directorCueInput } from "../../director/line-input";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import { POST } from "../api/chat/route";
 import { HARU_CHARACTER } from "./character";
-import { reviewReply } from "./reply-review";
+import { createReplyReview } from "./reply-review";
 
 const live =
   process.env.RUN_VTUBER_LIVE === "1" && !!process.env.OPENAI_API_KEY;
@@ -51,7 +51,7 @@ function setup() {
       maxHistoryTurns: SHOW_MAX_HISTORY_TURNS,
       directionRole: "user",
     }),
-    { review: reviewReply },
+    { review: createReplyReview(async () => ({})) },
   );
   createCharivo({ brain, tts: fakeTTS, character: HARU_CHARACTER });
   return { brain, port: createCharivoCascadePort(brain) };

@@ -49,9 +49,11 @@ const SLOW_PERIOD_MS = 37_300;
 const SATURATED_PERIOD_MS = 6_000;
 const HOLD_MS = DEFAULT_OUTBOX_TIMING.guessHoldMaxMs;
 
-// 1.5 s of reply generation, then 3-8 s of audio, varied by line.
+// 3.8 s before the line is spoken (the reply's median 2.2 s and its
+// classification's 1.6 s, measured in a show on gpt-5.6-terra), then 3-8 s of
+// audio, varied by line.
 function lineDurationMs(index: number): number {
-  return 1_500 + 3_000 + ((index * 2_300) % 5_000);
+  return 3_800 + 3_000 + ((index * 2_300) % 5_000);
 }
 
 // Every third guess is a boom. Each cell is distinct, so a result's text
@@ -262,16 +264,16 @@ describe("guess timing against the show's Director", () => {
     });
   });
 
-  it("speaks every boom and drops no sent result for timing when guesses are 6 s apart", async () => {
+  it("speaks every boom and refuses no result for timing when guesses are 6 s apart", async () => {
     const { tally, ignored } = await simulate(SATURATED_PERIOD_MS);
     expect(ignored).not.toContain("source-cooldown");
     expect(ignored).not.toContain("expired");
     // Measured on the first run and pinned. A safe result offered inside the
     // spoken gap is held, and is dropped when a boom is sent first or another
-    // result is already held, so 29 of 60 are never sent. Every result that is
-    // sent is spoken, with none stale and none refused as queue-full.
+    // result is already held, so 29 of 60 are never sent. 4 of the 31 sent are
+    // dropped as stale, waiting behind slow lines; none is refused as queue-full.
     expect(tally).toEqual({
-      safe: { offered: 60, sent: 31, spoken: 31, stale: 0, ignored: {} },
+      safe: { offered: 60, sent: 31, spoken: 27, stale: 4, ignored: {} },
       boom: { offered: 30, sent: 30, spoken: 30, stale: 0, ignored: {} },
     });
   });

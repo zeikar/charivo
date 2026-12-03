@@ -1,4 +1,5 @@
 import type { CascadeReply, CascadeReviewInput } from "@charivo/llm";
+import type { LineReaction } from "./line-reaction";
 
 export const STAGE_DIRECTION_REPLY_MESSAGE =
   "Reply withheld: it repeated a stage direction";
@@ -30,16 +31,23 @@ function repeatsCue(reply: string, cues: string[]): boolean {
  * request verbatim throws, so the line fails and nothing is spoken. A
  * paraphrase still gets through. The brain hands over `direction` entries
  * only, so a reply reacting to a viewer or an event can reuse their words.
+ *
+ * Any other reply goes out with what `react` answers for it, so its face is
+ * there before its voice, which has the style to match.
  */
-export function reviewReply({
-  reply,
-  directions,
-}: CascadeReviewInput): CascadeReply {
-  const cues = directions
-    .map((direction) => normalize(direction.content))
-    .filter((cue) => cue !== "");
-  if (repeatsCue(reply.text, cues)) {
-    throw new Error(STAGE_DIRECTION_REPLY_MESSAGE);
-  }
-  return reply;
+export function createReplyReview(
+  react: (text: string) => Promise<LineReaction>,
+) {
+  return async ({
+    reply,
+    directions,
+  }: CascadeReviewInput): Promise<CascadeReply> => {
+    const cues = directions
+      .map((direction) => normalize(direction.content))
+      .filter((cue) => cue !== "");
+    if (repeatsCue(reply.text, cues)) {
+      throw new Error(STAGE_DIRECTION_REPLY_MESSAGE);
+    }
+    return { ...reply, ...(await react(reply.text)) };
+  };
 }

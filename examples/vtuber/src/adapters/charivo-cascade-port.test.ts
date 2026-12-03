@@ -26,7 +26,7 @@ import {
   viewerChatInput,
 } from "../director/line-input";
 import {
-  reviewReply,
+  createReplyReview,
   STAGE_DIRECTION_REPLY_MESSAGE,
 } from "../app/lib/reply-review";
 import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../app/lib/show-plan";
@@ -144,7 +144,7 @@ function setup(
   const tts = createFakeTTS(options);
   const brain: ConversationBrain = createCascadeBrain(
     createLLMManager(llm.client, { directionRole: "user" }),
-    { review: options.review ?? reviewReply },
+    { review: options.review ?? createReplyReview(async () => ({})) },
   );
   const charivo: Charivo = createCharivo({
     brain,

@@ -16,11 +16,7 @@ import {
   type ConversationBrain,
   type RenderManager,
 } from "@charivo/core";
-import {
-  connectAvatarDirectorToPerformances,
-  createAvatarDirector,
-  createLLMAvatarClassifier,
-} from "@charivo/avatar";
+import { createLLMAvatarClassifier } from "@charivo/avatar";
 import { createTTSManager } from "@charivo/tts";
 
 import {
@@ -47,7 +43,8 @@ import {
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
-import { reviewReply } from "../lib/reply-review";
+import { createLineReaction } from "../lib/line-reaction";
+import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
 import {
   DEFAULT_SHOW_PLAN,
@@ -178,7 +175,6 @@ export function useVtuberShow({
     let renderManager: RenderManager | null = null;
     let charivo: Charivo | null = null;
     let port: CharivoCascadePort | null = null;
-    let disconnectAvatar: (() => void) | null = null;
 
     // Before createCharivo the render manager has no owner to destroy it.
     const destroyOrphanRenderManager = async () => {
@@ -244,8 +240,21 @@ export function useVtuberShow({
           createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
         );
-        // A reply that repeats a cue is withheld before it is spoken.
-        const brain = createCascadeBrain(llm, { review: reviewReply });
+        // Withholds a reply that repeats a cue, and gives any other its face,
+        // motion and voice style from a request of its own before it is spoken.
+        const brain = createCascadeBrain(llm, {
+          review: createReplyReview(
+            createLineReaction(
+              createLLMAvatarClassifier(
+                createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
+              ),
+              catalog,
+              (reactionError) => {
+                console.error("[avatar] classification failed:", reactionError);
+              },
+            ),
+          ),
+        });
 
         const ttsPlayer = await ttsPlayerReady;
         if (disposed) {
@@ -266,24 +275,6 @@ export function useVtuberShow({
         instance.setAffectMap(HARU_AFFECT_MAP);
         charivo = instance;
         port = createCharivoCascadePort(brain);
-
-        // The talker writes only the line; the avatar director classifies it
-        // on its own request, in parallel with speech. No review: a
-        // classification reply is never spoken.
-        const avatarDirector = createAvatarDirector({
-          catalog,
-          classifier: createLLMAvatarClassifier(
-            createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
-          ),
-          emitter: instance,
-          onError: (avatarError) => {
-            console.error("[avatar] classification failed:", avatarError);
-          },
-        });
-        disconnectAvatar = connectAvatarDirectorToPerformances(
-          instance,
-          avatarDirector,
-        );
 
         instance.on("tts:audio:start", () => {
           if (!disposed) setAudioActive(true);
@@ -345,9 +336,6 @@ export function useVtuberShow({
       // Setup still running: it sees `disposed` at its next check and
       // destroys the render manager itself.
       if (!charivo) return;
-      // Before dispose: a classification still in flight must not emit onto a
-      // disposed instance.
-      disconnectAvatar?.();
       // Stops and disposes TTS and destroys the render manager, each even
       // when an earlier step failed.
       charivo.dispose().catch((disposeError: unknown) => {

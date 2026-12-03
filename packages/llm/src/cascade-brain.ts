@@ -24,6 +24,8 @@ export interface CascadeReply {
   text: string;
   /** Shown when the reply is performed. */
   affect?: AffectCue;
+  /** How it is spoken; see `PerformRequest.instructions`. */
+  instructions?: string;
 }
 
 /** What `review` is handed for one reply. */
@@ -514,6 +516,7 @@ class CascadeBrain implements ConversationBrain {
       return;
     }
     let affect = toolAffect;
+    let instructions: string | undefined;
 
     // `turn.text` stays unset until review has approved the reply, so a turn
     // that ends before that never carries the unreviewed draft in `done`.
@@ -545,6 +548,7 @@ class CascadeBrain implements ConversationBrain {
       text = reviewed.text;
       // The reviewed reply's affect, else the tool's (B10).
       affect = reviewed.affect ?? affect;
+      instructions = reviewed.instructions;
     }
     turn.text = text;
 
@@ -562,7 +566,12 @@ class CascadeBrain implements ConversationBrain {
 
     let performance: PerformanceHandle;
     try {
-      performance = body.perform({ text, origin: "cascade", affect });
+      performance = body.perform({
+        text,
+        origin: "cascade",
+        affect,
+        instructions,
+      });
     } catch (error) {
       this.finish(turn, failed("tts", text, toCharivoError("state", error)));
       return;

@@ -124,6 +124,11 @@ export interface PerformRequest {
    */
   whenBusy?: "interrupt" | "reject";
   affect?: AffectCue;
+  /**
+   * How to say it, for the whole performance: replaces the character's
+   * `voice.instructions`. See {@link TTSOptions.instructions}.
+   */
+  instructions?: string;
 }
 
 /** How a performance ended; the value `PerformanceHandle.done` resolves with. */

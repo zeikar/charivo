@@ -230,6 +230,58 @@ describe("Charivo.perform() for a string", () => {
     expect(renderedFor).toBe(character);
   });
 
+  it.each([
+    [
+      "in place of the character's",
+      character,
+      {
+        rate: 1.1,
+        pitch: 0.9,
+        volume: 0.8,
+        voice: "alloy",
+        instructions: "sad",
+      },
+    ],
+    [
+      "when the character has no voice",
+      { ...character, voice: undefined },
+      { instructions: "sad" },
+    ],
+  ])("speaks the line in its own style, %s", async (_, speaker, options) => {
+    const charivo = new Charivo();
+    const tts = new ReportingTTSManager();
+    charivo.attachTTS(tts);
+    charivo.setCharacter(speaker);
+
+    charivo.perform({ text: "Hello there.", instructions: "sad" });
+    await flush();
+
+    expect(tts.speak).toHaveBeenCalledWith("Hello there.", options);
+  });
+
+  it("speaks every segment of a stream in its style", async () => {
+    const charivo = new Charivo();
+    const tts = new ReportingTTSManager();
+    charivo.attachTTS(tts);
+    charivo.setCharacter(character);
+
+    charivo.perform({
+      text: (async function* () {
+        yield "Hello there. ";
+        yield "Bye.";
+      })(),
+      instructions: "sad",
+    });
+    await flush();
+    tts.finishSpeech(0);
+    await flush();
+
+    expect(tts.speak.mock.calls).toEqual([
+      ["Hello there.", expect.objectContaining({ instructions: "sad" })],
+      ["Bye.", expect.objectContaining({ instructions: "sad" })],
+    ]);
+  });
+
   it("speaks the line with the character's voice and completes when speech ends", async () => {
     const charivo = new Charivo();
     const tts = new ReportingTTSManager();
