@@ -64,6 +64,10 @@ export class OpenAITTSProvider implements TTSProvider {
             voice: options?.voice || this.defaultVoice,
             input: text,
             speed: options?.rate || 1.0,
+            // The tts-1 models have no style control.
+            ...(options?.instructions && this.defaultModel === "gpt-4o-mini-tts"
+              ? { instructions: options.instructions }
+              : {}),
             format: "wav",
           } as Parameters<typeof this.openai.audio.speech.create>[0]);
 

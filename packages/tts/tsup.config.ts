@@ -6,6 +6,7 @@ export default defineConfig({
     "src/remote/index.ts",
     "src/openai/index.ts",
     "src/gemini/index.ts",
+    "src/mlx-audio/index.ts",
     "src/web/index.ts",
   ],
   format: ["cjs", "esm"],

@@ -158,7 +158,13 @@ function recordFloorEvents(charivo: Charivo): RecordedEvent[] {
 const character: Character = {
   id: "hiyori",
   name: "Hiyori",
-  voice: { voiceId: "alloy", rate: 1.1, pitch: 0.9, volume: 0.8 },
+  voice: {
+    voiceId: "alloy",
+    rate: 1.1,
+    pitch: 0.9,
+    volume: 0.8,
+    instructions: "warm",
+  },
 };
 
 describe("Charivo.perform() for a string", () => {
@@ -248,6 +254,7 @@ describe("Charivo.perform() for a string", () => {
       pitch: 0.9,
       volume: 0.8,
       voice: "alloy",
+      instructions: "warm",
     });
     await expect(handle.started).resolves.toBe(true);
     expect(handle.result).toBeUndefined();
@@ -2328,6 +2335,7 @@ describe("Charivo.perform() for a text stream", () => {
       pitch: 0.9,
       volume: 0.8,
       voice: "alloy",
+      instructions: "warm",
     });
     expect(
       events.find(({ event }) => event === "performance:segment")!.data,

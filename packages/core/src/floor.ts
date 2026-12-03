@@ -90,6 +90,7 @@ function voiceOptions(
         pitch: character.voice.pitch,
         volume: character.voice.volume,
         voice: character.voice.voiceId,
+        instructions: character.voice.instructions,
       }
     : undefined;
 }

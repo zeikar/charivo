@@ -66,6 +66,33 @@ describe("OpenAITTSProvider", () => {
     });
   });
 
+  it.each([
+    ["gpt-4o-mini-tts", "Softly."],
+    ["tts-1", undefined],
+    ["tts-1-hd", undefined],
+  ] as const)(
+    "sends instructions to %s only if it takes them",
+    async (model, expected) => {
+      const provider = new OpenAITTSProvider({
+        apiKey: "key",
+        defaultModel: model,
+      });
+
+      await provider.generateSpeech("hello", { instructions: "Softly." });
+
+      expect(openaiMocks.createSpeech.mock.calls[0]![0]).toMatchObject({
+        model,
+      });
+      expect(
+        (
+          openaiMocks.createSpeech.mock.calls[0]![0] as {
+            instructions?: string;
+          }
+        ).instructions,
+      ).toBe(expected);
+    },
+  );
+
   it("uses default voice, model, and speed when unconfigured", async () => {
     const provider = new OpenAITTSProvider({ apiKey: "key" });
 

@@ -204,7 +204,8 @@ manager speaks the whole performance.
 
 ```ts
 // A string: rendered as a character message (id = performance id), then
-// spoken with the character's voice.
+// spoken with the character's voice (its `voiceId`, `rate`, `pitch`, `volume`
+// and `instructions`, the speaking style).
 const line = charivo.perform({
   text: "Welcome back!",
   affect: { expression: { affect: "joy", intensity: 0.8 } },

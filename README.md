@@ -274,7 +274,7 @@ for realtime voice with cross-session memory.
 Use the remote/server-mediated path by default:
 
 - LLM: `@charivo/llm/remote` + a server route using a provider package such as `@charivo/server/openai`, `@charivo/server/openclaw`, or `@charivo/server/gemini`
-- TTS: `@charivo/tts/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
+- TTS: `@charivo/tts/remote` + `@charivo/server/openai` or `@charivo/server/gemini`, or `@charivo/server/mlx-audio` for a local model (Apple Silicon, no key)
 - STT: `@charivo/stt/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
 - Realtime: `@charivo/realtime/remote` + a server route using a provider package such as `@charivo/server/openai` or `@charivo/server/gemini`
 
@@ -374,11 +374,15 @@ TTS:
   the `createOpenAITTSProvider` server-side provider
 - `@charivo/tts/gemini`: direct Gemini browser player (dev/testing only) and
   the `createGeminiTTSProvider` server-side provider
+- `@charivo/tts/mlx-audio`: the `createMlxAudioTTSProvider` server-side provider
+  for a local [mlx-audio](https://github.com/Blaizzy/mlx-audio) server
 - `@charivo/tts/web`: Web Speech API player
 - `@charivo/server/openai`: re-exports `createOpenAITTSProvider(...)` from
   `@charivo/tts/openai`
 - `@charivo/server/gemini`: re-exports `createGeminiTTSProvider(...)` from
   `@charivo/tts/gemini`
+- `@charivo/server/mlx-audio`: re-exports `createMlxAudioTTSProvider(...)` from
+  `@charivo/tts/mlx-audio`
 
 STT:
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { LLMUsage } from "@charivo/core";
 import { createGeminiLLMProvider } from "@charivo/server/gemini";
 import { createOpenAILLMProvider } from "@charivo/server/openai";
+import { refuseCaller } from "../caller-check";
 import { parseChatRequest } from "../chat-request";
 import {
   CHAT_GEMINI_MODEL,
@@ -9,15 +10,6 @@ import {
   TOOL_CALLS_PER_ROUND,
 } from "../demo-limits";
 import { boundReply } from "../reply-budget";
-
-// The route is unauthenticated and the app is loopback-only, so a page on
-// another origin must not be able to drive it from the user's browser. A
-// non-browser caller sends no Origin, and a JSON content type cannot be sent
-// cross-origin without a preflight, which this route never answers.
-const ALLOWED_ORIGINS = new Set([
-  "http://127.0.0.1:3002",
-  "http://localhost:3002",
-]);
 
 function getKey(name: "GEMINI_API_KEY" | "OPENAI_API_KEY"): string {
   const apiKey = process.env[name];
@@ -74,17 +66,8 @@ function upstreamStatus(error: unknown): number | undefined {
 }
 
 export async function POST(request: NextRequest) {
-  const origin = request.headers.get("origin");
-  if (origin !== null && !ALLOWED_ORIGINS.has(origin)) {
-    return NextResponse.json({ error: "Forbidden origin" }, { status: 403 });
-  }
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!/^application\/json\s*(;|$)/i.test(contentType)) {
-    return NextResponse.json(
-      { error: "Content-Type must be application/json" },
-      { status: 415 },
-    );
-  }
+  const refusal = refuseCaller(request);
+  if (refusal) return refusal;
 
   let body: unknown;
   try {

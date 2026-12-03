@@ -133,6 +133,8 @@ class RemoteTTSPlayer implements TTSPlayer {
       voice: options?.voice || this.defaultVoice,
       speed: options?.rate || 1.0,
       format: "wav",
+      // Left out when unset, by JSON.stringify.
+      instructions: options?.instructions || undefined,
     });
   }
 

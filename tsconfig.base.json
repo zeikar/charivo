@@ -14,6 +14,7 @@
       "@charivo/llm/stub": ["packages/llm/src/stub/index.ts"],
       "@charivo/llm": ["packages/llm/src/index.ts"],
       "@charivo/server/gemini": ["packages/server/src/gemini/index.ts"],
+      "@charivo/server/mlx-audio": ["packages/server/src/mlx-audio/index.ts"],
       "@charivo/server/openai": ["packages/server/src/openai/index.ts"],
       "@charivo/server/openclaw": ["packages/server/src/openclaw/index.ts"],
       "@charivo/realtime/gemini": ["packages/realtime/src/gemini/index.ts"],
@@ -38,6 +39,7 @@
       "@charivo/tts": ["packages/tts/src/index.ts"],
       "@charivo/tts/openai": ["packages/tts/src/openai/index.ts"],
       "@charivo/tts/gemini": ["packages/tts/src/gemini/index.ts"],
+      "@charivo/tts/mlx-audio": ["packages/tts/src/mlx-audio/index.ts"],
       "@charivo/tts/remote": ["packages/tts/src/remote/index.ts"],
       "@charivo/tts/web": ["packages/tts/src/web/index.ts"]
     },

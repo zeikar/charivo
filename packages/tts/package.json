@@ -1,7 +1,7 @@
 {
   "name": "@charivo/tts",
   "version": "0.11.5",
-  "description": "Text-to-speech (TTS) manager and browser adapters for Charivo AI characters, with OpenAI, Gemini, and Web Speech support",
+  "description": "Text-to-speech (TTS) manager and browser adapters for Charivo AI characters, with OpenAI, Gemini, local mlx-audio, and Web Speech support",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
@@ -25,6 +25,11 @@
       "types": "./dist/gemini/index.d.ts",
       "import": "./dist/gemini/index.mjs",
       "require": "./dist/gemini/index.js"
+    },
+    "./mlx-audio": {
+      "types": "./dist/mlx-audio/index.d.ts",
+      "import": "./dist/mlx-audio/index.mjs",
+      "require": "./dist/mlx-audio/index.js"
     },
     "./web": {
       "types": "./dist/web/index.d.ts",

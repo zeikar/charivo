@@ -108,14 +108,15 @@ interfaces, not concrete classes.
 - The server provider classes (`OpenAILLMProvider`, `OpenClawLLMProvider`,
   `GeminiLLMProvider`, `OpenAITTSProvider`, `GeminiTTSProvider`,
   `OpenAISTTProvider`, `GeminiSTTProvider`, `OpenAIRealtimeProvider`,
-  `GeminiRealtimeProvider`) are a third intentional exception, exported as
+  `GeminiRealtimeProvider`, `MlxAudioTTSProvider`) are a third intentional exception, exported as
   concrete classes alongside their `create*Provider` factories: consumers rely
   on `instanceof` checks and on provider methods outside the narrow core
   interface (e.g. `OpenAITTSProvider.setModel`, absent from `TTSProvider`) — a
   contract `packages/server/__tests__/barrel.test.ts` pins. Separately, and not
   a "Node-only" restriction, the factories are also callable directly from a
-  browser via `dangerouslyAllowBrowser`, letting a local app or test skip
-  standing up a server. `@charivo/server/*` exports all nine for server use;
+  browser via `dangerouslyAllowBrowser` (the mlx-audio one, which holds no key,
+  has no such guard), letting a local app or test skip
+  standing up a server. `@charivo/server/*` exports all ten for server use;
   the two realtime providers are implemented directly there instead of in a
   modality package (see Server Providers below).
 - Subclassing `Charivo` is unsupported; extend it through composition
@@ -141,6 +142,7 @@ when you explicitly want local development shortcuts or zero-server behavior.
 - `@charivo/tts/remote`
 - `@charivo/tts/openai` — also exports the `createOpenAITTSProvider` server-side provider
 - `@charivo/tts/gemini` — also exports the `createGeminiTTSProvider` server-side provider
+- `@charivo/tts/mlx-audio` — the `createMlxAudioTTSProvider` server-side provider only; it has no browser player
 - `@charivo/tts/web`
 
 ### STT
@@ -174,11 +176,12 @@ Provider packages belong behind your own API routes:
 - `@charivo/server/openai`
 - `@charivo/server/openclaw`
 - `@charivo/server/gemini`
+- `@charivo/server/mlx-audio`
 
 The LLM/TTS/STT providers under these subpaths are implemented in the
 matching modality package (`@charivo/llm/openai`, `@charivo/llm/openclaw`,
 `@charivo/llm/gemini`, `@charivo/tts/openai`, `@charivo/tts/gemini`,
-`@charivo/stt/openai`, `@charivo/stt/gemini`) and re-exported here; only the
+`@charivo/tts/mlx-audio`, `@charivo/stt/openai`, `@charivo/stt/gemini`) and re-exported here; only the
 realtime providers — OpenAI (ephemeral client-secret minting) and Gemini Live
 (single-use ephemeral tokens carrying the whole session config) — are
 implemented directly in `@charivo/server`.
@@ -229,7 +232,7 @@ redesigned.
 For production browser apps:
 
 - LLM: `@charivo/llm` + `@charivo/llm/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
-- TTS: `@charivo/tts` + `@charivo/tts/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
+- TTS: `@charivo/tts` + `@charivo/tts/remote` + `@charivo/server/openai`, `@charivo/server/gemini`, or `@charivo/server/mlx-audio` (local)
 - STT: `@charivo/stt` + `@charivo/stt/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
 - Realtime: `@charivo/realtime` + `@charivo/realtime/remote` + `@charivo/server/openai` or `@charivo/server/gemini`
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createOpenAITTSProvider } from "@charivo/tts/openai";
 import { createGeminiTTSProvider } from "@charivo/tts/gemini";
+import { createMlxAudioTTSProvider } from "@charivo/tts/mlx-audio";
 
 // Live contract check for the server-side TTS providers, one provider at a
 // time and without the browser chain: each case calls the provider class
@@ -55,7 +56,8 @@ const liveOpenAIDescribe =
 
 liveOpenAIDescribe("openai TTS provider (live)", () => {
   const provider = createOpenAITTSProvider({
-    apiKey: OPENAI_API_KEY ?? "",
+    // Never empty: a skipped block is still collected, and the SDK throws on "".
+    apiKey: OPENAI_API_KEY || "unset",
     defaultModel: "gpt-4o-mini-tts",
   });
 
@@ -173,4 +175,55 @@ liveGeminiDescribe("gemini TTS provider (live)", () => {
     },
     SINGLE_CALL_TEST_TIMEOUT_MS,
   );
+});
+
+// Named explicitly, since a local server has no key whose presence could opt
+// in. It spends nothing.
+const MLX_AUDIO_BASE_URL = process.env.MLX_AUDIO_BASE_URL;
+const liveMlxAudioDescribe =
+  RUN_LIVE_TTS_TESTS && MLX_AUDIO_BASE_URL ? describe : describe.skip;
+
+liveMlxAudioDescribe("mlx-audio TTS provider (live)", () => {
+  const provider = createMlxAudioTTSProvider({ baseUrl: MLX_AUDIO_BASE_URL });
+
+  it("synthesizes speech as 24 kHz mono 16-bit WAV", async () => {
+    const audio = await provider.generateSpeech(TEXT);
+    const view = new DataView(audio);
+
+    expect(asciiAt(audio, 0, 4)).toBe("RIFF");
+    expect(asciiAt(audio, 8, 4)).toBe("WAVE");
+    // What the stream's fixed format claims; only the WAV path states it.
+    expect(view.getUint16(22, true)).toBe(1);
+    expect(view.getUint32(24, true)).toBe(24_000);
+    expect(view.getUint16(34, true)).toBe(16);
+  }, 100_000);
+
+  it("streams whole samples in more than one chunk, in a style", async () => {
+    const { body } = await provider.generateSpeechStream(TEXT, {
+      instructions: "Soft and slow.",
+    });
+    let bytes = 0;
+    let chunks = 0;
+    const reader = body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      chunks += 1;
+    }
+
+    console.log(`[live-tts] mlx-audio: ${bytes} bytes, ${chunks} chunks`);
+    expect(bytes).toBeGreaterThan(0);
+    expect(bytes % 2).toBe(0);
+    expect(chunks).toBeGreaterThan(1);
+  }, 100_000);
+
+  it("breaks the stream with a provider error for an unknown voice", async () => {
+    const { body } = await provider.generateSpeechStream(TEXT, {
+      voice: "marin",
+    });
+    await expect(body.getReader().read()).rejects.toMatchObject({
+      code: "CHARIVO_PROVIDER_ERROR",
+    });
+  }, 100_000);
 });
