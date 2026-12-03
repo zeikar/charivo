@@ -16,7 +16,6 @@ import { agentEventInput, directorCueInput } from "../../director/line-input";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import { POST } from "../api/chat/route";
 import { HARU_CHARACTER } from "./character";
-import { createEmotionMemory } from "./emotion";
 import { createReplyReview } from "./reply-review";
 
 const live =
@@ -47,13 +46,12 @@ const routeClient: LLMClient = {
 };
 
 function setup() {
-  const emotions = createEmotionMemory();
   const brain = createCascadeBrain(
-    createLLMManager(emotions.tagging(routeClient), {
+    createLLMManager(routeClient, {
       maxHistoryTurns: SHOW_MAX_HISTORY_TURNS,
       directionRole: "user",
     }),
-    { review: createReplyReview(emotions) },
+    { review: createReplyReview(async () => ({})) },
   );
   createCharivo({ brain, tts: fakeTTS, character: HARU_CHARACTER });
   return { brain, port: createCharivoCascadePort(brain) };

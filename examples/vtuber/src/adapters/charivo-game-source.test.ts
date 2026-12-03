@@ -22,7 +22,6 @@ import {
 } from "../director";
 import { agentEventInput } from "../director/line-input";
 import { HARU_AFFECT_MAP, HARU_CHARACTER } from "../app/lib/character";
-import { createEmotionMemory } from "../app/lib/emotion";
 import { createReplyReview } from "../app/lib/reply-review";
 import type { GameNotifyMessage } from "../game/protocol";
 import { createCharivoCascadePort } from "./charivo-cascade-port";
@@ -175,7 +174,7 @@ function setup({ durationMs = 1_000 }: { durationMs?: number } = {}) {
   const spy = createSpyRenderer(order);
   const brain: ConversationBrain = createCascadeBrain(
     createLLMManager(llm.client, { directionRole: "user" }),
-    { review: createReplyReview(createEmotionMemory()) },
+    { review: createReplyReview(async () => ({})) },
   );
   const charivo: Charivo = createCharivo({
     brain,

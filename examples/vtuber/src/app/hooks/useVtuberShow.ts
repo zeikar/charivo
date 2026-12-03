@@ -16,11 +16,7 @@ import {
   type ConversationBrain,
   type RenderManager,
 } from "@charivo/core";
-import {
-  connectAvatarDirectorToPerformances,
-  createAvatarDirector,
-  createLLMAvatarClassifier,
-} from "@charivo/avatar";
+import { createLLMAvatarClassifier } from "@charivo/avatar";
 import { createTTSManager } from "@charivo/tts";
 
 import {
@@ -47,6 +43,7 @@ import {
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
+import { createLineReaction } from "../lib/line-reaction";
 import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
 import {
@@ -54,7 +51,6 @@ import {
   MINESWEEPER_SHOW_PLAN,
   SHOW_DIRECTOR_CONFIG,
 } from "../lib/show-plan";
-import { createEmotionMemory } from "../lib/emotion";
 import { loadTTSPlayer } from "../lib/tts-player";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
@@ -179,7 +175,6 @@ export function useVtuberShow({
     let renderManager: RenderManager | null = null;
     let charivo: Charivo | null = null;
     let port: CharivoCascadePort | null = null;
-    let disconnectAvatar: (() => void) | null = null;
 
     // Before createCharivo the render manager has no owner to destroy it.
     const destroyOrphanRenderManager = async () => {
@@ -241,15 +236,24 @@ export function useVtuberShow({
         // The route runs Gemini or OpenAI (VTUBER_LLM_PROVIDER). Gemini folds
         // every system message into its system instruction, so directions go
         // as user turns, which is harmless on OpenAI (see docs/guide/llm.md).
-        const emotions = createEmotionMemory();
         const llm = createLLMManager(
-          emotions.tagging(createRemoteLLMClient({ apiEndpoint: "/api/chat" })),
+          createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
         );
-        // Takes the emotion off a reply, and withholds one that repeats a cue,
-        // before it is spoken.
+        // Withholds a reply that repeats a cue, and gives any other its face,
+        // motion and voice style from a request of its own before it is spoken.
         const brain = createCascadeBrain(llm, {
-          review: createReplyReview(emotions),
+          review: createReplyReview(
+            createLineReaction(
+              createLLMAvatarClassifier(
+                createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
+              ),
+              catalog,
+              (reactionError) => {
+                console.error("[avatar] classification failed:", reactionError);
+              },
+            ),
+          ),
         });
 
         const ttsPlayer = await ttsPlayerReady;
@@ -271,24 +275,6 @@ export function useVtuberShow({
         instance.setAffectMap(HARU_AFFECT_MAP);
         charivo = instance;
         port = createCharivoCascadePort(brain);
-
-        // For a reply without a known emotion tag: the avatar director
-        // classifies the line on its own request, in parallel with speech. No
-        // review: a classification reply is never spoken.
-        const avatarDirector = createAvatarDirector({
-          catalog,
-          classifier: createLLMAvatarClassifier(
-            createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
-          ),
-          emitter: instance,
-          onError: (avatarError) => {
-            console.error("[avatar] classification failed:", avatarError);
-          },
-        });
-        disconnectAvatar = connectAvatarDirectorToPerformances(
-          instance,
-          avatarDirector,
-        );
 
         instance.on("tts:audio:start", () => {
           if (!disposed) setAudioActive(true);
@@ -350,9 +336,6 @@ export function useVtuberShow({
       // Setup still running: it sees `disposed` at its next check and
       // destroys the render manager itself.
       if (!charivo) return;
-      // Before dispose: a classification still in flight must not emit onto a
-      // disposed instance.
-      disconnectAvatar?.();
       // Stops and disposes TTS and destroys the render manager, each even
       // when an earlier step failed.
       charivo.dispose().catch((disposeError: unknown) => {

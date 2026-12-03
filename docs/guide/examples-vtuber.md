@@ -28,13 +28,12 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
 - A portable Director module that reaches the character only through two small
   contracts (`CharacterPort` and `ShowEventSource`), so the same module could sit
   in front of a different adapter
-- One emotion per line for the voice and the face: the LLM starts each reply with
-  a tag (`[sad]`), and the `review` hook takes it off and turns it into the
-  performance's `affect` and `instructions`. A line without a known tag keeps the
-  character's own style, and `@charivo/avatar`'s
-  [text-driven director](./avatar.md#text-driven-director) picks its expression
-  and motion with a second LLM call, so a failed classification does not stop
-  the line
+- A talker and an avatar classifier kept apart: the LLM writes only the spoken
+  line, and the brain's `review` asks `@charivo/avatar`'s
+  [LLM classifier](./avatar.md#text-driven-director) for its expression and motion
+  with a second call before the line is spoken, then picks the
+  [speaking style](./tts.md#speaking-style) that goes with that face. A failed or
+  slow classification does not stop the line
 - A Minesweeper game process whose Player Brain (a solver that reasons only as far
   as the play style's skill, plus a model only on forced guesses) plays real
   boards while Haru narrates them. It feeds the show over a WebSocket (a reflex
@@ -58,7 +57,8 @@ typed input to the brain and maps the settled `BrainTurnResult` onto the port:
 `completed` and `cancelled` carry over, `failed` and `silent` both fail the
 line. The brain's `review` receives the reply together with the request's
 stage directions, and a reply that repeats one verbatim throws, so the line
-fails and nothing is spoken. See [LLM](./llm.md) for the brain and
+fails and nothing is spoken. Any other reply is classified there, and goes out
+with its face, motion and speaking style. See [LLM](./llm.md) for the brain and
 [Architecture](./architecture.md) for the body.
 
 With the game on, game messages enter through a source:
@@ -103,8 +103,7 @@ There are two server routes:
   `@charivo/server/openai` (model `gpt-5.6-terra`) when `VTUBER_LLM_PROVIDER` is
   `openai`. The model is pinned by the route, and the request's message count, size, and tool schemas
   are capped. It has no authentication and no rate limiting. It serves two
-  callers, the talker and (for a line without an emotion tag) the avatar
-  classifier, and neither sends tools
+  callers, the talker and the avatar classifier, and neither sends tools
 - `POST /api/tts`
   Streams PCM from an optional local
   [mlx-audio](https://github.com/Blaizzy/mlx-audio) server on `127.0.0.1:8000`

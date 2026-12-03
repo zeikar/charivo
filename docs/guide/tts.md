@@ -341,7 +341,7 @@ A line's own style replaces it: `charivo.perform({ text, instructions })`, the
 `instructions` of the reply a cascade brain's
 [`review`](./llm.md) returns, or `ttsManager.speak(text, { instructions })`.
 Charivo does not derive a style from a line's `affect`; the app picks it, as
-[the vtuber example](./examples-vtuber.md) does from an emotion its model names.
+[the vtuber example](./examples-vtuber.md) does from the face a classifier chose.
 
 | Player or provider | `instructions` |
 | --- | --- |

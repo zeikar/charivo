@@ -61,9 +61,8 @@ export const MINESWEEPER_SHOW_PLAN: ShowPlan = {
 
 export const SHOW_DIRECTOR_CONFIG: DirectorConfig = {
   ...DEFAULT_DIRECTOR_CONFIG,
-  // Show pacing. A line makes one chat request, the talker's reply, and a
-  // second, the avatar director's classification, if the reply has no known
-  // emotion tag. The next line starts 3 s after
+  // Show pacing. A line makes two chat requests: the talker's reply, then
+  // its classification, which the line waits for. The next line starts 3 s after
   // the last one ends, but never sooner than 9 s after the last one started
   // (14 s after a failed line), so short lines and back-to-back chat answers
   // leave room. These values space lines; they do not count or limit

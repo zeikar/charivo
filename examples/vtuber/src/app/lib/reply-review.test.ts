@@ -5,15 +5,17 @@ import {
   type Message,
 } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
-import { describe, expect, it } from "vitest";
-import { createEmotionMemory } from "./emotion";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createReplyReview,
   STAGE_DIRECTION_REPLY_MESSAGE,
 } from "./reply-review";
+import type { LineReaction } from "./line-reaction";
 
-const emotions = createEmotionMemory();
-const reviewReply = createReplyReview(emotions);
+const react = vi.fn<(text: string) => Promise<LineReaction>>(async () => ({}));
+const reviewReply = createReplyReview(react);
+
+beforeEach(() => react.mockClear());
 
 function direction(content: string): Message {
   return {
@@ -24,11 +26,11 @@ function direction(content: string): Message {
   };
 }
 
-function review(text: string, directions: Message[]) {
-  return () => reviewReply({ reply: { text }, directions });
+async function review(text: string, directions: Message[]) {
+  return reviewReply({ reply: { text }, directions });
 }
 
-describe("createReplyReview", () => {
+describe("reviewReply", () => {
   const cue =
     "The stream is ending. Thank the viewers for hanging out and say a warm goodbye.";
 
@@ -36,40 +38,48 @@ describe("createReplyReview", () => {
     cue,
     `  ${cue.toUpperCase()}  `,
     `Okay: "thank the viewers for   hanging out" and so on`,
-  ])("withholds a reply that repeats a direction: %s", (reply) => {
-    expect(review(reply, [direction(cue)])).toThrow(
+  ])("withholds a reply that repeats a direction: %s", async (reply) => {
+    await expect(review(reply, [direction(cue)])).rejects.toThrow(
       STAGE_DIRECTION_REPLY_MESSAGE,
     );
   });
 
-  it("withholds a repeated short direction only when it appears whole", () => {
+  it("withholds a repeated short direction only when it appears whole", async () => {
     const short = [direction("Say hi.")];
-    expect(review("Well, say hi!", short)).toThrow(
+    await expect(review("Well, say hi!", short)).rejects.toThrow(
       STAGE_DIRECTION_REPLY_MESSAGE,
     );
-    expect(review("Hi, say it again", short)()).toEqual({
+    expect(await review("Hi, say it again", short)).toEqual({
       text: "Hi, say it again",
     });
   });
 
-  it("passes an ordinary reply that shares a few words with a direction", () => {
+  it("passes an ordinary reply that shares a few words with a direction", async () => {
     const reply = "Thank you all for hanging out, it was a warm stream. Bye!";
-    expect(review(reply, [direction(cue)])()).toEqual({ text: reply });
+    expect(await review(reply, [direction(cue)])).toEqual({ text: reply });
   });
 
-  it("passes every reply when there are no directions", () => {
-    expect(review(cue, [])()).toEqual({ text: cue });
+  it("passes every reply when there are no directions", async () => {
+    expect(await review(cue, [])).toEqual({ text: cue });
   });
 
-  it("withholds a repeated direction behind an emotion tag", () => {
-    expect(review("[warm] Say hi.", [direction("Say hi.")])).toThrow(
-      STAGE_DIRECTION_REPLY_MESSAGE,
-    );
-  });
-
-  it("passes the reply on as given, affect included", () => {
+  it("passes the reply on as given, affect included", async () => {
     const reply = { text: "Hello!", affect: { expression: "F01" } };
-    expect(reviewReply({ reply, directions: [] })).toEqual(reply);
+    expect(await reviewReply({ reply, directions: [] })).toEqual(reply);
+  });
+});
+
+describe("the reply's reaction", () => {
+  it("goes out with the reply", async () => {
+    const reaction = { affect: { expression: "F04" }, instructions: "Sad." };
+    react.mockResolvedValueOnce(reaction);
+    expect(await review("Oh no.", [])).toEqual({ text: "Oh no.", ...reaction });
+    expect(react).toHaveBeenCalledWith("Oh no.");
+  });
+
+  it("is not asked for when the reply is withheld", async () => {
+    await expect(review("Say hi.", [direction("Say hi.")])).rejects.toThrow();
+    expect(react).not.toHaveBeenCalled();
   });
 });
 

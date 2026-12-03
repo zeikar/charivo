@@ -25,7 +25,6 @@ import {
   directorCueInput,
   viewerChatInput,
 } from "../director/line-input";
-import { createEmotionMemory } from "../app/lib/emotion";
 import {
   createReplyReview,
   STAGE_DIRECTION_REPLY_MESSAGE,
@@ -145,7 +144,7 @@ function setup(
   const tts = createFakeTTS(options);
   const brain: ConversationBrain = createCascadeBrain(
     createLLMManager(llm.client, { directionRole: "user" }),
-    { review: options.review ?? createReplyReview(createEmotionMemory()) },
+    { review: options.review ?? createReplyReview(async () => ({})) },
   );
   const charivo: Charivo = createCharivo({
     brain,

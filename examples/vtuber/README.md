@@ -30,8 +30,10 @@ It is a worked example of:
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
 - a cascade stack (chat through a server route on Gemini or OpenAI, a local or browser voice) driving a
-  Live2D character, with one emotion per line setting its voice, expression and
-  motion (see [How it works](#how-it-works))
+  Live2D character, with `@charivo/avatar`'s
+  [LLM classifier](../../packages/avatar/README.md#text-driven-director)
+  choosing its expression and motion, and with them its voice style, from the
+  line before it is spoken
 
 It is a minimum viable demo, not a product. Out of scope:
 
@@ -252,7 +254,8 @@ Because the spoken gap is longer than the move cadence, the game itself drops
 most safe results while the gap is closed. A simulation against the real
 Director (`src/app/lib/guess-timing.simulation.test.ts`) found that at a normal
 pace every result is spoken, and with guesses 6 s apart all booms are spoken but
-only 31 of 60 safe results.
+only 27 of 60 safe results: 29 are never sent and 4 go stale waiting. It allows
+3.8 s for the reply and its classification.
 
 **Data plane, game to show.** The browser opens `ws://127.0.0.1:3003/events`
 directly (loopback, not relayed: Next's App Router cannot accept a WebSocket
@@ -398,7 +401,7 @@ OpenAI provider always sends one, so the route passes `reasoningEffort:
 client, so the SDK cannot print a provider error body. The browser reaches it
 through the remote LLM client (the hook passes `apiEndpoint: "/api/chat"`). It
 serves two callers: the talker, and the avatar classifier that picks an
-expression and motion for a line without an emotion tag. Neither sends tools. Its
+expression and motion for each line. Neither sends tools. Its
 limits are about the shape of a request, not its rate:
 
 - a request carries at most 57 messages. The app pins `maxHistoryTurns` to 20
@@ -426,9 +429,10 @@ Speech costs nothing and has no quota, on either path.
 which picks the model and the voice (Serena) and caps the audio by the text's
 length, because the model does not always stop: an empty text ran for 41 s. It
 applies the same origin and content-type rules as `/api/chat` and refuses an
-empty or over-long text. The speaking style follows the line's
-emotion (see [How it works](#how-it-works)). Lip sync follows the real audio. The
-page picks its player once, as it loads, and does not switch during a show: if
+empty or over-long text. The speaking style is Haru's `voice.instructions` in
+`src/app/lib/character.ts`, or the one that goes with the line's face (excited,
+sad or deadpan, `src/app/lib/line-reaction.ts`). Web Speech takes no style. Lip
+sync follows the real audio. The page picks its player once, as it loads, and does not switch during a show: if
 the server dies, the lines after that fail.
 
 Measured 2026-12-03 on an M4 with 24 GB, with the model already loaded: in a
@@ -459,12 +463,11 @@ The Director's pacing, set in `src/app/lib/show-plan.ts`:
 - `failedLineBackoffMs` (14,000 ms): the least time from a failed line's start to
   the next line
 
-These shape the show. They are **not request limits**. A line makes one browser
-request to `/api/chat`, from the talker, and a second from the avatar classifier
-if its reply has no known emotion tag. Both count against the same key. On Gemini the model's stated quota on the demo
+These shape the show. They are **not request limits**. A line makes two browser
+requests to `/api/chat`: one from the talker and one from the avatar classifier.
+Both count against the same key. On Gemini the model's stated quota on the demo
 key is 15 requests per minute; the most browser requests to `/api/chat` seen in any 60 s
-window was 12, when every line made both (see
-[the 2026-11-23 run](#avatar-director-measured-2026-11-23)).
+window was 12 (see [the 2026-11-23 run](#avatar-director-measured-2026-11-23)).
 That is observed browser traffic, not proof that the limit holds: retries on the
 provider side are invisible to the browser. The OpenAI path's rate limits have
 not been measured.
@@ -508,34 +511,24 @@ a drain finds nothing to say) and the segment scheduler (`segment`, at each
 segment start). The Director starts every source on `start()` and stops each one
 once when the show ends.
 
-**One emotion per line.** The talker, the cascade brain over Charivo's LLM
-manager, has no tools. It starts each reply with one tag (`[warm]`, `[excited]`,
-`[sad]`, `[surprised]` or `[deadpan]`). `review` takes it off, so it is neither
-shown, spoken nor stored, and returns the emotion's expression, motion and
-speaking style with the line, so the face and the voice agree and both start with
-the line (`src/app/lib/emotion.ts`). The app's LLM client asks
-for the tag last in the system message, because Charivo's own prompt asks for
-none, and puts each line's tag back on what it sends (`[warm]` for a line that
-had none): history holds the lines without tags, and a model that sees none in
-its own lines stops writing them. Measured 2026-12-03 with 24 mixed inputs per
-run: every reply started with a known tag, 72 of 72 on `gpt-5.6-terra` over three
-runs and 24 of 24 on `gemini-3.5-flash-lite` in one, and each run used all five
-labels. An earlier run on terra that did not put the tags back, with the request
-for them before Charivo's own rule, had 21 of 24. Only the local voice follows a
-style. An opening bracket without digits is dropped even if it is no known tag, and a
-known tag is dropped anywhere in the reply, so a malformed one is not spoken.
-
-**The avatar director is the fallback.** It handles a reply without a known tag:
-it listens for `performance:start` (through
-`connectAvatarDirectorToPerformances`), classifies a line whose affect did not
-resolve with a second LLM call in parallel with the speech, and emits
-`avatar:expression` and `avatar:motion`; a result that arrives after its line is no longer current is dropped. If a classification
-fails, the line still finishes and the avatar keeps its current state. The
-classifier is a second remote LLM client to the same route, so its requests
-share the talker's quota. Gaze is not an LLM decision: it follows the mouse
+**The head and the body are split.** The talker, the cascade brain over
+Charivo's LLM manager, has no tools and writes only the line. The brain's
+`review` then asks `@charivo/avatar`'s classifier for the line's expression and
+motion with a second LLM call, and returns them with the voice style that goes
+with the expression: the face and the motion show as the line is sent to the
+voice, which says it in the matching style (`src/app/lib/line-reaction.ts`). The
+line waits for that call. In two shows on `gpt-5.6-terra` (2026-12-03) it took a
+median 1.6 s (1.2 to 2.0 s, 22 calls), one more call passed the 2.5 s limit, and the
+reply before it took a median 2.2 s (17 calls). On `gemini-3.5-flash-lite` 12 lines
+outside a show took 0.6 to 0.8 s each. The classifier sees only the line: in those 12,
+run on both models, both read "2 plus 2 is 4, Mika!" as excited. A call that
+fails or passes the limit is logged, and the line goes out in Haru's own style
+with no new face. The classifier is a second remote LLM client to the same
+route, so its requests share the talker's quota. Gaze is not an LLM decision: it follows the mouse
 (`mouseTracking`). The hook logs each decision to the browser console with an
-`[avatar]` prefix. The package side is described in the
-[Text-Driven Director](../../packages/avatar/README.md#text-driven-director).
+`[avatar]` prefix. Only the classifier of the package's
+[Text-Driven Director](../../packages/avatar/README.md#text-driven-director) is
+used.
 
 **"Speaking" is derived, not read.** The Director never reads Charivo events. It
 is busy from calling `port.speak()` until that promise settles, and it starts a
@@ -620,12 +613,12 @@ built here.
 
 The module follows a simple model of an agent that appears to act on its own:
 
-| Part                                 | Here                                                                                                           |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Perception                           | the event sources                                                                                              |
-| Reflex (cheap, immediate decisions)  | `policy.ts`, which decides without calling a model                                                             |
-| Conscious (deliberate, in character) | the cascade brain over Charivo's LLM                                                                           |
-| Action                               | `CharacterPort`, then the brain's `perform()` on the body, with the line's emotion (expression, motion, style) |
+| Part                                 | Here                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Perception                           | the event sources                                                                                        |
+| Reflex (cheap, immediate decisions)  | `policy.ts`, which decides without calling a model                                                       |
+| Conscious (deliberate, in character) | the cascade brain over Charivo's LLM                                                                     |
+| Action                               | `CharacterPort`, then the brain's `perform()` on the body, with the classified expression, motion and style |
 
 The talker is the character. Skill agents are separate processes that do work
 the talker should not, such as playing a game. They exchange information with it
@@ -681,7 +674,7 @@ inputs; each is now answered by the API the example runs on:
 - **The app could not see a line's life.** It derived "speaking" from a settled
   input call and a handful of speech events. Answered by `performance:*` and
   `floor:changed`, plus the `BrainTurnResult` a turn settles with. This app
-  uses `performance:start` for the caption and the avatar director.
+  uses `performance:start` for the caption.
 
 What stays true is that a cue the model paraphrases is still spoken: `review`
 catches a verbatim echo, not a paraphrase.
@@ -758,7 +751,9 @@ speaks too, so a cue sent as `user` text cannot be told apart from them.
 
 ### Avatar director, measured 2026-11-23
 
-After the avatar moved from LLM tools to the text-driven director. Production
+After the avatar moved from LLM tools to the text-driven director, which classified
+while the line was spoken; since 2026-12-03 the line waits for the classification
+instead (see [How it works](#how-it-works)), and these runs were not repeated. Production
 build, headless Chromium with `fetch` and `speechSynthesis` instrumented, both
 scripted sources on, `gemini-3.5-flash-lite`. Two runs, the second after one
 prompt change. Both classified on the reply's first speech event; the trigger later moved to
