@@ -66,6 +66,8 @@ export const CHAT_MAX_TOOLS = 24;
  *   left for replies         60 000 - 8 800 = 51 200
  *   replies: 40 in the window + 3 tool-round assistant messages = 43
  *   51 200 / 43 = 1 190 characters each, below CHAT_MAX_MESSAGE_CHARS.
+ * The client adds a tag of at most 7 characters to a stored reply that came
+ * without one; the unused tool-round reserve below absorbs that too.
  * A window that alternates inputs and replies holds fewer replies, so it fits too.
  *
  * The 400 is not a bound on every input as projected. It covers the app's own

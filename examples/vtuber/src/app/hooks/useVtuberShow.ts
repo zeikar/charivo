@@ -47,13 +47,14 @@ import {
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
-import { reviewReply } from "../lib/reply-review";
+import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
 import {
   DEFAULT_SHOW_PLAN,
   MINESWEEPER_SHOW_PLAN,
   SHOW_DIRECTOR_CONFIG,
 } from "../lib/show-plan";
+import { createEmotionMemory } from "../lib/emotion";
 import { loadTTSPlayer } from "../lib/tts-player";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
@@ -240,12 +241,16 @@ export function useVtuberShow({
         // The route runs Gemini or OpenAI (VTUBER_LLM_PROVIDER). Gemini folds
         // every system message into its system instruction, so directions go
         // as user turns, which is harmless on OpenAI (see docs/guide/llm.md).
+        const emotions = createEmotionMemory();
         const llm = createLLMManager(
-          createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
+          emotions.tagging(createRemoteLLMClient({ apiEndpoint: "/api/chat" })),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
         );
-        // A reply that repeats a cue is withheld before it is spoken.
-        const brain = createCascadeBrain(llm, { review: reviewReply });
+        // Takes the emotion off a reply, and withholds one that repeats a cue,
+        // before it is spoken.
+        const brain = createCascadeBrain(llm, {
+          review: createReplyReview(emotions),
+        });
 
         const ttsPlayer = await ttsPlayerReady;
         if (disposed) {
@@ -267,9 +272,9 @@ export function useVtuberShow({
         charivo = instance;
         port = createCharivoCascadePort(brain);
 
-        // The talker writes only the line; the avatar director classifies it
-        // on its own request, in parallel with speech. No review: a
-        // classification reply is never spoken.
+        // For a reply without a known emotion tag: the avatar director
+        // classifies the line on its own request, in parallel with speech. No
+        // review: a classification reply is never spoken.
         const avatarDirector = createAvatarDirector({
           catalog,
           classifier: createLLMAvatarClassifier(

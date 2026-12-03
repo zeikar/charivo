@@ -6,7 +6,14 @@ import {
 } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { describe, expect, it } from "vitest";
-import { reviewReply, STAGE_DIRECTION_REPLY_MESSAGE } from "./reply-review";
+import { createEmotionMemory } from "./emotion";
+import {
+  createReplyReview,
+  STAGE_DIRECTION_REPLY_MESSAGE,
+} from "./reply-review";
+
+const emotions = createEmotionMemory();
+const reviewReply = createReplyReview(emotions);
 
 function direction(content: string): Message {
   return {
@@ -21,7 +28,7 @@ function review(text: string, directions: Message[]) {
   return () => reviewReply({ reply: { text }, directions });
 }
 
-describe("reviewReply", () => {
+describe("createReplyReview", () => {
   const cue =
     "The stream is ending. Thank the viewers for hanging out and say a warm goodbye.";
 
@@ -54,9 +61,15 @@ describe("reviewReply", () => {
     expect(review(cue, [])()).toEqual({ text: cue });
   });
 
+  it("withholds a repeated direction behind an emotion tag", () => {
+    expect(review("[warm] Say hi.", [direction("Say hi.")])).toThrow(
+      STAGE_DIRECTION_REPLY_MESSAGE,
+    );
+  });
+
   it("passes the reply on as given, affect included", () => {
     const reply = { text: "Hello!", affect: { expression: "F01" } };
-    expect(reviewReply({ reply, directions: [] })).toBe(reply);
+    expect(reviewReply({ reply, directions: [] })).toEqual(reply);
   });
 });
 

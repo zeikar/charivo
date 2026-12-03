@@ -51,6 +51,8 @@ interface PerformanceRecord {
   ttsManager?: TTSManager;
   /** The request's affect, resolved through the map set when it was taken. */
   affect: ResolvedAffect;
+  /** The request's speaking style. */
+  instructions?: string;
   /** Its `performance:start` has begun delivery, so an end must follow (P2). */
   startDelivered: boolean;
   /** A `speak()` was issued and has not settled; cancelling it needs a stop (P5). */
@@ -81,18 +83,22 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<string> {
   );
 }
 
+/** The character's voice, with the performance's own style if it has one. */
 function voiceOptions(
   character: Character | undefined,
+  instructions: string | undefined,
 ): TTSOptions | undefined {
-  return character?.voice
-    ? {
-        rate: character.voice.rate,
-        pitch: character.voice.pitch,
-        volume: character.voice.volume,
-        voice: character.voice.voiceId,
-        instructions: character.voice.instructions,
-      }
-    : undefined;
+  const voice = character?.voice;
+  if (!voice) {
+    return instructions === undefined ? undefined : { instructions };
+  }
+  return {
+    rate: voice.rate,
+    pitch: voice.pitch,
+    volume: voice.volume,
+    voice: voice.voiceId,
+    instructions: instructions ?? voice.instructions,
+  };
 }
 
 /** A performance that ended on its own, all of it heard. */
@@ -251,6 +257,7 @@ export class Floor {
       ...(typeof text === "string" ? { text } : { text: "", heardEnd: 0 }),
       ttsManager: this.host.getTTSManager(),
       affect: resolveAffect(request.affect, this.host.getAffectMap()),
+      instructions: request.instructions,
       startDelivered: false,
       speaking: false,
       mayBeHeard: false,
@@ -652,7 +659,10 @@ export class Floor {
       }
       let speechFailure: CharivoError | undefined;
       try {
-        await ttsManager.speak(content, voiceOptions(this.host.getCharacter()));
+        await ttsManager.speak(
+          content,
+          voiceOptions(this.host.getCharacter(), record.instructions),
+        );
       } catch (error) {
         speechFailure = toCharivoError(
           "provider",

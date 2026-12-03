@@ -16,7 +16,8 @@ import { agentEventInput, directorCueInput } from "../../director/line-input";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import { POST } from "../api/chat/route";
 import { HARU_CHARACTER } from "./character";
-import { reviewReply } from "./reply-review";
+import { createEmotionMemory } from "./emotion";
+import { createReplyReview } from "./reply-review";
 
 const live =
   process.env.RUN_VTUBER_LIVE === "1" && !!process.env.OPENAI_API_KEY;
@@ -46,12 +47,13 @@ const routeClient: LLMClient = {
 };
 
 function setup() {
+  const emotions = createEmotionMemory();
   const brain = createCascadeBrain(
-    createLLMManager(routeClient, {
+    createLLMManager(emotions.tagging(routeClient), {
       maxHistoryTurns: SHOW_MAX_HISTORY_TURNS,
       directionRole: "user",
     }),
-    { review: reviewReply },
+    { review: createReplyReview(emotions) },
   );
   createCharivo({ brain, tts: fakeTTS, character: HARU_CHARACTER });
   return { brain, port: createCharivoCascadePort(brain) };

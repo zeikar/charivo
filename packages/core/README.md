@@ -159,7 +159,7 @@ who holds playback: `{ state: "idle" }`, `{ state: "speaking", performanceId,
 origin }` or `{ state: "realtime" }` (see [Realtime](#realtime)).
 `floor:changed { floor }` fires whenever that value changes.
 
-**`perform({ text, origin?, whenBusy?, affect? })`** takes the floor and returns
+**`perform({ text, origin?, whenBusy?, affect?, instructions? })`** takes the floor and returns
 a `PerformanceHandle` (named so because `Performance` is a DOM global):
 `{ id, started, done, result, cancel() }`.
 
@@ -170,6 +170,8 @@ a `PerformanceHandle` (named so because `Performance` is a DOM global):
 - `whenBusy` is `"interrupt"` (default), which cancels the holder and takes the
   floor (the latest call wins, even from inside an event listener), or
   `"reject"`.
+- `instructions` says how the whole performance is spoken ("soft and slow") and
+  replaces the character's `voice.instructions`.
 - `perform()` throws `CharivoStateError` synchronously when `text` is neither a
   string nor an async iterable, when realtime holds playback, from a
   `dispose()` call until its teardown is done, or when the floor is held and

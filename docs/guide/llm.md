@@ -374,7 +374,8 @@ const brain = createCascadeBrain(manager, {
 The reply `review` returns is the one presented; `null` presents nothing (no
 `message:received`, and the input's history write stays); a throw ends the turn
 `failed` at `generate`. `reply.affect` is the request-local expression described
-in [Avatar Tool Calling](#avatar-tool-calling).
+in [Avatar Tool Calling](#avatar-tool-calling). `reply.instructions`, which only
+`review` sets, is the reply's [speaking style](./tts.md#speaking-style).
 
 A `Charivo` instance hosts one brain. A cascade reply is one string, so the
 cut-off result carries the full `text`, `""`, or no `heardText`; it is not

@@ -2218,6 +2218,23 @@ describe("cascade brain: tool-chosen expressions", () => {
   });
 });
 
+describe("cascade brain: speaking style", () => {
+  it("performs the reply in the style review returned, and in none without one", async () => {
+    const { brain, tts } = createHarness({
+      tts: true,
+      review: ({ reply }) =>
+        reply.text === "reply-A" ? { ...reply, instructions: "sad" } : reply,
+    });
+
+    await brain.submit({ kind: "user", text: "A" }).done;
+    await brain.submit({ kind: "user", text: "B" }).done;
+
+    expect(
+      tts.speak.mock.calls.map(([, options]) => options?.instructions),
+    ).toEqual(["sad", undefined]);
+  });
+});
+
 describe("cascade brain: retired while its performance starts", () => {
   it("speaks nothing and keeps the reply out of history when a performance:start listener interrupts", async () => {
     const { charivo, brain, tts } = createHarness({ tts: true });

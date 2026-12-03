@@ -265,7 +265,7 @@ auto/keep, `direction` must/ephemeral); the brain applies them like this.
 ### Presentation
 
 The reply is presented as `message:received { message }`, then
-`body.perform({ text, origin: "cascade", affect })`. It is committed with
+`body.perform({ text, origin: "cascade", affect, instructions })`. It is committed with
 `addToHistory` when `perform()`'s `started` resolves `true`, so before it is
 spoken and never on `performance:start`. A reply generated for an ephemeral
 input, which has no stored prompt, is committed as `standalone: true`, so
@@ -275,7 +275,8 @@ pruning does not take it for a reply that lost its prompt.
 
 `review({ reply: { text, affect? }, directions })` is awaited after generation
 and before presentation. The reply it returns is the one presented, so it can
-rewrite the text or attach an `affect` cue; returning `null` ends the turn
+rewrite the text or attach an `affect` cue or `instructions` (the speaking
+style of this reply); returning `null` ends the turn
 `silent` with nothing presented, no `message:received`, and the input's history
 write kept. A throw ends the turn `failed` at `generate`. `directions` is a
 snapshot taken when the request is built: the `direction` entries then in
