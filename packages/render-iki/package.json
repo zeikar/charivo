@@ -1,6 +1,6 @@
 {
   "name": "@charivo/render-iki",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Iki 2D puppet renderer for Charivo AI characters",
   "type": "module",
   "main": "dist/renderer.js",

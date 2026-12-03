@@ -1,5 +1,22 @@
 # @charivo/tts
 
+## 0.12.0
+
+### Minor Changes
+
+- 12aa53b: Local TTS and speaking styles. `@charivo/tts/mlx-audio`, re-exported by
+  `@charivo/server/mlx-audio`, adds `createMlxAudioTTSProvider` for a local
+  mlx-audio server on Apple Silicon (Qwen3-TTS by default, streaming, no key).
+  `TTSOptions.instructions` and `Character.voice.instructions` say how a line is
+  spoken: the mlx-audio provider and OpenAI's `gpt-4o-mini-tts` use it, the remote
+  player posts it to your route, and the Gemini and Web Speech players ignore it.
+
+### Patch Changes
+
+- Updated dependencies [36aebe5]
+- Updated dependencies [12aa53b]
+  - @charivo/core@0.44.0
+
 ## 0.11.5
 
 ### Patch Changes

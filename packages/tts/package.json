@@ -1,6 +1,6 @@
 {
   "name": "@charivo/tts",
-  "version": "0.11.5",
+  "version": "0.12.0",
   "description": "Text-to-speech (TTS) manager and browser adapters for Charivo AI characters, with OpenAI, Gemini, local mlx-audio, and Web Speech support",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

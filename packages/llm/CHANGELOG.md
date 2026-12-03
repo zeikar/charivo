@@ -1,5 +1,19 @@
 # @charivo/llm
 
+## 0.17.0
+
+### Minor Changes
+
+- 36aebe5: A line can have its own speaking style. `perform()` takes `instructions`, which
+  replaces the character's `voice.instructions` for that performance, and a
+  cascade brain's `review` can return `instructions` with the reply.
+
+### Patch Changes
+
+- Updated dependencies [36aebe5]
+- Updated dependencies [12aa53b]
+  - @charivo/core@0.44.0
+
 ## 0.16.0
 
 ### Minor Changes
