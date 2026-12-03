@@ -29,7 +29,7 @@ It is a worked example of:
   [Game Brain](#game-brain))
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
-- a cascade stack (chat through a server route on Gemini or OpenAI, browser speech) driving a
+- a cascade stack (chat through a server route on Gemini or OpenAI, a local or browser voice) driving a
   Live2D character, with `@charivo/avatar`'s
   [text-driven director](../../packages/avatar/README.md#text-driven-director)
   choosing its expression and motion from the spoken line
@@ -71,13 +71,33 @@ Open `http://127.0.0.1:3002`, wait for the stage to load, and press **Start**.
 The Start click is also the user gesture the browser needs before it allows
 speech.
 
-**The chat route is unauthenticated.** `POST /api/chat` forwards to the
+**The routes are unauthenticated.** `POST /api/chat` forwards to the
 provider with your key and checks only the shape of the request. That is why
 `dev` and `start` pass `--hostname 127.0.0.1`: `next dev` and `next start`
 listen on every interface by default, which would let anyone on your network
-spend the key. Do not remove the flag or deploy this app as it is.
+spend the key. `POST /api/tts` reaches only the local TTS server below. Do not
+remove the flag or deploy this app as it is.
 
-**Optional: the game.** In a second terminal, from the repository root:
+**Optional: a local voice (Apple Silicon).** In another terminal, from the
+repository root:
+
+```bash
+pnpm --filter ./examples/vtuber tts
+```
+
+This needs [uv](https://docs.astral.sh/uv/). It runs
+[mlx-audio](https://github.com/Blaizzy/mlx-audio) on `127.0.0.1:8000` with
+Qwen3-TTS 1.7B (Apache-2.0). Start it before the page: as the page loads it has
+the server speak a short line, and uses Web Speech for that page load if none
+comes back within 25 s. Loading the model first took 5 to 13 s, and Start waits
+for it. The very first use downloads 3.1 GB, so let that finish and reload.
+
+The TTS server is unauthenticated too. It binds to loopback, but a page in your
+browser can still make it load another model while it runs (`POST /v1/models`
+takes a query parameter, and `--allowed-origins` only limits reading the
+answer), so stop it when you are done.
+
+**Optional: the game.** In another terminal, from the repository root:
 
 ```bash
 pnpm --filter ./examples/vtuber game
@@ -400,20 +420,37 @@ limits are about the shape of a request, not its rate:
 
 ## Pacing and quotas
 
-Speech is the browser's Web Speech API (`@charivo/tts/web`), so it costs
-nothing and has no quota. Voice quality and the available voices depend on the
-browser and OS, and the example does not pick one: the browser's default voice
-speaks. Lip sync is simulated from the text, because Web Speech gives no audio to
-analyze. The Web Speech player gives each utterance a deadline (10 s plus 300 ms
-per character at the default rate); if the browser never reports the end of an
-utterance, the player cancels the speech and the line fails, so the next one can
-start.
+Speech costs nothing and has no quota, on either path.
 
-This is a change from an earlier design that used Gemini TTS. On the demo key,
-Gemini TTS answered 429 with a free-tier limit of 10 requests per day for
-`gemini-3.1-flash-tts`, measured 2026-11-22. A ten-minute show needs dozens of
-lines, so the show could not run on that key. A paid key or another TTS provider
-would be the upgrade.
+**The local voice** is Qwen3-TTS on your machine, through `POST /api/tts` and
+`@charivo/tts/remote` streaming. The route calls `@charivo/server/mlx-audio`,
+which picks the model and the voice (Serena) and caps the audio by the text's
+length, because the model does not always stop: an empty text ran for 41 s. It
+applies the same origin and content-type rules as `/api/chat` and refuses an
+empty or over-long text. The speaking style is Haru's `voice.instructions` in
+`src/app/lib/character.ts`, one for every line. Lip sync follows the real audio. The
+page picks its player once, as it loads, and does not switch during a show: if
+the server dies, the lines after that fail.
+
+Measured 2026-12-03 on an M4 with 24 GB, with the model already loaded: in a
+3.5-minute show of 14 lines next to the Live2D stage, the first audio came a
+median 0.55 s after the request (worst 0.71 s), and each line was generated in
+0.60 to 0.74 of its own length. With a video render using the GPU at the same
+time, generation took 1.2 to 2.2 times the length, so speech would stutter.
+Nobody has judged the sound in a show; the voice was picked from samples.
+
+**Web Speech** (`@charivo/tts/web`) is the fallback. Voice quality and the
+available voices depend on the browser and OS, and the example does not pick
+one: the browser's default voice speaks. Lip sync is simulated from the text,
+because Web Speech gives no audio to analyze. The Web Speech player gives each
+utterance a deadline (10 s plus 300 ms per character at the default rate); if
+the browser never reports the end of an utterance, the player cancels the speech
+and the line fails, so the next one can start.
+
+An earlier design used Gemini TTS. On the demo key, Gemini TTS answered 429 with
+a free-tier limit of 10 requests per day for `gemini-3.1-flash-tts`, measured
+2026-11-22. A ten-minute show needs dozens of lines, so the show could not run
+on that key. A paid key or another TTS provider would also do.
 
 The Director's pacing, set in `src/app/lib/show-plan.ts`:
 
@@ -432,9 +469,9 @@ That is observed browser traffic, not proof that the limit holds: retries on the
 provider side are invisible to the browser. The OpenAI path's rate limits have
 not been measured.
 
-A failed line (a provider 429 or 503, which the route returns as a 500, or a
-client timeout) is logged, counted, and skipped. It is
-not retried, and the show continues on schedule.
+A failed line (a provider 429 or 503, which the chat route returns as a 500, a
+client timeout, or speech that fails or stalls) is logged, counted, and skipped.
+It is not retried, and the show continues on schedule.
 
 ## How it works
 

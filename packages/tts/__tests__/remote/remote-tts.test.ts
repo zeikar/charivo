@@ -281,6 +281,26 @@ describe("RemoteTTSPlayer streaming", () => {
     expect(streaming.generateAudioStream).toBeTypeOf("function");
   });
 
+  it("posts a speaking style only when there is one", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(new ArrayBuffer(2), {
+          headers: { "Content-Type": "audio/wav" },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const player = createRemoteTTSPlayer();
+
+    await player.generateAudio!("hello", { instructions: "Softly." });
+    await player.generateAudio!("hello");
+
+    const [styled, plain] = fetchMock.mock.calls.map((call) =>
+      JSON.parse(call[1]!.body as string),
+    );
+    expect(styled.instructions).toBe("Softly.");
+    expect(plain).not.toHaveProperty("instructions");
+  });
+
   it("sends the buffered request body and asks for PCM", async () => {
     // A streaming route is the same route: only the Accept header tells it
     // which shape the caller can take, so the payload must not drift.

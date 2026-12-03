@@ -8,7 +8,8 @@ sidebar_position: 7
 Charivo's TTS layer combines `@charivo/tts` with a concrete player.
 
 For production browser apps, use the remote player with a server route backed
-by `@charivo/server/openai` or `@charivo/server/gemini`.
+by `@charivo/server/openai` or `@charivo/server/gemini`, or by
+`@charivo/server/mlx-audio` for a local model.
 
 ## Recommended Stack
 
@@ -16,7 +17,7 @@ by `@charivo/server/openai` or `@charivo/server/gemini`.
 @charivo/tts
 @charivo/tts/remote
 your /api/tts route
-@charivo/server/openai or @charivo/server/gemini
+@charivo/server/openai, @charivo/server/gemini, or @charivo/server/mlx-audio
 ```
 
 ## Basic Setup
@@ -195,8 +196,8 @@ capability.
 
 ## Provider Route
 
-The remote player usually pairs with `@charivo/server/openai` or
-`@charivo/server/gemini` on the server:
+The remote player usually pairs with `@charivo/server/openai`,
+`@charivo/server/gemini`, or `@charivo/server/mlx-audio` on the server:
 
 ```ts
 const provider = createOpenAITTSProvider({
@@ -251,6 +252,100 @@ non-streaming `generateSpeech`.
   `timeoutMs` bounds its whole streamed body rather than just the
   connect-and-headers phase, so a reply that outlasts it errors mid-utterance
   instead of merely failing to start
+
+### Local TTS with mlx-audio
+
+`@charivo/server/mlx-audio` speaks through a local
+[mlx-audio](https://github.com/Blaizzy/mlx-audio) server: no key, no quota, and
+no text leaves the machine. It needs Apple Silicon and
+[uv](https://docs.astral.sh/uv/). Run the server:
+
+```bash
+uvx --python 3.12 --from 'mlx-audio[server]==0.6.9' \
+  mlx_audio.server --host 127.0.0.1 --port 8000 \
+  --allowed-origins http://localhost:3000 --log-dir /tmp/mlx-audio
+```
+
+Do not leave out `--allowed-origins`: without it every website you open can call
+the server and read its answers. It takes your app's origin. `--log-dir` keeps a
+`logs` directory out of the current one.
+
+Then call it from your route:
+
+```ts
+import { createMlxAudioTTSProvider } from "@charivo/server/mlx-audio";
+
+const provider = createMlxAudioTTSProvider();
+
+export async function POST(request: Request) {
+  const { text, instructions } = await request.json();
+  const { body, format } = await provider.generateSpeechStream(
+    text,
+    { instructions },
+    request.signal,
+  );
+
+  return new Response(body, {
+    headers: {
+      "Content-Type": `audio/pcm; rate=${format.sampleRate}; channels=${format.channels}`,
+    },
+  });
+}
+```
+
+The browser side is `createRemoteTTSPlayer({ streaming: true })`. The remote
+player always sends a `voice`, an OpenAI name unless you set `defaultVoice` or
+the character's `voiceId`, so the route above leaves it out and speaks with the
+provider's `defaultVoice`.
+
+- the default model is Qwen3-TTS 1.7B CustomVoice (Apache-2.0, a 3.1 GB download
+  on first use) with the voice `serena`; it is the only model checked, on
+  mlx-audio 0.6.9. The stream is labelled 24 kHz mono, so set `defaultModel`
+  only to a model that outputs that
+- its voices are `serena`, `vivian`, `uncle_fu`, `ryan`, `aiden`, `ono_anna`,
+  `sohee`, `eric`, and `dylan`. With any other name, such as an OpenAI one, a
+  streamed line fails on its first read, and a buffered one is spoken anyway
+- `language` defaults to `"auto"`
+- `rate` and `pitch` are ignored; `instructions` sets the style, as far as the
+  model follows it: with `serena`, a sad style was audible, and none of five ways
+  of asking for a whisper produced one
+- the audio is capped at 10 s plus 0.4 s per character, because the model does
+  not always stop
+- on an M4 with 24 GB the first audio came in a median 0.55 s, and a line took
+  0.60 to 0.74 of its own length to generate; another program using the GPU
+  makes it slower than realtime. The first request loads the model, which took
+  up to 16 s
+- keep the server on `127.0.0.1` and stop it when you are done: it is
+  unauthenticated, and a web page in your browser can make it load another model
+  while it runs. For the same reason there is no browser player that calls it
+  directly
+- `timeoutMs` covers a stream up to its headers only. The remote player stops a
+  stream that goes quiet for 10 s; code that reads the stream itself needs its
+  own limit
+- the route is yours to protect: refuse other origins and cap the text
+
+## Speaking Style
+
+`TTSOptions.instructions` says how a line is spoken, in natural language. Set a
+character's style once and every `perform()` line carries it:
+
+```ts
+const haru: Character = {
+  id: "haru",
+  name: "Haru",
+  voice: { instructions: "Warm, cheerful, natural and conversational." },
+};
+```
+
+or pass it to one line with `ttsManager.speak(text, { instructions })`.
+`perform()` takes no style of its own.
+
+| Player or provider | `instructions` |
+| --- | --- |
+| `@charivo/tts/mlx-audio` | sent as the style |
+| `@charivo/tts/openai` | sent with `gpt-4o-mini-tts`; left out for `tts-1` and `tts-1-hd` |
+| `@charivo/tts/remote` | posted as `instructions`; your route passes it on |
+| `@charivo/tts/gemini`, `@charivo/tts/web` | ignored |
 
 ## Alternatives
 

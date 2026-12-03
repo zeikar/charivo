@@ -23,6 +23,10 @@ import {
   createGeminiRealtimeProvider,
   GeminiRealtimeProvider,
 } from "@charivo/server/gemini";
+import {
+  createMlxAudioTTSProvider,
+  MlxAudioTTSProvider,
+} from "@charivo/server/mlx-audio";
 
 // @charivo/server re-exports these providers/factories from the modality
 // packages instead of implementing them. No other test constructs providers
@@ -83,5 +87,14 @@ describe("@charivo/server/gemini", () => {
   it("re-exports the STT provider and factory", () => {
     const provider = createGeminiSTTProvider({ apiKey: "key" });
     expect(provider).toBeInstanceOf(GeminiSTTProvider);
+  });
+});
+
+describe("@charivo/server/mlx-audio", () => {
+  it("re-exports the TTS provider and factory with concrete setVoice/setModel", () => {
+    const provider = createMlxAudioTTSProvider();
+    expect(provider).toBeInstanceOf(MlxAudioTTSProvider);
+    expect(typeof provider.setVoice).toBe("function");
+    expect(typeof provider.setModel).toBe("function");
   });
 });

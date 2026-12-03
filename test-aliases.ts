@@ -37,6 +37,10 @@ export const workspaceAliases = [
     replacement: resolvePackage("packages/server/src/gemini/index.ts"),
   },
   {
+    find: "@charivo/server/mlx-audio",
+    replacement: resolvePackage("packages/server/src/mlx-audio/index.ts"),
+  },
+  {
     find: "@charivo/realtime/gemini",
     replacement: resolvePackage("packages/realtime/src/gemini/index.ts"),
   },
@@ -87,6 +91,10 @@ export const workspaceAliases = [
   {
     find: "@charivo/tts/gemini",
     replacement: resolvePackage("packages/tts/src/gemini/index.ts"),
+  },
+  {
+    find: "@charivo/tts/mlx-audio",
+    replacement: resolvePackage("packages/tts/src/mlx-audio/index.ts"),
   },
   {
     find: "@charivo/tts/remote",

@@ -57,6 +57,10 @@ Choose this path when:
 - you want credentials to stay on the server
 - you already own API routes or server functions
 
+A model running on your own machine fits here too: the route stays, and the
+provider behind it calls a local server instead of a vendor. `@charivo/server/mlx-audio`
+is the one Charivo ships, for TTS on Apple Silicon.
+
 ### Browser-Direct
 
 Use browser-direct vendor packages for development, demos, trusted
@@ -130,7 +134,7 @@ Choose this path when:
 @charivo/core
 @charivo/tts
 @charivo/tts/remote
-@charivo/server/openai or @charivo/server/gemini
+@charivo/server/openai, @charivo/server/gemini, or @charivo/server/mlx-audio
 ```
 
 ### Speech-to-text from the microphone

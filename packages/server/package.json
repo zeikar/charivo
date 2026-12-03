@@ -1,7 +1,7 @@
 {
   "name": "@charivo/server",
   "version": "0.12.9",
-  "description": "Server-side providers for Charivo: OpenAI and Gemini for LLM, TTS, STT, and realtime session bootstrap, plus an OpenClaw LLM provider",
+  "description": "Server-side providers for Charivo: OpenAI and Gemini for LLM, TTS, STT, and realtime session bootstrap, plus an OpenClaw LLM provider and a local mlx-audio TTS provider",
   "exports": {
     "./openai": {
       "types": "./dist/openai/index.d.ts",
@@ -17,6 +17,11 @@
       "types": "./dist/gemini/index.d.ts",
       "import": "./dist/gemini/index.mjs",
       "require": "./dist/gemini/index.js"
+    },
+    "./mlx-audio": {
+      "types": "./dist/mlx-audio/index.d.ts",
+      "import": "./dist/mlx-audio/index.mjs",
+      "require": "./dist/mlx-audio/index.js"
     }
   },
   "files": [

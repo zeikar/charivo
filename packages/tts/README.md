@@ -4,7 +4,8 @@ Stateful TTS manager for Charivo.
 
 This package coordinates a `TTSPlayer`, audio playback lifecycle, and lip-sync
 events. It works with browser-native speech, remote TTS APIs, and direct OpenAI
-and Gemini players.
+and Gemini players. `TTSOptions.instructions` carries a speaking style to those
+that take one; see the [TTS guide](https://github.com/zeikar/charivo/blob/main/docs/guide/tts.md#speaking-style).
 
 `"audio"` playback mode is satisfied by either audio path a player
 implements. When a player has `generateAudioStream()`, the manager prefers
@@ -102,6 +103,16 @@ await ttsManager.speak("Hello", { voice: "marin" });
   a retry would replay speech already played, and it shares the same text cap
   because a long enough stream can end on a spurious `SAFETY` finish reason
   instead of completing.
+- `@charivo/tts/mlx-audio`: server-side only, `createMlxAudioTTSProvider(config)`,
+  `MlxAudioTTSProvider`, `type MlxAudioTTSConfig`. Speaks through a local
+  [mlx-audio](https://github.com/Blaizzy/mlx-audio) server (Apple Silicon, no
+  key), checked against Qwen3-TTS CustomVoice on mlx-audio 0.6.9.
+  `generateSpeech` answers WAV and `generateSpeechStream` 24 kHz mono PCM;
+  `rate` and `pitch` are ignored. `timeoutMs` (default 90s, since the first
+  request loads the model) covers a whole buffered answer, and a streamed one up
+  to its headers. A blank text is refused, and the audio is capped at 10 s plus
+  0.4 s per character. Set `baseUrl` when the server is not on
+  `http://127.0.0.1:8000`.
 
 ## Event Bridge
 

@@ -19,8 +19,14 @@ naming only `GEMINI_API_KEY` exercises Gemini and never calls OpenAI:
 RUN_LIVE_TTS_TESTS=1 GEMINI_API_KEY=your-key pnpm test:live-tts
 ```
 
+The mlx-audio block runs against a local server, when its address is given:
+
+```bash
+RUN_LIVE_TTS_TESTS=1 MLX_AUDIO_BASE_URL=http://127.0.0.1:8000 pnpm test:live-tts
+```
+
 What this suite validates, per provider (`@charivo/tts/openai`,
-`@charivo/tts/gemini`):
+`@charivo/tts/gemini`, `@charivo/tts/mlx-audio`):
 
 - a short line synthesizes to a non-empty `ArrayBuffer`
 - the container the vendor actually returns, which the SDK- and fetch-mocked
@@ -43,6 +49,10 @@ What this suite validates, per provider (`@charivo/tts/openai`,
   separates the two paths with margin on both sides regardless of total
   reply length. The exact timings (~1.1-1.4s start cost measured earlier,
   then ~3.5x realtime delivery) are logged for a human to read.
+
+- mlx-audio's WAV is 24 kHz mono 16-bit, the format its stream is labelled
+  with; the stream arrives in more than one chunk of whole samples; and an
+  unknown voice breaks it with a provider error
 
 The OpenAI result is the reason `@charivo/tts` labels that player's audio
 `audio/mpeg`: the provider sends `format: "wav"`, which is not the parameter the

@@ -173,14 +173,29 @@ That key is valid under `agents.list[]` for one agent or `agents.defaults` for
 all of them, and it keeps the gateway's existing credentials. `generateResponse`
 is unaffected. Verified against OpenClaw 2026.6.11.
 
+### mlx-audio provider
+
+```ts
+import { createMlxAudioTTSProvider } from "@charivo/server/mlx-audio";
+
+// A local mlx-audio server (Apple Silicon) on http://127.0.0.1:8000; no key.
+const tts = createMlxAudioTTSProvider({ language: "english" });
+```
+
+`createMlxAudioTTSProvider` (implemented in `@charivo/tts/mlx-audio`) also
+implements `generateSpeechStream`; see the
+[TTS guide](https://github.com/zeikar/charivo/blob/main/docs/guide/tts.md#local-tts-with-mlx-audio)
+for running the server.
+
 ## Exports
 
 - `@charivo/server/openai`: `createOpenAILLMProvider`, `createOpenAITTSProvider`, `createOpenAISTTProvider`, `createOpenAIRealtimeProvider`
 - `@charivo/server/openclaw`: `createOpenClawLLMProvider`
+- `@charivo/server/mlx-audio`: `createMlxAudioTTSProvider`
 - `@charivo/server/gemini`: `createGeminiLLMProvider`, `createGeminiTTSProvider`, `createGeminiSTTProvider`, `createGeminiRealtimeProvider`
 
 The LLM/TTS/STT providers are re-exported from `@charivo/llm`, `@charivo/tts`,
-and `@charivo/stt` (the `openai`/`openclaw`/`gemini` subpaths implement them). Only the
+and `@charivo/stt` (the `openai`/`openclaw`/`gemini`/`mlx-audio` subpaths implement them). Only the
 realtime providers, `createOpenAIRealtimeProvider` and
 `createGeminiRealtimeProvider`, are implemented in this package.
 
@@ -189,13 +204,15 @@ realtime providers, `createOpenAIRealtimeProvider` and
 Every provider in this package (`createOpenAILLMProvider`, `createOpenAITTSProvider`,
 `createOpenAISTTProvider`, `createOpenAIRealtimeProvider`,
 `createGeminiLLMProvider`, `createGeminiTTSProvider`, `createGeminiSTTProvider`,
-`createGeminiRealtimeProvider`, `createOpenClawLLMProvider`)
+`createGeminiRealtimeProvider`, `createOpenClawLLMProvider`,
+`createMlxAudioTTSProvider`)
 throws `CharivoError` subclasses from `@charivo/core` instead of plain `Error`s:
 
 - SDK/API failures throw `CharivoProviderError` (`code: "CHARIVO_PROVIDER_ERROR"`).
   The SDK-backed providers (OpenAI LLM/TTS/STT, Gemini LLM, and OpenClaw LLM)
   wrap the SDK's own error: its message is preserved and the original error is
-  kept on `cause`. The Gemini TTS and STT providers (raw `fetch`, no SDK) build
+  kept on `cause`. The Gemini TTS and STT providers and the mlx-audio TTS
+  provider (raw `fetch`, no SDK) build
   HTTP-status errors from non-2xx response body text the same way the two
   realtime providers do (which also cover an invalid client secret or token
   response), so they carry the API's message but no `cause`; their network/
@@ -209,11 +226,13 @@ throws `CharivoError` subclasses from `@charivo/core` instead of plain `Error`s:
   its single retry — see the `@charivo/tts/gemini` entry in
   [the TTS package README](https://github.com/zeikar/charivo/blob/main/packages/tts/README.md#exports)
   for how the same deadline applies to a streamed body and when a stream stops
-  being retried.
+  being retried. mlx-audio TTS also defaults to 90s; on a stream it covers the
+  headers only.
   For the two realtime providers the timer covers the request up to the
   response headers; reading the body afterwards is not timed.
 - Constructing a provider in a browser without `dangerouslyAllowBrowser: true`
-  throws `CharivoStateError` (`code: "CHARIVO_STATE_ERROR"`).
+  throws `CharivoStateError` (`code: "CHARIVO_STATE_ERROR"`), except
+  `createMlxAudioTTSProvider`, which holds no key to protect.
   The realtime providers also throw `CharivoStateError` for invalid session
   requests: an unsupported provider/transport/adapter or a missing SDP offer on
   OpenAI; an unsupported provider/transport/adapter, a model off the allow-list,

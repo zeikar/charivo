@@ -80,20 +80,21 @@ in the README for the protocol, the deadline rule and the reasons.
 
 ```text
 @charivo/core
-@charivo/llm (remote client) + @charivo/tts (Web Speech player)
+@charivo/llm (remote client) + @charivo/tts (remote and Web Speech players)
 @charivo/avatar
 @charivo/render + @charivo/render-live2d
-@charivo/server (one route)
+@charivo/server (the chat route)
 ```
 
 Chat goes through Gemini or OpenAI on the server, chosen by
-`VTUBER_LLM_PROVIDER`. Speech is the browser's Web Speech API, with lip sync
-simulated from the text. The game process uses OpenAI directly, only for forced
-guesses, and runs rule-only without a key.
+`VTUBER_LLM_PROVIDER`. Speech is a local TTS server when one is running, and
+otherwise the browser's Web Speech API, with lip sync simulated from the text.
+The game process uses OpenAI directly, only for forced guesses, and runs
+rule-only without a key.
 
 ## API Routes
 
-The only server route is chat:
+There are two server routes:
 
 - `POST /api/chat`
   Uses `@charivo/server/gemini` (model `gemini-3.5-flash-lite`) by default, or
@@ -101,6 +102,11 @@ The only server route is chat:
   `openai`. The model is pinned by the route, and the request's message count, size, and tool schemas
   are capped. It has no authentication and no rate limiting. It serves two
   callers, the talker and the avatar classifier, and neither sends tools
+- `POST /api/tts`
+  Streams PCM from an optional local
+  [mlx-audio](https://github.com/Blaizzy/mlx-audio) server on `127.0.0.1:8000`
+  (`pnpm --filter ./examples/vtuber tts`; Apple Silicon, needs uv, downloads 3.1
+  GB once). The model (Qwen3-TTS 1.7B) and the voice are pinned by the route
 
 The game is not a route. It is a separate Node process on
 `127.0.0.1:3003` (`pnpm --filter ./examples/vtuber game`) that the browser
@@ -109,14 +115,16 @@ reaches directly, and it accepts only the app's own origin or a request with no
 that reads `OPENAI_API_KEY` outside the chat route, and it caps its model calls
 at 8 per board and 60 per process.
 
-Because the route is unauthenticated and the show makes requests without anyone
+Because the routes are unauthenticated and the show makes requests without anyone
 typing, the `dev` and `start` scripts both pass `--hostname 127.0.0.1`. Do not expose the app on a
 network or deploy it as it is.
 
-## Why Speech Is Web Speech
+## Why Speech Is Local
 
-Gemini TTS was capped at 10 requests per day on the demo key (measured
-2026-11-22), and a ten-minute show needs dozens of lines. See
+A ten-minute show needs dozens of lines, and Gemini TTS was capped at 10 requests
+per day on the demo key (measured 2026-11-22). A local model has no quota,
+its voice is the same on every browser, and its real audio drives lip sync. The
+browser's voice remains the fallback. See
 [Pacing and quotas](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#pacing-and-quotas)
 in the README.
 
@@ -161,7 +169,14 @@ pnpm --filter ./examples/vtuber dev
 Then open `http://127.0.0.1:3002` and press Start. The show spends the key
 unattended until its ending segment, at least ten minutes in.
 
-To use the game, run it in a second terminal. It reads `.env.local` too: with
+For the local voice (Apple Silicon, needs uv), start this before opening the
+page. The first use downloads 3.1 GB; let it finish, then reload:
+
+```bash
+pnpm --filter ./examples/vtuber tts
+```
+
+To use the game, run it in another terminal. It reads `.env.local` too: with
 `OPENAI_API_KEY` it spends that key on forced guesses, and without it, it plays
 rule-only. A key already exported in your shell wins over the file:
 

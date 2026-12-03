@@ -329,6 +329,8 @@ export interface Character {
     rate?: number;
     pitch?: number;
     volume?: number;
+    /** The character's speaking style; see {@link TTSOptions.instructions}. */
+    instructions?: string;
   };
 }
 
@@ -853,6 +855,11 @@ export interface TTSOptions {
   pitch?: number;
   volume?: number;
   voice?: string;
+  /**
+   * How to say the line, in natural language ("soft and slow, a little sad").
+   * A provider or player without style control ignores it.
+   */
+  instructions?: string;
 }
 
 export type TTSPlaybackMode = "audio" | "web-speech";

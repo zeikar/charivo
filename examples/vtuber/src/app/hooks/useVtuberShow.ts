@@ -54,6 +54,7 @@ import {
   MINESWEEPER_SHOW_PLAN,
   SHOW_DIRECTOR_CONFIG,
 } from "../lib/show-plan";
+import { loadTTSPlayer } from "../lib/tts-player";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
 
@@ -188,8 +189,16 @@ export function useVtuberShow({
       }
     };
 
+    const ttsTrial = new AbortController();
+
     const setup = async () => {
       try {
+        // Started first, because trying the local voice can take as long as
+        // loading its model. Awaited below; a failure before that must not
+        // also surface as an unhandled rejection.
+        const ttsPlayerReady = loadTTSPlayer(ttsTrial.signal);
+        ttsPlayerReady.catch(() => {});
+
         // Loaded on the client only: the Live2D renderer reaches for browser
         // globals as its module loads.
         const [
@@ -197,13 +206,11 @@ export function useVtuberShow({
           { createRenderManager },
           { createLLMManager, createCascadeBrain },
           { createRemoteLLMClient },
-          { createWebTTSPlayer },
         ] = await Promise.all([
           import("@charivo/render-live2d"),
           import("@charivo/render"),
           import("@charivo/llm"),
           import("@charivo/llm/remote"),
-          import("@charivo/tts/web"),
         ]);
         if (disposed) return;
 
@@ -240,17 +247,16 @@ export function useVtuberShow({
         // A reply that repeats a cue is withheld before it is spoken.
         const brain = createCascadeBrain(llm, { review: reviewReply });
 
+        const ttsPlayer = await ttsPlayerReady;
+        if (disposed) {
+          await destroyOrphanRenderManager();
+          return;
+        }
+
         // No await from here to the ready flag: once Charivo exists the
         // cleanup owns every manager through charivo.dispose(), and nothing
         // in between can be left half-built by a cleanup that runs mid-way.
-        // Web Speech, not a server TTS route: Gemini TTS answered 429 on the
-        // demo key (10 requests a day for gemini-3.1-flash-tts, measured
-        // 2026-11-22), far short of one show; that is not a free-tier fact. The player declares
-        // playbackMode "web-speech", so the manager simulates lip sync from
-        // the text instead of analyzing audio it never sees. The player itself
-        // times out an utterance the browser never finishes, so one stuck line
-        // fails instead of holding the show.
-        const tts = createTTSManager(createWebTTSPlayer());
+        const tts = createTTSManager(ttsPlayer);
         const instance = createCharivo({
           renderer: renderManager,
           brain,
@@ -320,6 +326,7 @@ export function useVtuberShow({
 
     return () => {
       disposed = true;
+      ttsTrial.abort();
       if (sessionRef.current?.port === port) sessionRef.current = null;
       setPortReady(false);
       setAudioActive(false);
