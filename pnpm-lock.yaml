@@ -199,9 +199,9 @@ importers:
       '@charivo/render':
         specifier: workspace:*
         version: link:../../packages/render
-      '@charivo/render-live2d':
+      '@charivo/render-iki':
         specifier: workspace:*
-        version: link:../../packages/render-live2d
+        version: link:../../packages/render-iki
       '@charivo/server':
         specifier: workspace:*
         version: link:../../packages/server

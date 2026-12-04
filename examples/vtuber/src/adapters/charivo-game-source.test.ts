@@ -33,16 +33,7 @@ import {
   type GameSourceReport,
 } from "./charivo-game-source";
 
-const HARU_EXPRESSIONS = [
-  "F01",
-  "F02",
-  "F03",
-  "F04",
-  "F05",
-  "F06",
-  "F07",
-  "F08",
-];
+const HARU_EXPRESSIONS = ["smile", "laugh", "angry", "sad", "surprised", "shy"];
 
 const SHORT_PLAN: ShowPlan = {
   segments: [
@@ -292,19 +283,19 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
 
     stage.hand.deliver(notify({ affectHint: "surprised" }));
 
-    expect(stage.order).toEqual(["play:F06", "decision:enqueue"]);
+    expect(stage.order).toEqual(["play:surprised", "decision:enqueue"]);
     // The reflex costs no request.
     expect(stage.llm.requests).toHaveLength(requestsBefore);
 
     await vi.advanceTimersByTimeAsync(1_499);
-    expect(stage.spy.calls).toEqual(["play:F06"]);
+    expect(stage.spy.calls).toEqual(["play:surprised"]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(stage.spy.calls).toEqual(["play:F06", "stop"]);
+    expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
 
     // The opening ends and the game's line is requested after all of that.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(stage.order).toEqual([
-      "play:F06",
+      "play:surprised",
       "decision:enqueue",
       "stop",
       "request",
@@ -322,10 +313,10 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
 
     const reflexAt = Date.now();
     stage.hand.deliver(notify({ affectHint: "angry" }));
-    expect(stage.spy.calls).toEqual(["play:F03"]);
+    expect(stage.spy.calls).toEqual(["play:angry"]);
 
     await vi.advanceTimersByTimeAsync(1_499);
-    expect(stage.spy.calls).toEqual(["play:F03"]);
+    expect(stage.spy.calls).toEqual(["play:angry"]);
     // Inside the hold, the opening ended and the game's line started.
     const openingEnd = entries.find(
       (entry) => entry.kind === "line-end" && entry.line.source === "segment",
@@ -337,7 +328,7 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
     expect(gameStart?.at).toBeGreaterThan(reflexAt);
     expect(gameStart?.at).toBeLessThan(reflexAt + 1_500);
     await vi.advanceTimersByTimeAsync(1);
-    expect(stage.spy.calls).toEqual(["play:F03", "stop"]);
+    expect(stage.spy.calls).toEqual(["play:angry", "stop"]);
   });
 });
 
@@ -366,7 +357,7 @@ describe("the notification deadline", () => {
 
     stage.hand.deliver(notify({ sentAt, ttlMs: 10_000 }));
 
-    expect(stage.spy.calls).toEqual(["play:F06"]);
+    expect(stage.spy.calls).toEqual(["play:surprised"]);
     expect(emitted).toEqual([
       {
         kind: "agent",
@@ -381,14 +372,14 @@ describe("the notification deadline", () => {
         kind: "reflex",
         id: "task-1:2",
         affect: "surprised",
-        expressionId: "F06",
+        expressionId: "surprised",
         holdMs: 800,
       },
     ]);
     await vi.advanceTimersByTimeAsync(799);
-    expect(stage.spy.calls).toEqual(["play:F06"]);
+    expect(stage.spy.calls).toEqual(["play:surprised"]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(stage.spy.calls).toEqual(["play:F06", "stop"]);
+    expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
   });
 
   it("holds the reflex for 1,500 ms when more time is left, with the same expiresAt rule", async () => {
@@ -401,9 +392,9 @@ describe("the notification deadline", () => {
     expect((emitted[0] as AgentEvent).expiresAt).toBe(sentAt + 10_000);
     expect((emitted[0] as AgentEvent).priority).toBe("high");
     await vi.advanceTimersByTimeAsync(1_499);
-    expect(stage.spy.calls).toEqual(["play:F06"]);
+    expect(stage.spy.calls).toEqual(["play:surprised"]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(stage.spy.calls).toEqual(["play:F06", "stop"]);
+    expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
   });
 
   it("never sets expiresAt later than now + ttlMs for a sentAt in the future", () => {
@@ -440,7 +431,7 @@ describe("the line a notify becomes", () => {
 
     stage.hand.deliver(notify({ affectHint: "angry", speak: false }));
 
-    expect(stage.spy.calls).toEqual(["play:F03"]);
+    expect(stage.spy.calls).toEqual(["play:angry"]);
     expect(emitted).toEqual([]);
     expect(stage.reports).toMatchObject([{ kind: "reflex", affect: "angry" }]);
   });
@@ -463,7 +454,7 @@ describe("the line a notify becomes", () => {
       "ignore",
     ]);
     expect(decisions[1]).toEqual({ kind: "ignore", reason: "source-cooldown" });
-    expect(stage.spy.calls).toEqual(["play:F06", "play:F04"]);
+    expect(stage.spy.calls).toEqual(["play:surprised", "play:sad"]);
   });
 
   it("plays nothing for an unmapped hint or no hint, and still queues the line", async () => {
@@ -505,8 +496,8 @@ describe("the line a notify becomes", () => {
       stage.reports.map((entry) =>
         entry.kind === "reflex" ? entry.expressionId : entry.kind,
       ),
-    ).toEqual(["F02", "F01", "F01"]);
-    expect(stage.spy.calls).toEqual(["play:F02", "play:F01"]);
+    ).toEqual(["laugh", "smile", "smile"]);
+    expect(stage.spy.calls).toEqual(["play:laugh", "play:smile"]);
   });
 
   it("subscribes once when start() is called twice", () => {

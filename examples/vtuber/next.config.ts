@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
     "@charivo/core",
     "@charivo/llm",
     "@charivo/render",
-    "@charivo/render-live2d",
+    "@charivo/render-iki",
     "@charivo/server",
     "@charivo/tts",
   ],

@@ -10,7 +10,6 @@ import {
 import {
   createCharivo,
   getErrorMessage,
-  type AvatarControlCatalog,
   type BuiltInTTSManager,
   type Charivo,
   type ConversationBrain,
@@ -38,9 +37,7 @@ import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import {
   HARU_AFFECT_MAP,
   HARU_CHARACTER,
-  HARU_EXPRESSION_DESCRIPTIONS,
   HARU_MODEL_PATH,
-  HARU_MOTION_DESCRIPTIONS,
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
@@ -171,9 +168,12 @@ export function useVtuberShow({
     const container = canvasContainerRef.current;
     if (!container) return;
 
+    // Iki sizes its drawing buffer to the canvas's CSS box, so the canvas
+    // fills the stage's.
     const canvas = document.createElement("canvas");
-    canvas.width = 300;
-    canvas.height = 300;
+    canvas.style.display = "block";
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
     container.replaceChildren(canvas);
 
     let disposed = false;
@@ -200,22 +200,22 @@ export function useVtuberShow({
         const ttsPlayerReady = loadTTSPlayer(ttsTrial.signal);
         ttsPlayerReady.catch(() => {});
 
-        // Loaded on the client only: the Live2D renderer reaches for browser
+        // Loaded on the client only: the Iki renderer reaches for browser
         // globals as its module loads.
         const [
-          { createLive2DRenderer },
+          { createIkiRenderer },
           { createRenderManager },
           { createLLMManager, createCascadeBrain },
           { createRemoteLLMClient },
         ] = await Promise.all([
-          import("@charivo/render-live2d"),
+          import("@charivo/render-iki"),
           import("@charivo/render"),
           import("@charivo/llm"),
           import("@charivo/llm/remote"),
         ]);
         if (disposed) return;
 
-        const renderer = createLive2DRenderer({ canvas });
+        const renderer = createIkiRenderer({ canvas });
         // No canvas option, so no mouse: the show decides where she looks.
         renderManager = createRenderManager(renderer);
         await renderManager.initialize();
@@ -225,12 +225,7 @@ export function useVtuberShow({
           return;
         }
 
-        const catalog: AvatarControlCatalog = {
-          expressions: renderer.getAvailableExpressions(),
-          motions: renderer.getAvailableMotionGroups(),
-          expressionDescriptions: HARU_EXPRESSION_DESCRIPTIONS,
-          motionDescriptions: HARU_MOTION_DESCRIPTIONS,
-        };
+        const catalog = renderer.getAvatarControlCatalog();
 
         // The route runs Gemini or OpenAI (VTUBER_LLM_PROVIDER). Gemini folds
         // every system message into its system instruction, so directions go

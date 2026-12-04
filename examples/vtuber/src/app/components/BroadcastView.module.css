@@ -34,8 +34,9 @@
   background: #000;
 }
 
-/* The canvas box: Haru's feet are far below the picture's edge. Its height
-   sets her size, since the renderer fits her to it. */
+/* The canvas box. Square, like the model's own box, so she fills it and the
+   gaze origin in character.ts holds; its bottom runs a little past the
+   picture's edge, cutting her off at the chest. */
 .stage {
   z-index: 45;
   pointer-events: none;
@@ -50,17 +51,17 @@
 }
 
 .gameFigure {
-  --figure-top: 12.5;
-  --figure-left: 57;
-  --figure-width: 43;
-  --figure-height: 124;
+  --figure-top: 18.5;
+  --figure-left: 58;
+  --figure-width: 42;
+  --figure-height: 42;
 }
 
 .talkFigure {
-  --figure-top: -3;
-  --figure-left: 8;
-  --figure-width: 54;
-  --figure-height: 150;
+  --figure-top: 3;
+  --figure-left: 5;
+  --figure-width: 58;
+  --figure-height: 58;
 }
 
 .front {

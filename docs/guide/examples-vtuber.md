@@ -10,7 +10,7 @@ other two leave open: Charivo does not decide when the character speaks, so how
 does an app that feeds it from several sources do that? See
 [Architecture — What Charivo Does Not Do](./architecture.md#what-charivo-does-not-do).
 
-It runs a scripted ten-minute livestream on its own. A Live2D character (Haru)
+It runs a scripted ten-minute livestream on its own. Haru, an Iki character,
 opens the show, moves through topics, answers a mock viewer chat, reacts to
 game events, fills quiet moments, and says goodbye. The game events are
 scripted by default; an optional game, a separate loopback process that plays
@@ -89,7 +89,7 @@ in the README for the protocol, the deadline rule and the reasons.
 @charivo/core
 @charivo/llm (remote client) + @charivo/tts (remote and Web Speech players)
 @charivo/avatar
-@charivo/render + @charivo/render-live2d
+@charivo/render + @charivo/render-iki
 @charivo/server (the chat route)
 ```
 

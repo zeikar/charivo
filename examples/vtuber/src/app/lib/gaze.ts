@@ -164,9 +164,9 @@ interface Point {
   y: number;
 }
 
-// The head and body turn with the eyes, so the far side of the picture is not
-// a full turn; but the idle motion sways the head too, and much less than this
-// is lost in it.
+// Short of a full turn, so the far side of the picture does not pin her eyes to
+// their corners; the head follows only slightly, so much less than this hardly
+// shows.
 const MAX_TURN = 0.85;
 
 /**

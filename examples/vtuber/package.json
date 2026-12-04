@@ -17,7 +17,7 @@
     "@charivo/core": "workspace:*",
     "@charivo/llm": "workspace:*",
     "@charivo/render": "workspace:*",
-    "@charivo/render-live2d": "workspace:*",
+    "@charivo/render-iki": "workspace:*",
     "@charivo/server": "workspace:*",
     "@charivo/tts": "workspace:*",
     "next": "15.5.9",
