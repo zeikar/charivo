@@ -197,7 +197,7 @@ export function rankMoments({
             SCORE_GUESS + SCORE_GUESS_PER_RISK * move.risk,
             "normal",
             text,
-            "happy",
+            "relieved",
           ),
         );
       } else if (event.cascade >= BIG_CASCADE_CELLS) {
@@ -237,7 +237,7 @@ export function guessPendingDraft(): NotifyDraft {
     urgency: "normal",
     ttlMs: GUESS_PENDING_TTL_MS,
     text: "You see no safe cell and must guess.",
-    affectHint: "surprised",
+    affectHint: "nervous",
     speak: false,
   };
 }

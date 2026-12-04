@@ -270,7 +270,7 @@ describe("rankMoments", () => {
     const [result] = rankMoments(moment([opened(23)], guess));
     expect(result.draft).toMatchObject({
       urgency: "normal",
-      affectHint: "happy",
+      affectHint: "relieved",
     });
     expect(result.draft.text).toBe(
       "You saw no safe cell and took D4 over E4 on a coin flip (corners feel lucky): safe, and it opened 23 cells.",
@@ -304,7 +304,7 @@ describe("guessPendingDraft", () => {
     const draft = guessPendingDraft();
     expect(draft).toMatchObject({
       speak: false,
-      affectHint: "surprised",
+      affectHint: "nervous",
       ttlMs: 3_000,
       // What she sees, not what the board allows: a lower skill may have
       // missed a provable cell.

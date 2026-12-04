@@ -334,8 +334,11 @@ line that waits too long is dropped as stale. Both processes run on one machine,
 so `sentAt` and the browser's clock are the same clock.
 
 **The affect map.** The game sends a semantic label (`happy`, `surprised`, `sad`,
-`angry`) and `HARU_AFFECT_MAP` in `src/app/lib/character.ts` maps it to a face
-through `charivo.setAffectMap()`. The game never names an expression id and
+`angry`, `nervous`, `relieved`) and `HARU_AFFECT_MAP` in
+`src/app/lib/character.ts` maps it to a face, and a big moment to a motion too
+(a win's laugh bounces, a boom droops), through `charivo.setAffectMap()`. The
+guess's face-only reflex is `nervous`, and a guess that comes up safe is
+`relieved`. The game never names an expression id and
 never sends `avatar:*`. An unmapped label resolves to nothing and only the line
 is queued.
 

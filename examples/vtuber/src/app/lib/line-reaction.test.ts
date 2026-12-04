@@ -113,6 +113,8 @@ describe("reactionForHint", () => {
     ["happy", 0.5, undefined],
     ["happy", 0.9, /excited/],
     ["surprised", 0.9, undefined],
+    ["nervous", 0.5, undefined],
+    ["relieved", 0.5, undefined],
   ] as const)(
     "shows %s at %d and says it in its face's style",
     (affect, intensity, style) => {
@@ -132,6 +134,16 @@ it("names only faces the model has", () => {
     ...VOICED.map(([id]) => id),
   ];
   expect(CATALOG.expressions).toEqual(expect.arrayContaining(named));
+});
+
+it("names only motions the model has", () => {
+  const groups = Object.values(HARU_AFFECT_MAP).flatMap((faces) =>
+    (Array.isArray(faces) ? faces : [faces]).flatMap((f) =>
+      f.motion ? [f.motion.group] : [],
+    ),
+  );
+  expect(groups.length).toBeGreaterThan(0);
+  expect(Object.keys(CATALOG.motions)).toEqual(expect.arrayContaining(groups));
 });
 
 it("leaves a hint the map does not show to the classifier", () => {
