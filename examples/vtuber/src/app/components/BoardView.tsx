@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { cellLabel, DIFFICULTIES } from "../../game/minesweeper/board";
 import type { GameBoardFrame } from "../../game/protocol";
 
-const STATUS_LABELS: Record<GameBoardFrame["status"], string> = {
+export const STATUS_LABELS: Record<GameBoardFrame["status"], string> = {
   playing: "Playing",
   won: "Won",
   lost: "Lost",
@@ -32,9 +32,9 @@ const NUMBER_TONES = [
 
 // Hidden and flagged cells look raised; open cells are flat.
 const RAISED =
-  "bg-gray-200 shadow-[inset_1.5px_1.5px_0_rgba(255,255,255,0.9),inset_-1.5px_-1.5px_0_rgba(0,0,0,0.13)]";
+  "bg-(--cell-hidden) shadow-[inset_1.5px_1.5px_0_rgba(255,255,255,0.9),inset_-1.5px_-1.5px_0_rgba(0,0,0,0.13)]";
 
-function difficultyName({ cols, rows, mines }: GameBoardFrame): string {
+export function difficultyName({ cols, rows, mines }: GameBoardFrame): string {
   for (const [name, config] of Object.entries(DIFFICULTIES)) {
     if (
       config.cols === cols &&
@@ -47,7 +47,7 @@ function difficultyName({ cols, rows, mines }: GameBoardFrame): string {
   return `${cols}x${rows}`;
 }
 
-function describeMines(board: GameBoardFrame): string {
+export function describeMines(board: GameBoardFrame): string {
   // A lost board shows every mine, flagged or not, so its flags are gone.
   if (board.status === "lost") return `${board.mines} mines`;
   let flags = 0;
@@ -99,7 +99,7 @@ function Cell({ cell, pending }: { cell: string; pending: boolean }) {
     look = "bg-red-100";
     content = <Mine />;
   } else {
-    look = `bg-white font-bold ${NUMBER_TONES[Number(cell)]}`;
+    look = `bg-(--cell-open) font-bold ${NUMBER_TONES[Number(cell)]}`;
     content = cell === "0" ? null : cell;
   }
   return (
@@ -111,20 +111,26 @@ function Cell({ cell, pending }: { cell: string; pending: boolean }) {
         // A ring plus a target dot: the shape marks the cell without colour.
         <span
           aria-hidden
-          className="absolute inset-0 z-10 flex items-center justify-center rounded-[3px] ring-[3px] ring-inset ring-blue-600"
+          className="absolute inset-0 z-10 flex items-center justify-center rounded-[3px] shadow-(--pick-shadow) ring-[3px] ring-inset ring-(--pick)"
         >
-          <span className="h-[32%] w-[32%] rounded-full border-2 border-blue-600 bg-white" />
+          <span className="h-[32%] w-[32%] rounded-full border-2 border-(--pick) bg-(--pick-dot)" />
         </span>
       )}
     </div>
   );
 }
 
+const CELL_COLORS = {
+  "--cell-hidden": "#e5e7eb",
+  "--cell-open": "#ffffff",
+  "--pick": "#2563eb",
+  "--pick-dot": "#ffffff",
+  // Not `none`, which would void the ring it shares a box-shadow with.
+  "--pick-shadow": "0 0 #0000",
+} as CSSProperties;
+
 function Board({ board }: { board: GameBoardFrame }) {
   const { cols, rows } = board;
-  const colIndexes = Array.from({ length: cols }, (_, col) => col);
-  const rowIndexes = Array.from({ length: rows }, (_, row) => row);
-  const columns = `repeat(${cols}, minmax(0, 1fr))`;
   // A cell is at most 3rem on a small board and 2.25rem on a large one; below
   // that it shrinks with the card.
   const cellMax = cols <= 9 ? 3 : 2.25;
@@ -134,17 +140,40 @@ function Board({ board }: { board: GameBoardFrame }) {
   const boardStyle = {
     "--board-max": `calc(1.5rem + ${cols * cellMax}rem + ${cols + 1}px)`,
     "--board-fit": `calc((max(20rem, min(62vh, 36rem)) - 6.5rem) * ${cols / rows} + 1.5rem)`,
+    ...CELL_COLORS,
   } as CSSProperties;
-  // About 60% of a cell's width, from the cells' container width.
-  const cellFont: CSSProperties = {
-    fontSize: `min(${cellMax * 0.55}rem, ${60 / cols}cqw)`,
-  };
-
   return (
-    <div
-      className="mx-auto grid w-full max-w-(--board-max) grid-cols-[1.125rem_minmax(0,1fr)] text-[11px] font-medium text-gray-500 sm:grid-cols-[1.5rem_minmax(0,1fr)] sm:text-xs xl:max-w-[min(var(--board-max),var(--board-fit))]"
+    <BoardGrid
+      board={board}
+      // About 60% of a cell's width, from the cells' container width.
+      cellFontSize={`min(${cellMax * 0.55}rem, ${60 / cols}cqw)`}
+      className="mx-auto w-full max-w-(--board-max) grid-cols-[1.125rem_minmax(0,1fr)] text-[11px] text-gray-500 sm:grid-cols-[1.5rem_minmax(0,1fr)] sm:text-xs xl:max-w-[min(var(--board-max),var(--board-fit))]"
       style={boardStyle}
-    >
+    />
+  );
+}
+
+/**
+ * The labelled cells. The caller sizes them and sets the colour variables the
+ * cells read (`CELL_COLORS` lists them).
+ */
+export function BoardGrid({
+  board,
+  cellFontSize,
+  className,
+  style,
+}: {
+  board: GameBoardFrame;
+  cellFontSize: string;
+  className: string;
+  style?: CSSProperties;
+}) {
+  const { cols, rows } = board;
+  const colIndexes = Array.from({ length: cols }, (_, col) => col);
+  const rowIndexes = Array.from({ length: rows }, (_, row) => row);
+  const columns = `repeat(${cols}, minmax(0, 1fr))`;
+  return (
+    <div className={`grid font-medium ${className}`} style={style}>
       {/* The labels repeat what each cell's name says, so they are hidden from
           assistive technology. */}
       <span aria-hidden />
@@ -171,9 +200,10 @@ function Board({ board }: { board: GameBoardFrame }) {
       <div className="@container min-w-0">
         <div
           role="group"
+          data-gaze="board"
           aria-label={`Board, ${cols} columns by ${rows} rows`}
           className="grid gap-px overflow-hidden rounded-md border border-gray-300 bg-gray-300"
-          style={{ ...cellFont, gridTemplateColumns: columns }}
+          style={{ fontSize: cellFontSize, gridTemplateColumns: columns }}
         >
           {rowIndexes.map((row) =>
             colIndexes.map((col) => {
@@ -185,6 +215,7 @@ function Board({ board }: { board: GameBoardFrame }) {
                   key={label}
                   role="img"
                   aria-label={`${label} ${describeCell(cell)}${pending ? ", next pick" : ""}`}
+                  data-cell={label}
                 >
                   <Cell cell={cell} pending={pending} />
                 </div>

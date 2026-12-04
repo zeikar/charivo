@@ -3,35 +3,65 @@
 import { useRef } from "react";
 
 import { BoardView } from "./components/BoardView";
+import { BroadcastView } from "./components/BroadcastView";
 import { ChatPanel } from "./components/ChatPanel";
 import { DirectorPanel } from "./components/DirectorPanel";
 import { ShowBar } from "./components/ShowBar";
 import { Stage } from "./components/Stage";
 import { useBoardAutoplay } from "./hooks/useBoardAutoplay";
+import { useBroadcastView } from "./hooks/useBroadcastView";
+import { useGaze } from "./hooks/useGaze";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
+import { broadcastScene } from "./lib/broadcast-scene";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const game = useGameLink();
   const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
   useBoardAutoplay({ show, game });
+  useGaze({ show, board: game.board, stageRef: canvasContainerRef });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
+  const { broadcast, enter, exit } = useBroadcastView();
+  const scene = broadcast
+    ? broadcastScene(game.board !== null, show.snapshot, show.plan)
+    : null;
 
+  // Everything but the stage goes inert in the broadcast view, which covers it.
+  // It all stays mounted: the stage holds the canvas, the chat its draft.
   return (
-    <div className="min-h-[100dvh] bg-white">
-      <ShowBar
-        status={show.status}
-        snapshot={show.snapshot}
-        plan={show.plan}
-        lifecycle={show.lifecycle}
-        canStart={canStart}
-        canStop={canStop}
-        onStart={() => void show.startShow()}
-        onStop={() => void show.stopShow()}
-      />
+    <div
+      className={
+        broadcast ? "h-[100dvh] overflow-hidden" : "min-h-[100dvh] bg-white"
+      }
+    >
+      {scene && (
+        <BroadcastView
+          scene={scene}
+          board={game.board}
+          snapshot={show.snapshot}
+          plan={show.plan}
+          log={show.log}
+          caption={show.caption}
+          onExit={exit}
+        />
+      )}
+
+      <div inert={broadcast} className="contents">
+        <ShowBar
+          status={show.status}
+          snapshot={show.snapshot}
+          plan={show.plan}
+          lifecycle={show.lifecycle}
+          canStart={canStart}
+          canStop={canStop}
+          onStart={() => void show.startShow()}
+          onStop={() => void show.stopShow()}
+          onBroadcast={enter}
+        />
+      </div>
 
       {/* DOM order is the narrow-screen order: stage, board, chat, director. */}
       {/* From lg up, the first row fits the stage and board, and the second
@@ -46,22 +76,30 @@ export default function Home() {
             needsReload={show.needsReload}
             error={show.error}
             snapshot={show.snapshot}
+            broadcastScene={scene}
           />
-          <BoardView board={game.board} />
+          <div inert={broadcast} className="contents">
+            <BoardView board={game.board} />
+          </div>
         </div>
 
-        <ChatPanel log={show.log} canSend={canStop} onSend={show.submitChat} />
-
-        <DirectorPanel
-          snapshot={show.snapshot}
-          log={show.log}
-          plan={show.plan}
-          scriptedViewers={show.scriptedViewers}
-          scriptedGameEvents={show.scriptedGameEvents}
-          onScriptedViewersChange={show.setScriptedViewers}
-          onScriptedGameEventsChange={show.setScriptedGameEvents}
-          game={game}
-        />
+        <div inert={broadcast} className="contents">
+          <ChatPanel
+            log={show.log}
+            canSend={canStop}
+            onSend={show.submitChat}
+          />
+          <DirectorPanel
+            snapshot={show.snapshot}
+            log={show.log}
+            plan={show.plan}
+            scriptedViewers={show.scriptedViewers}
+            scriptedGameEvents={show.scriptedGameEvents}
+            onScriptedViewersChange={show.setScriptedViewers}
+            onScriptedGameEventsChange={show.setScriptedGameEvents}
+            game={game}
+          />
+        </div>
       </main>
     </div>
   );

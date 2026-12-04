@@ -33,7 +33,9 @@ function view(overrides: Partial<PolicyView> = {}): PolicyView {
     now: NOW,
     lineId: "line-1",
     inFlightSource: null,
+    inFlightAgent: null,
     pending: { chat: 0, agent: 0, idle: 0, segment: 0 },
+    overtakable: new Map(),
     earliestStartAt: -Infinity,
     lastChatAt: new Map(),
     lastAgentAt: new Map(),
@@ -482,6 +484,68 @@ describe("decide: agent events", () => {
         text: "The boss fight started.",
         respond: "must",
       });
+    });
+
+    it("is not refused for a queue full of its agent's lines it drops", () => {
+      const full = {
+        pending: pending({ agent: config.maxPendingAgent }),
+        overtakable: new Map([["game", 1]]),
+      };
+      expect(decide(high, view(full), config).kind).toBe("enqueue");
+      expect(decide(agent({ priority: "normal" }), view(full), config)).toEqual(
+        { kind: "ignore", reason: "queue-full" },
+      );
+      expect(
+        decide(
+          high,
+          view({ ...full, overtakable: new Map([["news", 1]]) }),
+          config,
+        ),
+      ).toEqual({ kind: "ignore", reason: "queue-full" });
+    });
+
+    it("cuts a line about the same agent's earlier news", () => {
+      const decision = decide(
+        high,
+        view({ inFlightSource: "agent", inFlightAgent: "game" }),
+        config,
+      );
+
+      expect(decision.kind).toBe("interrupt");
+    });
+
+    it("waits for a line about another agent's news", () => {
+      expect(
+        decide(
+          high,
+          view({ inFlightSource: "agent", inFlightAgent: "weather" }),
+          config,
+        ).kind,
+      ).toBe("enqueue");
+    });
+
+    it("keeps the interrupt cooldown for the same agent's line", () => {
+      expect(
+        decide(
+          high,
+          view({
+            inFlightSource: "agent",
+            inFlightAgent: "game",
+            lastInterruptAt: NOW - config.interruptCooldownMs + 1,
+          }),
+          config,
+        ).kind,
+      ).toBe("enqueue");
+    });
+
+    it("does not cut the same agent's line for a normal event", () => {
+      expect(
+        decide(
+          agent({ priority: "normal" }),
+          view({ inFlightSource: "agent", inFlightAgent: "game" }),
+          config,
+        ).kind,
+      ).toBe("enqueue");
     });
 
     it.each<LineSource | null>(["segment", "chat", "agent", null])(

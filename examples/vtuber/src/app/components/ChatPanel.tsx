@@ -16,6 +16,7 @@ import {
   type ShowLog,
   type TranscriptItem,
 } from "../lib/show-log";
+import { viewerColor } from "../lib/viewer-color";
 import { FOCUS_RING } from "./focus-ring";
 
 const FIELD =
@@ -31,13 +32,6 @@ const VIEWER_COLORS = [
 ];
 
 const DEFAULT_VIEWER = "guest";
-
-// The same viewer keeps the same color across messages and shows.
-function viewerColor(viewer: string): string {
-  let hash = 0;
-  for (const char of viewer) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-  return VIEWER_COLORS[Math.abs(hash) % VIEWER_COLORS.length];
-}
 
 function decisionStyle(item: Extract<TranscriptItem, { kind: "viewer" }>) {
   if (item.decision.kind === "ignore") return "bg-gray-100 text-gray-500";
@@ -133,6 +127,7 @@ export function ChatPanel({ log, canSend, onSend }: ChatPanelProps) {
   return (
     <section
       aria-label="Stream chat"
+      data-gaze="chat"
       className="flex h-[28rem] min-w-0 flex-col rounded-xl border border-gray-200 bg-white lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-[calc(100dvh-6rem)] lg:self-start"
     >
       <h2 className="border-b border-gray-200 px-4 py-3 text-base font-semibold text-gray-900">
@@ -169,7 +164,7 @@ export function ChatPanel({ log, canSend, onSend }: ChatPanelProps) {
                 {item.kind === "viewer" ? (
                   <>
                     <span
-                      className={`mr-2 font-semibold ${viewerColor(item.viewer)}`}
+                      className={`mr-2 font-semibold ${viewerColor(item.viewer, VIEWER_COLORS)}`}
                     >
                       {item.viewer}
                     </span>

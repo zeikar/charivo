@@ -49,11 +49,12 @@ const SLOW_PERIOD_MS = 37_300;
 const SATURATED_PERIOD_MS = 6_000;
 const HOLD_MS = DEFAULT_OUTBOX_TIMING.guessHoldMaxMs;
 
-// 3.8 s before the line is spoken (the reply's median 2.2 s and its
-// classification's 1.6 s, measured in a show on gpt-5.6-terra), then 3-8 s of
-// audio, varied by line.
+// 2.7 s before a game line is spoken (the reply's median 2.2 s on
+// gpt-5.6-terra and the local voice's first audio; a game line skips the
+// classification), then 9-14 s of audio, varied by line: what a live show
+// measured on 2026-12-04.
 function lineDurationMs(index: number): number {
-  return 3_800 + 3_000 + ((index * 2_300) % 5_000);
+  return 2_700 + 9_000 + ((index * 2_300) % 5_000);
 }
 
 // Every third guess is a boom. Each cell is distinct, so a result's text
@@ -168,6 +169,10 @@ interface Tally {
   sent: number;
   spoken: number;
   stale: number;
+  /** Dropped for a newer urgent result: a boom over a queued safe result. */
+  superseded: number;
+  /** From the Director's decision to the line's start, slowest first. */
+  waitsMs: number[];
   ignored: Partial<Record<IgnoreReason, number>>;
 }
 
@@ -177,8 +182,24 @@ function tally(
   log: readonly DirectorLogEntry[],
 ) {
   const out = {
-    safe: { offered: 0, sent: 0, spoken: 0, stale: 0, ignored: {} } as Tally,
-    boom: { offered: 0, sent: 0, spoken: 0, stale: 0, ignored: {} } as Tally,
+    safe: {
+      offered: 0,
+      sent: 0,
+      spoken: 0,
+      stale: 0,
+      superseded: 0,
+      waitsMs: [],
+      ignored: {},
+    } as Tally,
+    boom: {
+      offered: 0,
+      sent: 0,
+      spoken: 0,
+      stale: 0,
+      superseded: 0,
+      waitsMs: [],
+      ignored: {},
+    } as Tally,
   };
   for (const result of results) {
     const t = result.boom ? out.boom : out.safe;
@@ -200,12 +221,16 @@ function tally(
       continue;
     }
     const { id } = decision.decision.line;
-    if (log.some((e) => e.kind === "line-start" && e.line.id === id)) {
+    const start = log.find((e) => e.kind === "line-start" && e.line.id === id);
+    const drop = log.find((e) => e.kind === "line-dropped" && e.line.id === id);
+    if (start) {
       t.spoken++;
-    } else if (log.some((e) => e.kind === "line-dropped" && e.line.id === id)) {
-      t.stale++;
+      t.waitsMs.push(start.at - decision.at);
+    } else if (drop?.kind === "line-dropped") {
+      t[drop.reason]++;
     }
   }
+  for (const t of [out.safe, out.boom]) t.waitsMs.sort((a, b) => b - a);
   return out;
 }
 
@@ -258,23 +283,27 @@ describe("guess timing against the show's Director", () => {
   it("speaks every result when guesses are 37.3 s apart", async () => {
     const { tally, ignored } = await simulate(SLOW_PERIOD_MS);
     expect(ignored).toEqual([]);
-    expect(tally).toEqual({
-      safe: { offered: 60, sent: 60, spoken: 60, stale: 0, ignored: {} },
-      boom: { offered: 30, sent: 30, spoken: 30, stale: 0, ignored: {} },
+    expect(tally).toMatchObject({
+      safe: { offered: 60, sent: 60, spoken: 60, stale: 0, superseded: 0 },
+      boom: { offered: 30, sent: 30, spoken: 30, stale: 0, superseded: 0 },
     });
+    // A boom cuts the line about the previous guess and starts at once.
+    expect(tally.boom.waitsMs[0]).toBe(0);
   });
 
   it("speaks every boom and refuses no result for timing when guesses are 6 s apart", async () => {
     const { tally, ignored } = await simulate(SATURATED_PERIOD_MS);
     expect(ignored).not.toContain("source-cooldown");
     expect(ignored).not.toContain("expired");
-    // Measured on the first run and pinned. A safe result offered inside the
-    // spoken gap is held, and is dropped when a boom is sent first or another
-    // result is already held, so 29 of 60 are never sent. 4 of the 31 sent are
-    // dropped as stale, waiting behind slow lines; none is refused as queue-full.
-    expect(tally).toEqual({
-      safe: { offered: 60, sent: 31, spoken: 27, stale: 4, ignored: {} },
-      boom: { offered: 30, sent: 30, spoken: 30, stale: 0, ignored: {} },
+    // Measured and pinned. A safe result offered inside the spoken gap is
+    // held, and is dropped when a boom is sent first or another result is
+    // already held, so 29 of 60 are never sent. Of the 31 sent, one is dropped
+    // for the boom that followed it; none goes stale or is refused.
+    expect(tally).toMatchObject({
+      safe: { offered: 60, sent: 31, spoken: 30, stale: 0, superseded: 1 },
+      boom: { offered: 30, sent: 30, spoken: 30, stale: 0, superseded: 0 },
     });
+    expect(tally.boom.waitsMs[0]).toBe(0);
+    expect(ignored).toEqual([]);
   });
 });

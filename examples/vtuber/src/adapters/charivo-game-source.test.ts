@@ -558,6 +558,27 @@ describe("the line a notify becomes", () => {
     expect(reports).toEqual([]);
   });
 
+  it("tells onHint the hint of each event it emits, by the event's text", () => {
+    const stage = setup();
+    const hints: unknown[] = [];
+    const source = createCharivoGameSource({
+      feed: stage.hand.feed,
+      brain: stage.brain,
+      body: stage.charivo,
+      report: () => {},
+      onHint: (text, hint) => hints.push([text, hint]),
+    });
+    source.start(() => {});
+
+    stage.hand.deliver(notify({ urgency: "high", affectHint: "sad" }));
+    stage.hand.deliver(notify({ affectHint: undefined }));
+    stage.hand.deliver(notify({ speak: false }));
+
+    expect(hints).toEqual([
+      ["A boss appeared on level one", { affect: "sad", intensity: 0.9 }],
+    ]);
+  });
+
   it("does nothing before start() or after stop()", async () => {
     const stage = setup();
     const submit = vi.spyOn(stage.brain, "submit");

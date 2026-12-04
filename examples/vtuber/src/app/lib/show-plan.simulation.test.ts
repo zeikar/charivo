@@ -97,17 +97,20 @@ const NEXT_LINE_WITHIN_MS = 30_000;
 // Cues and chat answers can come first, so allow several lines.
 const IDLE_LINE_WITHIN_MS = 90_000;
 
-// Show pacing only: the spacing between line starts. Nothing here counts or
-// bounds provider requests. The floors bind in the instant and failing runs;
+// Show pacing only: the spacing between line starts, except after a cut.
+// Nothing here counts or bounds provider requests. The floors bind in the instant and failing runs;
 // realistic lines outlast the minimum interval, so there they hold with room.
 function expectShowPacing(port: FakePort): void {
   expect(port.calls.length).toBeGreaterThan(1);
   for (let i = 1; i < port.calls.length; i++) {
     const previous = port.calls[i - 1];
     const gap = port.calls[i].startedAt - previous.startedAt;
-    expect(gap, `gap before line ${i + 1}`).toBeGreaterThanOrEqual(
-      minLineIntervalMs,
-    );
+    // The line a cut was made for starts once the cut has settled.
+    if (previous.result?.status !== "cancelled") {
+      expect(gap, `gap before line ${i + 1}`).toBeGreaterThanOrEqual(
+        minLineIntervalMs,
+      );
+    }
     if (previous.result?.status === "failed") {
       expect(gap, `gap after failed line ${i}`).toBeGreaterThanOrEqual(
         failedLineBackoffMs,

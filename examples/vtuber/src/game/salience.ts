@@ -14,7 +14,11 @@ import type { PlayerDecision } from "./player.ts";
 import { GAME_MAX_TEXT_LENGTH } from "./protocol.ts";
 import type { GameNotifyMessage } from "./protocol.ts";
 
-/** Above the Director's line interval and failure backoff, so admission never drops a spoken result. */
+/**
+ * Above the Director's line interval and failure backoff, so admission never
+ * refuses a spoken result. A result can still go stale in the queue behind a
+ * long line it may not cut, such as an answer to a viewer.
+ */
 export const SPOKEN_TTL_MS = 20_000;
 export const BIG_CASCADE_CELLS = 15;
 /** The near win fires when a move leaves this many safe cells or fewer. */
@@ -165,7 +169,9 @@ export function rankMoments({
           ? `${base}, ending on ${guessPart(opened, move, withReason)}.`
           : `${base}.`;
       });
-      out.push(spoken(SCORE_WIN, "normal", text, "happy"));
+      // Urgent like the boom: the board is over, so it cuts her talk about the
+      // board, which would otherwise announce the win before this line does.
+      out.push(spoken(SCORE_WIN, "high", text, "happy"));
     } else if (event.type === "opened") {
       if (move.kind === "opening") {
         out.push(

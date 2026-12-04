@@ -4,7 +4,7 @@
 
 import { createIdleTimer } from "./idle-timer";
 import { findCueLeak } from "./line-input";
-import { decide, type PolicyView } from "./policy";
+import { decide, PRIORITY, type PolicyView } from "./policy";
 import { createSegmentScheduler } from "./segment-scheduler";
 import { createSpeechQueue } from "./speech-queue";
 import type {
@@ -55,6 +55,7 @@ export interface Director {
 }
 
 const MAX_PUBLISH_PASSES = 100;
+const URGENT = PRIORITY.urgent;
 
 export function createDirector({
   port,
@@ -92,6 +93,10 @@ export function createDirector({
   let lastInterruptAt: number | null = null;
   let lastStartAt: number | null = null;
   let lastLineFailed = false;
+  // Set by an interrupt: the line it queued is the reason for the cut, so it
+  // starts once the cut has settled rather than a line interval after the line
+  // it cut started. Cleared by the next start.
+  let paceWaived = false;
   // The only timer that starts a line; never more than one is pending.
   let startTimer: ReturnType<typeof setTimeout> | null = null;
   const counters: DirectorCounters = {
@@ -114,7 +119,9 @@ export function createDirector({
       now,
       lineId: `line-${nextLineNumber}`,
       inFlightSource: inFlight?.source ?? null,
+      inFlightAgent: agentOf(inFlight),
       pending: queue.pendingCounts(now),
+      overtakable: overtakable(now),
       earliestStartAt: earliestStart(),
       lastChatAt,
       lastAgentAt,
@@ -157,6 +164,18 @@ export function createDirector({
         break;
       case "agent":
         lastAgentAt.set(event.source, now);
+        if (event.priority === "high") {
+          // The agent's queued news is older than this and would follow it as
+          // if it were still current.
+          const agent = agentOf(decision.line);
+          for (const line of queue.removeWhere(
+            (queued) =>
+              agentOf(queued) === agent &&
+              queued.priority < decision.line.priority,
+          )) {
+            log({ kind: "line-dropped", at: now, line, reason: "superseded" });
+          }
+        }
         break;
       case "segment":
         // Filler was about the old segment; the new cue replaces it.
@@ -174,6 +193,7 @@ export function createDirector({
       // Set at decision time so a second urgent event cannot cut the same
       // filler.
       lastInterruptAt = now;
+      paceWaived = true;
     }
   }
 
@@ -216,7 +236,7 @@ export function createDirector({
   // failed line the wait is the longer of the interval and the backoff, which
   // eases off a provider that is failing; a completed line resets it.
   function earliestStart(): number {
-    if (lastStartAt === null) return -Infinity;
+    if (lastStartAt === null || paceWaived) return -Infinity;
     const gap = lastLineFailed
       ? Math.max(config.minLineIntervalMs, config.failedLineBackoffMs)
       : config.minLineIntervalMs;
@@ -230,6 +250,7 @@ export function createDirector({
     // This start consumed the backoff; only the new line's result may set it
     // again, or the policy would apply it a second time to a line in flight.
     lastLineFailed = false;
+    paceWaived = false;
     log({ kind: "line-start", at: now, line });
     // The port should always resolve, but it is app code: a throw or a
     // rejection must not leave this line in flight forever, so either one
@@ -321,6 +342,24 @@ export function createDirector({
       for (const source of allSources) source.stop();
     }
     publish();
+  }
+
+  // What PolicyView.overtakable counts: fresh agent lines below urgent, which
+  // is every agent line but the urgent ones (agent ranks stop at urgent).
+  function overtakable(now: number): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const line of queue.snapshot()) {
+      const agent = agentOf(line);
+      const fresh = line.expiresAt === undefined || line.expiresAt >= now;
+      if (agent !== null && fresh && line.priority < URGENT) {
+        counts.set(agent, (counts.get(agent) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  function agentOf(line: Line | null): string | null {
+    return line?.input.kind === "event" ? line.input.source : null;
   }
 
   function messageOf(error: unknown): string {

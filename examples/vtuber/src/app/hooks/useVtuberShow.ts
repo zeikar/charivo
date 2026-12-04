@@ -14,6 +14,8 @@ import {
   type BuiltInTTSManager,
   type Charivo,
   type ConversationBrain,
+  type GazeCoordinates,
+  type ReactionHandle,
   type RenderManager,
 } from "@charivo/core";
 import { createLLMAvatarClassifier } from "@charivo/avatar";
@@ -37,13 +39,13 @@ import {
   HARU_AFFECT_MAP,
   HARU_CHARACTER,
   HARU_EXPRESSION_DESCRIPTIONS,
-  HARU_GAZE_ORIGIN,
   HARU_MODEL_PATH,
   HARU_MOTION_DESCRIPTIONS,
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
-import { createLineReaction } from "../lib/line-reaction";
+import { createLineHints, type LineHints } from "../lib/line-hints";
+import { createLineReaction, reactionForHint } from "../lib/line-reaction";
 import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
 import {
@@ -65,6 +67,7 @@ interface Session {
   body: Charivo;
   tts: BuiltInTTSManager;
   port: CharivoCascadePort;
+  hints: LineHints;
 }
 
 export interface VtuberShow {
@@ -86,6 +89,8 @@ export interface VtuberShow {
   setScriptedGameEvents(enabled: boolean): void;
   startShow(): Promise<void>;
   stopShow(): Promise<void>;
+  /** Turns Haru's gaze until the next call; null gives it up. */
+  look(gaze: GazeCoordinates | null): void;
   /** Dropped unless a show is running. */
   submitChat(message: {
     viewer: string;
@@ -211,20 +216,14 @@ export function useVtuberShow({
         if (disposed) return;
 
         const renderer = createLive2DRenderer({ canvas });
-        renderManager = createRenderManager(renderer, {
-          canvas,
-          mouseTracking: "document",
-        });
+        // No canvas option, so no mouse: the show decides where she looks.
+        renderManager = createRenderManager(renderer);
         await renderManager.initialize();
         await renderManager.loadModel(HARU_MODEL_PATH);
         if (disposed) {
           await destroyOrphanRenderManager();
           return;
         }
-
-        // The renderer holds the origin across loads, so it is set after the
-        // model is in, as examples/web does.
-        renderer.setGazeOrigin(HARU_GAZE_ORIGIN);
 
         const catalog: AvatarControlCatalog = {
           expressions: renderer.getAvailableExpressions(),
@@ -240,20 +239,25 @@ export function useVtuberShow({
           createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
         );
-        // Withholds a reply that repeats a cue, and gives any other its face,
-        // motion and voice style from a request of its own before it is spoken.
-        const brain = createCascadeBrain(llm, {
-          review: createReplyReview(
-            createLineReaction(
-              createLLMAvatarClassifier(
-                createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
-              ),
-              catalog,
-              (reactionError) => {
-                console.error("[avatar] classification failed:", reactionError);
-              },
-            ),
+        const lineHints = createLineHints();
+        const classify = createLineReaction(
+          createLLMAvatarClassifier(
+            createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           ),
+          catalog,
+          (reactionError) => {
+            console.error("[avatar] classification failed:", reactionError);
+          },
+        );
+        // Withholds a reply that repeats a cue, and gives any other its face,
+        // motion and voice style before it is spoken: a game event's from the
+        // game's own hint, anything else's from a request of its own.
+        const brain = createCascadeBrain(llm, {
+          review: createReplyReview((text) => {
+            const hint = lineHints.current();
+            const fromHint = hint && reactionForHint(hint, HARU_AFFECT_MAP);
+            return fromHint ? Promise.resolve(fromHint) : classify(text);
+          }),
         });
 
         const ttsPlayer = await ttsPlayerReady;
@@ -274,7 +278,14 @@ export function useVtuberShow({
         });
         instance.setAffectMap(HARU_AFFECT_MAP);
         charivo = instance;
-        port = createCharivoCascadePort(brain);
+        const cascadePort = createCharivoCascadePort(brain);
+        port = {
+          ...cascadePort,
+          speak(input) {
+            lineHints.start(input);
+            return cascadePort.speak(input);
+          },
+        };
 
         instance.on("tts:audio:start", () => {
           if (!disposed) setAudioActive(true);
@@ -300,7 +311,13 @@ export function useVtuberShow({
           console.log("[avatar] motion selected:", `${group}[${index}]`);
         });
 
-        sessionRef.current = { brain, body: instance, tts, port };
+        sessionRef.current = {
+          brain,
+          body: instance,
+          tts,
+          port,
+          hints: lineHints,
+        };
         setNeedsReload(false);
         setError(null);
         setPortReady(true);
@@ -405,6 +422,7 @@ export function useVtuberShow({
           brain: session.brain,
           body: session.body,
           report: game.report,
+          onHint: session.hints.remember,
         }),
       ],
     });
@@ -448,6 +466,23 @@ export function useVtuberShow({
     [],
   );
 
+  const gazeRef = useRef<ReactionHandle | null>(null);
+  const look = useCallback((gaze: GazeCoordinates | null) => {
+    const body = sessionRef.current?.body;
+    if (!gaze || !body) {
+      gazeRef.current?.release();
+      gazeRef.current = null;
+      return;
+    }
+    // Ambient: any other claim on the gaze is about something that happened.
+    gazeRef.current = body.react({
+      source: "show-gaze",
+      gaze,
+      hold: "until-release",
+      priority: "ambient",
+    });
+  }, []);
+
   let status: CharacterStatus = "idle";
   if (audioActive) status = "speaking";
   else if (snapshot?.status === "failed") status = "failed";
@@ -469,6 +504,7 @@ export function useVtuberShow({
     setScriptedGameEvents,
     startShow,
     stopShow,
+    look,
     submitChat,
   };
 }

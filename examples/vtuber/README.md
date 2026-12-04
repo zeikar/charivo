@@ -72,6 +72,14 @@ Open `http://127.0.0.1:3002`, wait for the stage to load, and press **Start**.
 The Start click is also the user gesture the browser needs before it allows
 speech.
 
+**Broadcast view.** Press **B** (or the button) for the picture viewers see:
+Haru in her room, the chat, her line as a subtitle, and the board while there is
+one, with no controls. **B** or **Esc** comes back. The picture is the largest
+16:9 box that fits the window, with black around it. The show runs in this tab,
+so capture this window in OBS, with the browser full screen or its toolbar
+cropped; the page opened as a browser source would run a second show. Errors and
+the Director show only in the operator view.
+
 **The routes are unauthenticated.** `POST /api/chat` forwards to the
 provider with your key and checks only the shape of the request. That is why
 `dev` and `start` pass `--hostname 127.0.0.1`: `next dev` and `next start`
@@ -224,8 +232,8 @@ run against the real Director spoke 5 of 60 safe results that way. Instead:
    LLM call fits inside the hold and the highlight is always seen.
 3. The reveal happens at the later of the guess start plus the play style's
    hold (2 to 3 s) and the decision plus 1 s.
-4. The result is one self-contained second-person `notify`, for example a boom
-   as `high`. It names the cell and the outcome so the talker needs nothing
+4. The result is one self-contained second-person `notify`; a boom or a win is
+   `high`, so it cuts her talk about the board it ends. It names the cell and the outcome so the talker needs nothing
    else.
 
 **Timing.** All of it sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) beside the
@@ -254,8 +262,12 @@ Because the spoken gap is longer than the move cadence, the game itself drops
 most safe results while the gap is closed. A simulation against the real
 Director (`src/app/lib/guess-timing.simulation.test.ts`) found that at a normal
 pace every result is spoken, and with guesses 6 s apart all booms are spoken but
-only 27 of 60 safe results: 29 are never sent and 4 go stale waiting. It allows
-3.8 s for the reply and its classification.
+only 30 of 60 safe results: 29 are never sent and one is dropped for the boom
+after it. In the simulation, which has no chat, every boom's line starts the
+moment the Director takes it; live, a boom still waits behind a viewer's answer
+or a cue, or inside the 15 s interrupt cooldown. The
+simulation allows 2.7 s for the reply and the first audio, then 9 to 14 s of
+speech, as a live show measured.
 
 **Data plane, game to show.** The browser opens `ws://127.0.0.1:3003/events`
 directly (loopback, not relayed: Next's App Router cannot accept a WebSocket
@@ -524,8 +536,20 @@ outside a show took 0.6 to 0.8 s each. The classifier sees only the line: in tho
 run on both models, both read "2 plus 2 is 4, Mika!" as excited. A call that
 fails or passes the limit is logged, and the line goes out in Haru's own style
 with no new face. The classifier is a second remote LLM client to the same
-route, so its requests share the talker's quota. Gaze is not an LLM decision: it follows the mouse
-(`mouseTracking`). The hook logs each decision to the browser console with an
+route, so its requests share the talker's quota. A line about a game event skips
+it: the game's own affect hint (`sad` for a boom) gives the face and the voice
+(`src/app/lib/line-hints.ts`), so that line starts about 1.6 s sooner and its
+face agrees with the reflex.
+
+**Gaze is a rule, not an LLM decision, and not the mouse** (`src/app/lib/gaze.ts`).
+While a show runs she reads the chat as she works out an answer to it and gives
+the answer to the viewers, watches the board in play and the cell she is about to
+pick, splits talk about her play between the board and the viewers, and glances
+at a super chat or a boom. The direction comes from where those are drawn, in
+either view. It is an `ambient` claim through `charivo.react()`, so any other
+gaze wins. Eyes, head and body turn together, on top of the idle motion's sway.
+
+The hook logs each expression and motion to the browser console with an
 `[avatar]` prefix. Only the classifier of the package's
 [Text-Driven Director](../../packages/avatar/README.md#text-driven-director) is
 used.
@@ -555,19 +579,24 @@ reload.
 | --------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | Ending cue                        | -1 (lowest) | never                                                                                                                                              | no                                              |
 | Segment cue                       | 4           | never                                                                                                                                              | no                                              |
-| Super chat, or `high` agent event | 3           | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
+| Super chat, or `high` agent event | 3           | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full, not counting the agent's own lower-priority lines it drops (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
 | Chat, or `normal` agent event     | 2           | empty; agent event past its own deadline; same viewer or source within 10 s; queue full                                                            | chat never; agent at its deadline, at most 30 s |
 | `low` agent event                 | 1           | as `normal`                                                                                                                                        | at its deadline, at most 30 s                   |
 | Idle filler                       | 0           | anything is playing or waiting                                                                                                                     | n/a                                             |
 
 The queue holds at most five chats and three agent events. Equal priorities are
-spoken in arrival order. A super chat or `high` event interrupts only idle
-filler, and only if 15 s have passed since the last interrupt; otherwise it waits
-in the queue. Queued chat is spoken by priority once the current line ends, so a
-segment cue can still go first, and pacing applies. A segment start also
-discards queued idle filler. The ending cue ranks last: once it is accepted, new
-chat and agent events are ignored (`show-ending`), what was already queued is
-spoken first, and the show finishes when the ending line settles.
+spoken in arrival order. A super chat or `high` event interrupts idle filler, a
+`high` agent event also a line about that agent's own earlier event (a boom or a win cuts
+the line about the guess before it), and only if 15 s have passed since the last
+interrupt; otherwise it waits in the queue, behind a viewer's chat or a cue. The
+line an interrupt was for starts as soon as the cut has settled, without the
+line interval. A `high` agent event also drops that agent's lower-priority
+events still queued, logged as `superseded`, so older news is not spoken after
+it. Queued chat is spoken by priority once the current line ends, so a segment
+cue can still go first, and pacing applies. A segment start also discards queued
+idle filler. The ending cue ranks last: once it is accepted, new chat and agent
+events are ignored (`show-ending`), what was already queued is spoken first, and
+the show finishes when the ending line settles.
 
 **Typed inputs.** The brain takes three kinds of input (plus a silent variant of `event`), so no text has to carry
 a tag and the character's prompt needs no protocol (`src/director/line-input.ts`
@@ -792,6 +821,9 @@ still decline a selection at its catalog or debounce checks.
   other failure case was exercised.
 
 ## Credits
+
+`public/broadcast/room.jpg`, the broadcast view's room, was generated with
+OpenAI's image model for this example.
 
 The bundled Live2D model is the property of its creator and is included only to
 demonstrate Charivo:

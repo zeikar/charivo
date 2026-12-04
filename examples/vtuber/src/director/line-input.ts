@@ -28,7 +28,10 @@ export function viewerChatInput(viewer: string, text: string): LineInput {
   };
 }
 
-export function agentEventInput(source: string, text: string): LineInput {
+export function agentEventInput(
+  source: string,
+  text: string,
+): Extract<LineInput, { kind: "event" }> {
   return {
     kind: "event",
     source: sanitize(source, MAX_NAME_LENGTH),

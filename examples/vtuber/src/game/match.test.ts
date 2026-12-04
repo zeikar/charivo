@@ -693,18 +693,15 @@ describe("the end of a board", () => {
     expect(boom?.message.text).toMatch(/^That board is over: /);
   });
 
-  it("ends on the final move while the win's line is still held, then sends it", async () => {
+  it("ends on the final move and sends the win's line with it, past the spoken gap", async () => {
     const { match, frames, ends } = setup({ seed: WIN_WITH_GUESSES });
     await runToEnd(match);
 
     const [end] = ends;
     const winLine = /^That board is over: you won/;
     const sentByEnd = spoken(frames.slice(0, end.sent));
-    // The precondition the seed was chosen for: the gap was closed at the win.
-    expect(sentByEnd.some((n) => winLine.test(n.message.text))).toBe(false);
-    const win = spoken(frames).find((n) => winLine.test(n.message.text));
-    expect(win).toBeDefined();
-    expect(win!.at).toBeGreaterThan(end.at);
+    // The seed closes the spoken gap at the win, which an urgent line ignores.
+    expect(sentByEnd.some((n) => winLine.test(n.message.text))).toBe(true);
   });
 
   it("ignores a cancel after the end", async () => {
