@@ -57,7 +57,8 @@ export interface AffectHint {
 /**
  * The reaction for a line about a game event: the face the game asked for,
  * through the affect map, and the voice that goes with that face. No request,
- * so the line does not wait, and the face cannot contradict the reflex. Null
+ * so the line does not wait, and the face cannot contradict the reflex. No
+ * motion: an entry's motion plays once, with the reflex. Null
  * for a hint the map does not show, which leaves the line to the classifier.
  */
 export function reactionForHint(
@@ -77,8 +78,10 @@ export function reactionForHint(
     }
   }
   if (expressionId === undefined) return null;
+  // The face by id, not the label: the label would resolve the map's motion
+  // again, and the reflex already played it at the event.
   return {
-    affect: { expression: { affect, intensity } },
+    affect: { expression: expressionId },
     instructions: Object.hasOwn(VOICE_STYLES, expressionId)
       ? VOICE_STYLES[expressionId]
       : undefined,

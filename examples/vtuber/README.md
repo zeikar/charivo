@@ -311,7 +311,8 @@ narrower screens.
 
 - `notify`: first a reflex, then a line. The adapter calls `body.react()` (priority
   `reflex`, held 1,500 ms or the time left to the deadline if shorter, expression
-  from the affect hint, intensity from the urgency), then emits an agent event
+  from the affect hint, intensity from the urgency, and the map entry's motion
+  if it has one), then emits an agent event
   that the Director queues, paces, ignores or drops like any other. The reflex
   shows even when the Director ignores the event; it never takes the floor and
   makes no LLM request. With `speak: false` the adapter stops after the reflex
@@ -333,11 +334,14 @@ before it can interrupt idle speech) and the queued line keeps it, so a
 line that waits too long is dropped as stale. Both processes run on one machine,
 so `sentAt` and the browser's clock are the same clock.
 
-**The affect map.** The game sends a semantic label (`happy`, `surprised`, `sad`,
-`angry`) and `HARU_AFFECT_MAP` in `src/app/lib/character.ts` maps it to a face
-through `charivo.setAffectMap()`. The game never names an expression id and
-never sends `avatar:*`. An unmapped label resolves to nothing and only the line
-is queued.
+**The affect map.** The game sends a semantic label (`happy`, `sad`, `nervous`,
+`relieved`) and `HARU_AFFECT_MAP` in `src/app/lib/character.ts` maps it to a
+face, and a big moment to a motion too (a win's laugh bounces, a boom droops),
+through `charivo.setAffectMap()`. The guess's face-only reflex is `nervous`, and
+a guess that comes up safe is `relieved`. The map also names `surprised` and
+`angry`, which the current game does not send. The game never names an
+expression id and never sends `avatar:*`. An unmapped label resolves to nothing
+and only the line is queued.
 
 **The scripted fallback.** The scripted game events emit only while their
 toggle is on and the live game is not connected. Going offline clears the live
@@ -550,7 +554,8 @@ with no new face. The classifier is a second remote LLM client to the same
 route, so its requests share the talker's quota. A line about a game event skips
 it: the game's own affect hint (`sad` for a boom) gives the face and the voice
 (`src/app/lib/line-hints.ts`), so that line starts about 1.6 s sooner and its
-face agrees with the reflex.
+face agrees with the reflex. It names the face by id, so the map entry's motion
+(Droop for that boom) plays once, with the reflex, not again as the line starts.
 
 **Gaze is a rule, not an LLM decision, and not the mouse** (`src/app/lib/gaze.ts`).
 While a show runs she reads the chat as she works out an answer to it and gives
@@ -845,4 +850,5 @@ Haru wears Twin, the twin-tails model drawn and rigged with
 `examples/web`'s copy, so refreshing Iki there updates both apps. Its
 expressions and motions carry their own descriptions, which the avatar
 classifier reads from the file; `HARU_AFFECT_MAP` and the voice styles name its
-expression ids, and a test fails if the file stops having one of them.
+expression ids and motion groups, and a test fails if the file stops having
+one of them.

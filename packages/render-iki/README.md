@@ -20,7 +20,7 @@ pnpm add @charivo/render-iki @charivo/render
 [`@ikijs/format`](https://www.npmjs.com/package/@ikijs/format) come with it as
 dependencies. The package is browser-only and ESM-only, and MIT like the
 engine. Iki is pre-1.0, so each release of this package pins one engine minor
-(`^0.13` now) and moves to the next one in a release of its own.
+(`^0.14` now) and moves to the next one in a release of its own.
 
 ## Usage
 
@@ -174,7 +174,7 @@ of its ±30°; the eyes carry the rest.
   target over the clip's fade-out. The eyes stay on the target unless the clip
   or an expression drives them, in which case that wins.
 - Under a declared `Idle` group the group's clips own the head, and the engine
-  (0.13) still drives the eyes at the target on its springs, so the adapter
+  (0.14) still drives the eyes at the target on its springs, so the adapter
   writes no eye parameter itself.
 - The mouth is the expression's until lip-sync is enabled; lip-sync, written
   after `IkiMotion`, overrides it, and disabling lip-sync closes the mouth and
