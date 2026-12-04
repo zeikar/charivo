@@ -173,7 +173,13 @@ export type DirectorLogEntry =
       /** findCueLeak() on the reply. */
       leak: boolean;
     }
-  | { kind: "line-dropped"; at: number; line: Line; reason: "stale" }
+  | {
+      kind: "line-dropped";
+      at: number;
+      line: Line;
+      /** Past its deadline, or overtaken by a newer urgent event of its agent. */
+      reason: "stale" | "superseded";
+    }
   | { kind: "segment"; at: number; index: number; segment: Segment }
   | { kind: "error"; at: number; message: string };
 

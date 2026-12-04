@@ -1204,10 +1204,11 @@ describe("createDirector: interrupt", () => {
       expected: eventIn("game", "Boss appeared."),
     },
   ];
-  // Filler starts at 5 s and is cut at 6 s. With a 7 s interval nothing may
-  // start before 12 s; the slow orders hold the start to 14 s.
+  // Filler starts at 5 s and is cut at 6 s. The line it was cut for starts as
+  // soon as the cut has settled, not a 7 s interval after the filler started;
+  // the slow orders hold the start to 14 s.
   const orders = [
-    { order: "both settle at once", slow: null, startsAt: 12_000 },
+    { order: "both settle at once", slow: null, startsAt: 6_000 },
     {
       order: "interrupt() first, speak() 8 s later",
       slow: "speak",
@@ -1224,7 +1225,7 @@ describe("createDirector: interrupt", () => {
   );
 
   it.each(cases)(
-    "cuts idle filler for $name ($order): one interrupt(), no retry, the line waits for both and for the interval",
+    "cuts idle filler for $name ($order): one interrupt(), no retry, the line waits for both but not for the interval",
     async ({ input, expected, slow, startsAt }) => {
       const fake = createFakePort({
         durationMs: 10_000,
@@ -1261,9 +1262,13 @@ describe("createDirector: interrupt", () => {
       (input.kind === "chat" ? chat : agents).push(input);
       expect(fake.interruptCalls).toBe(1);
 
-      await vi.advanceTimersByTimeAsync(startsAt - 6_000 - 1);
-      expect(fake.calls).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
+      if (startsAt > 6_000) {
+        await vi.advanceTimersByTimeAsync(startsAt - 6_000 - 1);
+        expect(fake.calls).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(0);
+      }
       expect(inputs(fake)).toEqual([IDLE_INPUT, expected]);
       expect(starts(fake)).toEqual([5_000, startsAt]);
       expect(fake.peakUnsettled).toBe(1);
@@ -1291,6 +1296,122 @@ describe("createDirector: interrupt", () => {
       expect(fake.interruptCalls).toBe(1);
     },
   );
+
+  it("cuts the agent's own line for its urgent news, drops its older news, and starts at once", async () => {
+    const { director, agents, port } = setup({
+      port: { durationMs: 20_000 },
+      config: {
+        minLineIntervalMs: 9_000,
+        interruptCooldownMs: 15_000,
+        agentCooldownMs: 0,
+      },
+    });
+    const log: DirectorLogEntry[] = [];
+    director.subscribe((_snapshot, entries) => log.push(...entries));
+    director.start();
+
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Safe.",
+      priority: "normal",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inputs(port)).toEqual([eventIn("game", "Safe.")]);
+    // Queued behind it: more news from the game, and from someone else.
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Close.",
+      priority: "low",
+    });
+    agents.push({
+      kind: "agent",
+      source: "news",
+      text: "Rain.",
+      priority: "normal",
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boom.",
+      priority: "high",
+    });
+    expect(port.interruptCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(inputs(port)).toEqual([
+      eventIn("game", "Safe."),
+      eventIn("game", "Boom."),
+    ]);
+    expect(starts(port)).toEqual([0, 2_000]);
+    expect(port.calls[0].result?.status).toBe("cancelled");
+    expect(
+      log
+        .filter((entry) => entry.kind === "line-dropped")
+        .map((entry) => [entry.line.input, entry.reason]),
+    ).toEqual([[eventIn("game", "Close."), "superseded"]]);
+    expect(director.getSnapshot().queue.map((line) => line.input)).toEqual([
+      eventIn("news", "Rain."),
+    ]);
+    // The interval is waived only for the line the cut was for.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(starts(port)).toEqual([0, 2_000, 22_000]);
+  });
+
+  it("takes an agent's urgent news into a queue full of that agent's older news", async () => {
+    const { director, chat, agents, port, log } = setup({
+      port: { durationMs: 60_000 },
+      config: {
+        agentCooldownMs: 0,
+        maxPendingAgent: 3,
+        agentMaxAgeMs: 120_000,
+      },
+    });
+    director.start();
+    chat.push({ kind: "chat", viewer: "mika", text: "hi" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const text of ["One.", "Two.", "Three."]) {
+      agents.push({ kind: "agent", source: "game", text, priority: "normal" });
+    }
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boom.",
+      priority: "high",
+    });
+
+    expect(log.filter((e) => e.kind === "decision").at(-1)).toMatchObject({
+      decision: { kind: "enqueue" },
+    });
+    expect(director.getSnapshot().queue.map((line) => line.input)).toEqual([
+      eventIn("game", "Boom."),
+    ]);
+    expect(port.interruptCalls).toBe(0);
+  });
+
+  it("does not cut a viewer's chat for an agent's urgent news", async () => {
+    const { director, chat, agents, port } = setup({
+      port: { durationMs: 20_000 },
+    });
+    director.start();
+    chat.push({ kind: "chat", viewer: "mika", text: "hi" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    agents.push({
+      kind: "agent",
+      source: "game",
+      text: "Boom.",
+      priority: "high",
+    });
+    expect(port.interruptCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(inputs(port)).toEqual([
+      chatIn("mika", "hi"),
+      eventIn("game", "Boom."),
+    ]);
+  });
 
   it("still speaks a queued segment cue before the interrupting line", async () => {
     const { director, chat, port } = setup({

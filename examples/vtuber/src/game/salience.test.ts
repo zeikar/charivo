@@ -221,7 +221,7 @@ describe("rankMoments", () => {
     ).toHaveLength(1);
   });
 
-  it("uses high only for a boom, and every spoken draft lives 20 s", () => {
+  it("uses high only for a boom or a win, and every spoken draft lives 20 s", () => {
     const moments = [
       moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
       moment([opened(1), { type: "won" }], guess, {
@@ -239,7 +239,9 @@ describe("rankMoments", () => {
     for (const { draft } of candidates) {
       expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
       expect(draft.speak).toBeUndefined();
-      expect(draft.urgency === "high").toBe(draft.text.includes("hit a mine"));
+      expect(draft.urgency === "high").toBe(
+        draft.text.startsWith("That board is over"),
+      );
     }
   });
 
@@ -258,7 +260,7 @@ describe("rankMoments", () => {
         guesses: 2,
       }),
     );
-    expect(win.draft).toMatchObject({ urgency: "normal", affectHint: "happy" });
+    expect(win.draft).toMatchObject({ urgency: "high", affectHint: "happy" });
     expect(win.draft.text).toBe(
       "That board is over: you won your beginner board with 2 guesses.",
     );
@@ -425,7 +427,7 @@ describe("text bounds", () => {
 });
 
 describe("seeded boards end to end", () => {
-  it("fires the near win at most once, high only on a boom, and every frame parses", () => {
+  it("fires the near win at most once, high only on a boom or a win, and every frame parses", () => {
     const outcomes = new Set<string>();
     for (let seed = 1; seed <= 24; seed++) {
       for (const difficulty of ["beginner", "intermediate"] as const) {
@@ -437,7 +439,9 @@ describe("seeded boards end to end", () => {
             .length,
         ).toBeLessThanOrEqual(1);
         const highs = candidates.filter((c) => c.draft.urgency === "high");
-        expect(highs.length).toBe(status === "lost" ? 1 : 0);
+        expect(highs.length).toBe(
+          status === "lost" || status === "won" ? 1 : 0,
+        );
         for (const { draft } of candidates) {
           expect(notifyFrame(draft), draft.text).toMatchObject({
             success: true,

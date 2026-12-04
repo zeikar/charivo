@@ -53,8 +53,15 @@ export interface PolicyView {
   lineId: string;
   /** Source of the line whose speak() is unsettled, or null. */
   inFlightSource: LineSource | null;
+  /** The agent whose event the line in flight answers, when it is one. */
+  inFlightAgent: string | null;
   /** Lines waiting in the speech queue, per source. */
   pending: Readonly<Record<LineSource, number>>;
+  /**
+   * Agent lines below urgent priority, per agent: what that agent's urgent
+   * event drops from the queue, so they do not count against its cap.
+   */
+  overtakable: ReadonlyMap<string, number>;
   /**
    * The earliest time the pacing rules let any line start (the last start plus
    * the line interval, or the failure backoff); -Infinity when none applies.
@@ -153,19 +160,23 @@ function decideAgent(
   ) {
     return { kind: "ignore", reason: "source-cooldown" };
   }
-  if (view.pending.agent >= config.maxPendingAgent) {
+  const input = agentEventInput(event.source, event.text);
+  const dropped = high ? (view.overtakable.get(input.source) ?? 0) : 0;
+  if (view.pending.agent - dropped >= config.maxPendingAgent) {
     return { kind: "ignore", reason: "queue-full" };
   }
   const line: Line = {
     id: view.lineId,
     source: "agent",
     priority: AGENT_RANK[event.priority],
-    input: agentEventInput(event.source, event.text),
+    input,
     createdAt: view.now,
     // An event is about a moment in the world; once old it is no longer news.
     expiresAt: Math.min(deadline ?? Infinity, view.now + config.agentMaxAgeMs),
   };
-  return high ? urgent(line, view, config) : { kind: "enqueue", line };
+  return high
+    ? urgent(line, view, config, input.source)
+    : { kind: "enqueue", line };
 }
 
 function decideIdle(view: PolicyView): Decision {
@@ -208,18 +219,25 @@ function decideSegment(event: SegmentEvent, view: PolicyView): Decision {
   };
 }
 
-// Only idle filler is worth cutting off; anything else in flight was chosen
-// on purpose, so an urgent line waits its turn in the queue. An `interrupt`
-// does not jump the queue either: the Director pushes the line, cuts the
-// filler, then drains by priority, so a queued segment or ending cue still
-// goes first.
+// Cut off: idle filler, and for an agent's urgent event, a line about that
+// agent's own earlier news, which the new event overtakes. Anything else in
+// flight was chosen on purpose (a viewer's chat, a cue), so the urgent line
+// waits its turn in the queue. An `interrupt` does not jump the queue either:
+// the Director pushes the line, cuts, then drains by priority, so a queued
+// segment or ending cue still goes first.
 function urgent(
   line: Line,
   view: PolicyView,
   config: DirectorConfig,
+  agent?: string,
 ): Decision {
+  const overtakes =
+    view.inFlightSource === "idle" ||
+    (agent !== undefined &&
+      view.inFlightSource === "agent" &&
+      view.inFlightAgent === agent);
   const canInterrupt =
-    view.inFlightSource === "idle" &&
+    overtakes &&
     !within(view.lastInterruptAt, config.interruptCooldownMs, view.now);
   return { kind: canInterrupt ? "interrupt" : "enqueue", line };
 }

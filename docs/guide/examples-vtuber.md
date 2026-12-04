@@ -33,7 +33,12 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   [LLM classifier](./avatar.md#text-driven-director) for its expression and motion
   with a second call before the line is spoken, then picks the
   [speaking style](./tts.md#speaking-style) that goes with that face. A failed or
-  slow classification does not stop the line
+  slow classification does not stop the line, and a line about a game event
+  skips it for the game's own affect hint
+- A broadcast view for OBS to capture (press B): the board, chat, subtitle and
+  character on one 16:9 picture without controls, over the same running show
+- Gaze by rule: `charivo.react({ gaze })` turns her to the chat she is reading,
+  the board, the cell she is about to pick, or the viewers
 - A Minesweeper game process whose Player Brain (a solver that reasons only as far
   as the play style's skill, plus a model only on forced guesses) plays real
   boards while Haru narrates them. It feeds the show over a WebSocket (a reflex
@@ -195,7 +200,8 @@ the show's Minesweeper segment also starts boards by itself. Node
 Use `examples/vtuber` when you want:
 
 - a reference for putting a scheduler and priority queue in front of the character
-- a worked example of an interrupt that stops idle talk for an urgent viewer
+- a worked example of an interrupt that stops idle talk for an urgent viewer, or
+  an agent's own older news for its urgent news
 - an adapter pattern that keeps the scheduling logic independent of Charivo
 
 Use [Examples Web](./examples-web.md) instead for the LLM/TTS/STT client styles,

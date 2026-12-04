@@ -1,1 +1,7 @@
 @import "tailwindcss";
+
+/* Next's dev tools would be in the picture OBS captures: a logged error draws a
+   badge even with `devIndicators` off. */
+body:has([data-broadcast]) nextjs-portal {
+  display: none;
+}

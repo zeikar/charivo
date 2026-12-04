@@ -1,5 +1,5 @@
 import type { AvatarClassifier } from "@charivo/avatar";
-import type { AvatarControlCatalog } from "@charivo/core";
+import type { AffectMap, AvatarControlCatalog } from "@charivo/core";
 import type { CascadeReply } from "@charivo/llm";
 
 /** How a line is shown and said. */
@@ -48,5 +48,42 @@ export function createLineReaction(
       onError(error);
       return {};
     }
+  };
+}
+
+/** The game's own word for how a moment feels, sent with its event. */
+export interface AffectHint {
+  affect: string;
+  intensity: number;
+}
+
+/**
+ * The reaction for a line about a game event: the face the game asked for,
+ * through the affect map, and the voice that goes with that face. No request,
+ * so the line does not wait, and the face cannot contradict the reflex. Null
+ * for a hint the map does not show, which leaves the line to the classifier.
+ */
+export function reactionForHint(
+  { affect, intensity }: AffectHint,
+  map: AffectMap,
+): LineReaction | null {
+  const listed = Object.hasOwn(map, affect) ? map[affect] : [];
+  // As the body resolves it: the entry with the highest minimum not above the
+  // intensity.
+  let expressionId: string | undefined;
+  let best = -Infinity;
+  for (const entry of Array.isArray(listed) ? listed : [listed]) {
+    const min = entry.minIntensity ?? 0;
+    if (min <= intensity && min > best) {
+      best = min;
+      expressionId = entry.expressionId;
+    }
+  }
+  if (expressionId === undefined) return null;
+  return {
+    affect: { expression: { affect, intensity } },
+    instructions: Object.hasOwn(VOICE_STYLES, expressionId)
+      ? VOICE_STYLES[expressionId]
+      : undefined,
   };
 }

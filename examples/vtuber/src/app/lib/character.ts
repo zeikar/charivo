@@ -35,6 +35,7 @@ export const HARU_PLAY_STYLE: PlayStyle = {
 
 export const HARU_MODEL_PATH = "/live2d/Haru/Haru.model3.json";
 
+// Between her eyes, as fractions of the canvas box.
 export const HARU_GAZE_ORIGIN = { x: 0.499, y: 0.143 };
 
 // Affect only — these feed the avatar classifier's prompt on

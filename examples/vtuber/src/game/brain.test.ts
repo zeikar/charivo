@@ -18,6 +18,7 @@ import { createGameBrain } from "./brain";
 import { CANCELED_STATE_TEXT, type MatchSeat } from "./match";
 import type { PlayStyle } from "./play-style";
 import { createRulePlayer, type MinesweeperPlayer } from "./player";
+import type { OutboxTiming } from "./outbox";
 import { parseGameFrame } from "./protocol";
 import type { GameBoardFrame, GameMessage } from "./protocol";
 
@@ -57,6 +58,7 @@ function setup(
   options: {
     seeds?: number[];
     seats?: Array<(style: PlayStyle) => MatchSeat>;
+    timing?: Partial<OutboxTiming>;
   } = {},
 ) {
   let counter = 0;
@@ -65,6 +67,7 @@ function setup(
   const styles: PlayStyle[] = [];
   const frames: Frame[] = [];
   const brain = createGameBrain({
+    timing: options.timing,
     now: () => Date.now(),
     newTaskId: () => `task-${++counter}`,
     newSeed: () => seeds.shift() ?? WIN,
@@ -146,9 +149,13 @@ const spokenTexts = (frames: Frame[]) =>
   );
 
 /** Steps timer by timer until the board's final frame has been sent. */
-async function playToEnd(frames: Frame[]) {
+/** Plays until a board after `frames[from]` ends. */
+async function playToEnd(frames: Frame[], from = 0) {
   for (let step = 0; step < 10_000; step += 1) {
-    if (boards(frames).some((b) => b.status === "won" || b.status === "lost")) {
+    const ended = boards(frames.slice(from)).some(
+      (b) => b.status === "won" || b.status === "lost",
+    );
+    if (ended) {
       return;
     }
     await vi.advanceTimersToNextTimerAsync();
@@ -262,7 +269,7 @@ describe("starting a board", () => {
 });
 
 describe("the end of a board", () => {
-  it("completes a win on the final move, with the result in the artifact, while its line is held", async () => {
+  it("completes a win on the final move, with the result in the artifact and its line sent at once", async () => {
     const { send, call, frames } = setup({ seeds: [WIN] });
     const start = Date.now();
     const { id } = taskOf(send("start board beginner"));
@@ -285,9 +292,7 @@ describe("the end of a board", () => {
       llmCalls: 2,
       playerTokens: 345,
     });
-    // The precondition: the end result is still held by the spoken gap.
-    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
-    await vi.advanceTimersByTimeAsync(20_000);
+    // Urgent, so the spoken gap that held it once no longer does.
     expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(true);
   });
 
@@ -321,18 +326,24 @@ describe("the end of a board", () => {
   });
 
   it("drops the previous board's held end result when the next board starts", async () => {
-    const { send, frames } = setup({
-      seeds: [WIN, BOOM],
-      seats: [
-        (style) => ({
-          player: createRulePlayer(style),
-          usage: () => ({ llmCalls: 0, tokens: 0 }),
-        }),
-        () => stuckSeat(),
-      ],
+    // A win is urgent and sent at once unless another urgent line went out
+    // inside the urgent gap; a gap longer than the test holds it.
+    const rule = (style: PlayStyle): MatchSeat => ({
+      player: createRulePlayer(style),
+      usage: () => ({ llmCalls: 0, tokens: 0 }),
     });
+    const { send, frames } = setup({
+      seeds: [BOOM, WIN, BOOM],
+      timing: { highGapMs: 3_600_000 },
+      seats: [rule, rule, () => stuckSeat()],
+    });
+    // The boom's urgent line closes the gap for the win on the next board.
     send("start board beginner");
     await playToEnd(frames);
+    const first = frames.length;
+    send("start board beginner");
+    await playToEnd(frames, first);
+    expect(boards(frames.slice(first)).at(-1)?.status).toBe("won");
     expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
 
     expect(taskOf(send("start board beginner")).status.state).toBe(

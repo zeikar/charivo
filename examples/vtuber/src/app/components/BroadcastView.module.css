@@ -1,0 +1,271 @@
+/* The broadcast picture: the largest 16:9 box that fits the window. Every size
+   is in --u, 1% of its width, so it looks the same at any window size. The
+   colours come from the room picture; its lamp light is the only warm one and
+   marks what to look at (the next pick, a super chat). */
+.frame {
+  --u: min(1vw, 100dvh / 56.25);
+  --night: #17153a;
+  --dusk: #2a2762;
+  --moon: #b9bdf0;
+  --paper: #f5f2ff;
+  --lamp: #ffbe6b;
+  --haru: #8fbaff;
+  position: fixed;
+  top: calc((100dvh - var(--u) * 56.25) / 2);
+  left: calc((100vw - var(--u) * 100) / 2);
+  width: calc(var(--u) * 100);
+  height: calc(var(--u) * 56.25);
+  overflow: hidden;
+  font-family: "SF Pro Rounded", system-ui, sans-serif;
+  color: var(--paper);
+  cursor: none;
+  user-select: none;
+}
+
+.back {
+  z-index: 40;
+}
+
+/* What falls outside the picture. */
+.letterbox {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+  background: #000;
+}
+
+/* The canvas box: Haru's feet are far below the picture's edge. Its height
+   sets her size, since the renderer fits her to it. */
+.stage {
+  z-index: 45;
+  pointer-events: none;
+}
+
+.figure {
+  position: absolute;
+  top: calc(var(--u) * var(--figure-top));
+  left: calc(var(--u) * var(--figure-left));
+  width: calc(var(--u) * var(--figure-width));
+  height: calc(var(--u) * var(--figure-height));
+}
+
+.gameFigure {
+  --figure-top: 12.5;
+  --figure-left: 57;
+  --figure-width: 43;
+  --figure-height: 124;
+}
+
+.talkFigure {
+  --figure-top: -3;
+  --figure-left: 8;
+  --figure-width: 54;
+  --figure-height: 150;
+}
+
+.front {
+  z-index: 50;
+  pointer-events: none;
+}
+
+.room {
+  position: absolute;
+  inset: 0;
+  background: url("/broadcast/room.jpg") center / cover;
+}
+
+/* Behind a board the room steps back. */
+.roomDim {
+  inset: -2%;
+  filter: blur(calc(var(--u) * 0.45)) brightness(0.62);
+}
+
+.board {
+  position: absolute;
+  top: calc(var(--u) * 2);
+  left: calc(var(--u) * 12);
+  width: calc(var(--u) * 40.7);
+  border-radius: calc(var(--u) * 1.4);
+  padding: calc(var(--u) * 0.9) calc(var(--u) * 1.5) calc(var(--u) * 1.1)
+    calc(var(--u) * 0.6);
+  background: color-mix(in srgb, var(--night) 86%, transparent);
+  box-shadow: 0 calc(var(--u) * 1) calc(var(--u) * 3) rgb(8 6 30 / 0.5);
+}
+
+.boardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--u) * 2);
+  padding: 0 0 calc(var(--u) * 0.5) calc(var(--u) * 2.2);
+}
+
+.title {
+  font-size: calc(var(--u) * 1.75);
+  font-weight: 700;
+}
+
+.status {
+  font-size: calc(var(--u) * 1.3);
+  font-weight: 600;
+  color: var(--moon);
+}
+
+.status[data-status="won"] {
+  color: #9fe6b4;
+}
+
+.status[data-status="lost"] {
+  color: #ff9d9d;
+}
+
+.grid {
+  /* Its height, as a square, is the room above the subtitle. */
+  width: calc(var(--u) * 38.6);
+  grid-template-columns: calc(var(--u) * 2.2) minmax(0, 1fr);
+  font-size: calc(var(--u) * 1);
+  color: var(--moon);
+  --cell-hidden: #aeb4d6;
+  --cell-open: #eef0fb;
+  --pick: var(--lamp);
+  --pick-dot: var(--night);
+  --pick-shadow:
+    0 0 0 calc(var(--u) * 0.16) var(--night),
+    0 0 calc(var(--u) * 1.6) calc(var(--u) * 0.3) var(--lamp);
+}
+
+.grid [role="group"] {
+  border: 0;
+  background: #4a4a80;
+}
+
+.talkTitle {
+  position: absolute;
+  top: calc(var(--u) * 2.2);
+  left: calc(var(--u) * 2.6);
+  font-size: calc(var(--u) * 2.1);
+  font-weight: 700;
+  text-shadow: 0 0 calc(var(--u) * 0.6) var(--night);
+}
+
+/* Grows down with its messages to a limit. Past it the newest stay whole and
+   older ones leave under the top edge. */
+.chat {
+  position: absolute;
+  top: calc(var(--u) * 2);
+  right: calc(var(--u) * 2);
+  overflow: hidden;
+  border-radius: calc(var(--u) * 1.4);
+  background: color-mix(in srgb, var(--night) 72%, transparent);
+}
+
+.gameChat {
+  width: calc(var(--u) * 40);
+  --chat-height: 15.5;
+}
+
+.talkChat {
+  width: calc(var(--u) * 31);
+  --chat-height: 42;
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  max-height: calc(var(--u) * var(--chat-height));
+  gap: calc(var(--u) * 0.55);
+  padding: calc(var(--u) * 1.1) calc(var(--u) * 1.5);
+  font-size: calc(var(--u) * 1.45);
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  mask-image: linear-gradient(transparent, #000 calc(var(--u) * 1.1));
+}
+
+.messages li {
+  flex: none;
+}
+
+/* A message as long as the Director takes would fill the panel and push its
+   own author out of it. */
+.message {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.name {
+  margin-right: 0.5em;
+  font-weight: 700;
+}
+
+.super {
+  margin: 0 calc(var(--u) * -0.7);
+  border-radius: calc(var(--u) * 0.8);
+  padding: calc(var(--u) * 0.45) calc(var(--u) * 0.7);
+  background: var(--lamp);
+  color: #2b1a05;
+}
+
+.superLabel {
+  margin-right: 0.6em;
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.subtitle {
+  position: absolute;
+  left: calc(var(--u) * 2.6);
+  bottom: calc(var(--u) * 1.8);
+  display: flex;
+  align-items: center;
+  width: calc(var(--u) * 61);
+  height: calc(var(--u) * 8.4);
+  gap: calc(var(--u) * 1.6);
+  border-radius: calc(var(--u) * 1.4);
+  padding: 0 calc(var(--u) * 2);
+  background: color-mix(in srgb, var(--dusk) 94%, transparent);
+}
+
+.talkSubtitle {
+  width: calc(var(--u) * 94.8);
+}
+
+.speaker {
+  flex: none;
+  font-size: calc(var(--u) * 2);
+  font-weight: 700;
+  color: var(--haru);
+}
+
+/* Three lines hold her usual two or three sentences; a longer line is cut here
+   and still spoken whole. */
+.line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(var(--u) * 1.65);
+  font-weight: 600;
+  line-height: 1.38;
+  text-wrap: pretty;
+}
+
+.talkSubtitle .line {
+  font-size: calc(var(--u) * 1.9);
+}
+
+.exit {
+  position: fixed;
+  top: 1rem;
+  left: 1rem;
+  z-index: 60;
+}
+
+.exit:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}

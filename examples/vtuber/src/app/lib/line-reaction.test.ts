@@ -3,7 +3,8 @@ import { createCharivo, type TTSManager } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HARU_CHARACTER, HARU_EXPRESSION_DESCRIPTIONS } from "./character";
-import { createLineReaction } from "./line-reaction";
+import { HARU_AFFECT_MAP } from "./character";
+import { createLineReaction, reactionForHint } from "./line-reaction";
 import { createReplyReview } from "./reply-review";
 
 const CATALOG = {
@@ -89,6 +90,29 @@ describe("createLineReaction", () => {
     expect(await reaction).toEqual({});
     expect(onError).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("reactionForHint", () => {
+  it.each([
+    ["sad", 0.9, /sad/],
+    ["happy", 0.5, undefined],
+    ["happy", 0.9, /excited/],
+    ["surprised", 0.9, undefined],
+  ] as const)(
+    "shows %s at %d and says it in its face's style",
+    (affect, intensity, style) => {
+      const reaction = reactionForHint({ affect, intensity }, HARU_AFFECT_MAP)!;
+      expect(reaction.affect).toEqual({ expression: { affect, intensity } });
+      if (style) expect(reaction.instructions).toMatch(style);
+      else expect(reaction.instructions).toBeUndefined();
+    },
+  );
+});
+
+it("leaves a hint the map does not show to the classifier", () => {
+  expect(
+    reactionForHint({ affect: "bored", intensity: 0.5 }, HARU_AFFECT_MAP),
+  ).toBeNull();
 });
 
 /** Haru on a brain whose replies are classified by `classifier`. */

@@ -43,6 +43,8 @@ export interface CharivoGameSourceOptions {
   brain: Pick<ConversationBrain, "submit">;
   body: Pick<CharacterBody, "react">;
   report(entry: GameSourceReport): void;
+  /** Hears the affect hint of each event it emits, with the event's text. */
+  onHint?(text: string, hint: { affect: string; intensity: number }): void;
 }
 
 const GAME_EVENT_SOURCE = "game";
@@ -73,6 +75,7 @@ export function createCharivoGameSource({
   brain,
   body,
   report,
+  onHint,
 }: CharivoGameSourceOptions): ShowEventSource<ExternalShowEvent> {
   // The started run; a feed event or a settled write from any other run is
   // ignored, so nothing reacts, emits or reports after stop().
@@ -148,6 +151,12 @@ export function createCharivoGameSource({
     // cannot turn it into a line.
     if (message.speak === false) return;
 
+    if (message.affectHint !== undefined) {
+      onHint?.(message.text, {
+        affect: message.affectHint,
+        intensity: URGENCY_INTENSITY[message.urgency],
+      });
+    }
     run.emit({
       kind: "agent",
       source: GAME_EVENT_SOURCE,
