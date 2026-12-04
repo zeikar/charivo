@@ -33,7 +33,16 @@ import {
   type GameSourceReport,
 } from "./charivo-game-source";
 
-const HARU_EXPRESSIONS = ["smile", "laugh", "angry", "sad", "surprised", "shy"];
+const HARU_EXPRESSIONS = [
+  "smile",
+  "laugh",
+  "angry",
+  "sad",
+  "surprised",
+  "shy",
+  "nervous",
+  "relieved",
+];
 
 const SHORT_PLAN: ShowPlan = {
   segments: [

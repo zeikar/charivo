@@ -47,14 +47,14 @@ export const HARU_GAZE_ORIGIN = { x: 0.5, y: 0.431 };
 // The game sends a semantic label and this maps it to the model's faces, by the
 // descriptions in the .iki file, so the game never names an expression id. A label missing
 // here resolves to nothing: the line is still queued, with no reflex.
-// The big moments carry a motion too: a won board bounces, a boom droops, a
-// surprise flinches.
+// The big moments carry a motion too, played once with the reflex: a won
+// board bounces, a boom droops.
 export const HARU_AFFECT_MAP: AffectMap = {
   happy: [
     { expressionId: "smile" },
     { expressionId: "laugh", minIntensity: 0.8, motion: { group: "Bounce" } },
   ],
-  surprised: { expressionId: "surprised", motion: { group: "Flinch" } },
+  surprised: { expressionId: "surprised" },
   sad: { expressionId: "sad", motion: { group: "Droop" } },
   angry: { expressionId: "angry" },
   nervous: { expressionId: "nervous" },

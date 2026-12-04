@@ -109,17 +109,17 @@ describe("createLineReaction", () => {
 
 describe("reactionForHint", () => {
   it.each([
-    ["sad", 0.9, /sad/],
-    ["happy", 0.5, undefined],
-    ["happy", 0.9, /excited/],
-    ["surprised", 0.9, undefined],
-    ["nervous", 0.5, undefined],
-    ["relieved", 0.5, undefined],
+    ["sad", 0.9, "sad", /sad/],
+    ["happy", 0.5, "smile", undefined],
+    ["happy", 0.9, "laugh", /excited/],
+    ["surprised", 0.9, "surprised", undefined],
+    ["nervous", 0.5, "nervous", undefined],
+    ["relieved", 0.5, "relieved", undefined],
   ] as const)(
-    "shows %s at %d and says it in its face's style",
-    (affect, intensity, style) => {
+    "shows %s at %d as %s, by id so the reflex's motion is not played again, and says it in its face's style",
+    (affect, intensity, face, style) => {
       const reaction = reactionForHint({ affect, intensity }, HARU_AFFECT_MAP)!;
-      expect(reaction.affect).toEqual({ expression: { affect, intensity } });
+      expect(reaction.affect).toEqual({ expression: face });
       if (style) expect(reaction.instructions).toMatch(style);
       else expect(reaction.instructions).toBeUndefined();
     },
