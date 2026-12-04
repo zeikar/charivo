@@ -64,14 +64,14 @@ describe("reviewReply", () => {
   });
 
   it("passes the reply on as given, affect included", async () => {
-    const reply = { text: "Hello!", affect: { expression: "F01" } };
+    const reply = { text: "Hello!", affect: { expression: "smile" } };
     expect(await reviewReply({ reply, directions: [] })).toEqual(reply);
   });
 });
 
 describe("the reply's reaction", () => {
   it("goes out with the reply", async () => {
-    const reaction = { affect: { expression: "F04" }, instructions: "Sad." };
+    const reaction = { affect: { expression: "sad" }, instructions: "Sad." };
     react.mockResolvedValueOnce(reaction);
     expect(await review("Oh no.", [])).toEqual({ text: "Oh no.", ...reaction });
     expect(react).toHaveBeenCalledWith("Oh no.");

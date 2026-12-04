@@ -1,11 +1,20 @@
 # Charivo VTuber
 
 An autonomous AI VTuber built on Charivo's public API. It runs a scripted
-ten-minute show on its own: a Live2D character (Haru) opens the stream, talks
+ten-minute show on its own: Haru, an [Iki](https://github.com/zeikar/iki)
+character, opens the stream, talks
 through topics, answers a mock viewer chat, reacts to game events (scripted, or
 from an optional Minesweeper game process that plays real boards), fills quiet
 moments, and says goodbye. A Director panel next to the stage shows every
 decision the show makes.
+
+![The broadcast view mid-show: Haru's Minesweeper board on the left, the mock chat with a highlighted super chat at the top right, Haru at the bottom right, and her spoken line as a subtitle](./docs/broadcast-game.webp)
+
+Captured from a real five-minute show on 2026-12-04 (Gemini chat, the local
+voice, the game process playing its own boards). The viewers are the scripted
+mock chat. Below, just after a win, as the next board opens:
+
+![The broadcast view as a new board starts: Haru laughing with her eyes closed while her subtitle says she cleared the last board](./docs/broadcast-win.webp)
 
 The point is the part Charivo deliberately does not do: **deciding when to
 speak**. Charivo gives the character a voice, a face and a conversation, and
@@ -29,8 +38,8 @@ It is a worked example of:
   [Game Brain](#game-brain))
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
-- a cascade stack (chat through a server route on Gemini or OpenAI, a local or browser voice) driving a
-  Live2D character, with `@charivo/avatar`'s
+- a cascade stack (chat through a server route on Gemini or OpenAI, a local or browser voice) driving an
+  Iki character through `@charivo/render-iki`, with `@charivo/avatar`'s
   [LLM classifier](../../packages/avatar/README.md#text-driven-director)
   choosing its expression and motion, and with them its voice style, from the
   line before it is spoken
@@ -79,6 +88,8 @@ one, with no controls. **B** or **Esc** comes back. The picture is the largest
 so capture this window in OBS, with the browser full screen or its toolbar
 cropped; the page opened as a browser source would run a second show. Errors and
 the Director show only in the operator view.
+
+![The operator view in the same show: the stage with Haru's speech bubble, the live board, the stream chat with queued and super chat badges, and the Director panel's decision log](./docs/operator.webp)
 
 **The routes are unauthenticated.** `POST /api/chat` forwards to the
 provider with your key and checks only the shape of the request. That is why
@@ -442,8 +453,8 @@ which picks the model and the voice (Serena) and caps the audio by the text's
 length, because the model does not always stop: an empty text ran for 41 s. It
 applies the same origin and content-type rules as `/api/chat` and refuses an
 empty or over-long text. The speaking style is Haru's `voice.instructions` in
-`src/app/lib/character.ts`, or the one that goes with the line's face (excited,
-sad or deadpan, `src/app/lib/line-reaction.ts`). Web Speech takes no style. Lip
+`src/app/lib/character.ts`, or the one that goes with the line's face (excited
+or sad, `src/app/lib/line-reaction.ts`). Web Speech takes no style. Lip
 sync follows the real audio. The page picks its player once, as it loads, and does not switch during a show: if
 the server dies, the lines after that fail.
 
@@ -547,7 +558,8 @@ the answer to the viewers, watches the board in play and the cell she is about t
 pick, splits talk about her play between the board and the viewers, and glances
 at a super chat or a boom. The direction comes from where those are drawn, in
 either view. It is an `ambient` claim through `charivo.react()`, so any other
-gaze wins. Eyes, head and body turn together, on top of the idle motion's sway.
+gaze wins. The eyes follow it and the head turns a little after them (Iki's own
+follow, about 10° at a full turn), on top of the idle drift.
 
 The hook logs each expression and motion to the browser console with an
 `[avatar]` prefix. Only the classifier of the package's
@@ -780,6 +792,9 @@ speaks too, so a cue sent as `user` text cannot be told apart from them.
 
 ### Avatar director, measured 2026-11-23
 
+Haru was the Live2D sample model then, so the ids below (F01..F08, TapBody) are
+that model's; she has worn Iki's Twin since 2026-12-04.
+
 After the avatar moved from LLM tools to the text-driven director, which classified
 while the line was spoken; since 2026-12-03 the line waits for the classification
 instead (see [How it works](#how-it-works)), and these runs were not repeated. Production
@@ -825,14 +840,9 @@ still decline a selection at its catalog or debounce checks.
 `public/broadcast/room.jpg`, the broadcast view's room, was generated with
 OpenAI's image model for this example.
 
-The bundled Live2D model is the property of its creator and is included only to
-demonstrate Charivo:
-
-- **Haru**: Live2D sample model, © Live2D Inc., distributed under the
-  [Live2D Free Material License](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html).
-  Using it requires agreeing to the
-  [per-model terms](https://docs.live2d.com/cubism-editor-manual/sample-model/).
-
-No model ships in any published `@charivo/*` package. The Cubism SDK itself
-carries separate terms; see
-[`packages/render-live2d/LICENSE.md`](../../packages/render-live2d/LICENSE.md).
+Haru wears Twin, the twin-tails model drawn and rigged with
+[Iki](https://github.com/zeikar/iki) (MIT). `public/iki/hero.iki` is a link to
+`examples/web`'s copy, so refreshing Iki there updates both apps. Its
+expressions and motions carry their own descriptions, which the avatar
+classifier reads from the file; `HARU_AFFECT_MAP` and the voice styles name its
+expression ids, and a test fails if the file stops having one of them.

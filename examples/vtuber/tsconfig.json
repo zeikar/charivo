@@ -31,7 +31,7 @@
       "@charivo/tts/web": ["../../packages/tts/src/web/index.ts"],
       "@charivo/tts": ["../../packages/tts/src/index.ts"],
       "@charivo/render": ["../../packages/render/src/index.ts"],
-      "@charivo/render-live2d": ["../../packages/render-live2d"],
+      "@charivo/render-iki": ["../../packages/render-iki/src/renderer.ts"],
       "@charivo/server/gemini": ["../../packages/server/src/gemini/index.ts"],
       "@charivo/server/mlx-audio": [
         "../../packages/server/src/mlx-audio/index.ts"

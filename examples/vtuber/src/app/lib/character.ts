@@ -33,56 +33,26 @@ export const HARU_PLAY_STYLE: PlayStyle = {
   skill: "novice",
 };
 
-export const HARU_MODEL_PATH = "/live2d/Haru/Haru.model3.json";
+// Haru wears Twin, the Iki web demo's twin-tails model (a bust, drawn and
+// rigged with Iki: https://github.com/zeikar/iki). The file is examples/web's
+// copy, linked from public/iki, so an Iki refresh updates both apps. Its
+// expressions and motions describe themselves, so the classifier reads them
+// from the file.
+export const HARU_MODEL_PATH = "/iki/hero.iki";
 
-// Between her eyes, as fractions of the canvas box.
-export const HARU_GAZE_ORIGIN = { x: 0.499, y: 0.143 };
+// Between her eyes, as fractions of the canvas box. Iki fits the model's square
+// box inside the canvas, so this holds in any box at least as wide as tall.
+export const HARU_GAZE_ORIGIN = { x: 0.5, y: 0.431 };
 
-// Affect only — these feed the avatar classifier's prompt on
-// every line, and the model picks on feeling, not on how the mesh deforms. F01/F02/F05 and
-// F04/F08 overlap in kind, so each carries just enough to stay distinct.
-//
-// The meanings were established by rendering each expression in
-// `examples/web` and reading the result, then cross-checking the .exp3.json
-// deltas. There is NO authoritative published source for Haru's F01..F08 — and
-// the mapping that circulates in Open-LLM-VTuber's docs is WRONG (it calls F04
-// "joy"; F04 is a frown). Do not "correct" these from the web.
-export const HARU_EXPRESSION_DESCRIPTIONS: Record<string, string> = {
-  F01: "gentle smile",
-  F02: "big laugh, excited",
-  F03: "angry",
-  F04: "sad",
-  F05: "beaming, eyes closed",
-  F06: "surprised",
-  F07: "shy, blushing",
-  F08: "unimpressed, deadpan",
-};
-
-// The game sends a semantic label and this maps it to Haru's faces, using the
-// meanings above, so the game never names an expression id. A label missing
+// The game sends a semantic label and this maps it to the model's faces, by the
+// descriptions in the .iki file, so the game never names an expression id. A label missing
 // here resolves to nothing: the line is still queued, with no reflex.
 export const HARU_AFFECT_MAP: AffectMap = {
-  happy: [{ expressionId: "F01" }, { expressionId: "F02", minIntensity: 0.8 }],
-  surprised: { expressionId: "F06" },
-  sad: { expressionId: "F04" },
-  angry: { expressionId: "F03" },
-};
-
-// Established the same way as the expressions above: every motion was played
-// and watched. Positional: index 0 describes motion index 0.
-//
-// All four TapBody entries carry a prerecorded Japanese voice clip. Those
-// are muted when a line triggers the motion, so the wording below
-// describes what is SEEN.
-export const HARU_MOTION_DESCRIPTIONS: Record<string, string[]> = {
-  Idle: [
-    "quiet standing rest, hands clasped in front, eyes forward",
-    "quiet standing rest with the head dipping and the gaze lowering, a little more withdrawn",
+  happy: [
+    { expressionId: "smile" },
+    { expressionId: "laugh", minIntensity: 0.8 },
   ],
-  TapBody: [
-    "arms unfold and hang open at her sides, ending on a closed-eye smile — an easy, welcoming settle",
-    "both hands rise beside her face, palms open, with a bright smile — delighted, excited",
-    "one hand lifts to her cheek while the other arm stays across her, face flat and attentive — a small 'oh?' or considering beat",
-    "arms fold across her chest and stay folded with a calm closed-mouth smile — composed and reserved, a reaction to being touched rather than a greeting",
-  ],
+  surprised: { expressionId: "surprised" },
+  sad: { expressionId: "sad" },
+  angry: { expressionId: "angry" },
 };

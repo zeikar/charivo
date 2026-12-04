@@ -1,16 +1,33 @@
+import { readFileSync } from "node:fs";
 import type { AvatarClassifier } from "@charivo/avatar";
 import { createCharivo, type TTSManager } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HARU_CHARACTER, HARU_EXPRESSION_DESCRIPTIONS } from "./character";
-import { HARU_AFFECT_MAP } from "./character";
+import { HARU_AFFECT_MAP, HARU_CHARACTER, HARU_MODEL_PATH } from "./character";
 import { createLineReaction, reactionForHint } from "./line-reaction";
 import { createReplyReview } from "./reply-review";
 
+// The model the show loads, read from the file, so an Iki refresh that renames
+// a face fails here instead of leaving the show without it.
+const MODEL = JSON.parse(
+  readFileSync(
+    new URL(`../../../public${HARU_MODEL_PATH}`, import.meta.url),
+    "utf8",
+  ),
+) as { expressions: { id: string }[]; motions: Record<string, unknown[]> };
 const CATALOG = {
-  expressions: Object.keys(HARU_EXPRESSION_DESCRIPTIONS),
-  motions: { TapBody: 4 },
+  expressions: MODEL.expressions.map(({ id }) => id),
+  motions: Object.fromEntries(
+    Object.entries(MODEL.motions).map(([group, clips]) => [
+      group,
+      clips.length,
+    ]),
+  ),
 };
+const VOICED = [
+  ["laugh", /excited/],
+  ["sad", /sad/],
+] as const;
 
 function setup(classifier: AvatarClassifier) {
   const classify = vi.fn(classifier);
@@ -38,25 +55,23 @@ describe("createLineReaction", () => {
   });
 
   it("answers the face, the motion and the voice style that goes with the face", async () => {
-    const motion = { group: "TapBody", index: 1 };
-    const { react } = setup(async () => ({ expressionId: "F04", motion }));
+    const motion = { group: "Shake", index: 0 };
+    const { react } = setup(async () => ({ expressionId: "sad", motion }));
     expect(await react("Oh no.")).toEqual({
-      affect: { expression: "F04", motion },
+      affect: { expression: "sad", motion },
       instructions: expect.stringContaining("sad"),
     });
   });
 
-  it.each([
-    ["F02", /excited/],
-    ["F04", /sad/],
-    ["F05", /excited/],
-    ["F08", /deadpan/],
-  ])("has the voice match the face %s", async (expressionId, style) => {
-    const { react } = setup(async () => ({ expressionId }));
-    expect((await react("Hi.")).instructions).toMatch(style);
-  });
+  it.each(VOICED)(
+    "has the voice match the face %s",
+    async (expressionId, style) => {
+      const { react } = setup(async () => ({ expressionId }));
+      expect((await react("Hi.")).instructions).toMatch(style);
+    },
+  );
 
-  it.each(["F01", "F03", "F06", "F07", "constructor", undefined])(
+  it.each(["smile", "angry", "surprised", "shy", "constructor", undefined])(
     "keeps Haru's own style with the face %s",
     async (expressionId) => {
       const { react } = setup(async () => ({ expressionId }));
@@ -109,6 +124,16 @@ describe("reactionForHint", () => {
   );
 });
 
+it("names only faces the model has", () => {
+  const named = [
+    ...Object.values(HARU_AFFECT_MAP).flatMap((faces) =>
+      (Array.isArray(faces) ? faces : [faces]).map((f) => f.expressionId),
+    ),
+    ...VOICED.map(([id]) => id),
+  ];
+  expect(CATALOG.expressions).toEqual(expect.arrayContaining(named));
+});
+
 it("leaves a hint the map does not show to the classifier", () => {
   expect(
     reactionForHint({ affect: "bored", intensity: 0.5 }, HARU_AFFECT_MAP),
@@ -143,10 +168,10 @@ function show(classifier: AvatarClassifier) {
 
 describe("a line on the cascade brain", () => {
   it("shows its face and is said in its style", async () => {
-    const { brain, log } = show(async () => ({ expressionId: "F04" }));
+    const { brain, log } = show(async () => ({ expressionId: "sad" }));
     await brain.submit({ kind: "user", text: "hi" }).done;
     expect(log).toEqual([
-      "face F04",
+      "face sad",
       "speak Oh no. {Soft, slow and sad, close to tears.}",
     ]);
   });
@@ -166,7 +191,7 @@ describe("a line on the cascade brain", () => {
     const { brain, log } = show(
       () =>
         new Promise((resolve) => {
-          finish = () => resolve({ expressionId: "F04" });
+          finish = () => resolve({ expressionId: "sad" });
         }),
     );
     const turn = brain.submit({ kind: "user", text: "hi" });

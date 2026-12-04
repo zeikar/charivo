@@ -11,16 +11,13 @@ export type LineReaction = Pick<CascadeReply, "affect" | "instructions">;
  */
 const REACTION_TIMEOUT_MS = 2_500;
 
-// The voice that goes with a face, by the meanings in character.ts. A face not
+// The voice that goes with a face, by the model's expression ids. A face not
 // listed keeps Haru's own style. Picked by ear from samples of the local voice
 // (2026-12-03), which follows some styles only: asked to sound surprised it was
 // not clearly so, and asked to whisper it did not.
-const EXCITED = "Very excited and loud, laughing, fast.";
 const VOICE_STYLES: Record<string, string> = {
-  F02: EXCITED,
-  F04: "Soft, slow and sad, close to tears.",
-  F05: EXCITED,
-  F08: "Flat, deadpan, unimpressed.",
+  laugh: "Very excited and loud, laughing, fast.",
+  sad: "Soft, slow and sad, close to tears.",
 };
 
 /**
