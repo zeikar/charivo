@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { DirectorSnapshot, Line } from "../../director";
 import type { A2ATask, A2ATaskState, AgentCard } from "../../game/a2a";
 import type { GameHiLoFrame } from "../../game/protocol";
 import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "../lib/character";
@@ -30,6 +31,8 @@ const fake = vi.hoisted(() => ({
   socket: null as GameClientOptions | null,
   starts: [] as { request: unknown; reply: Deferred<unknown> }[],
   cancels: [] as Deferred<unknown>[],
+  // The show's reports, in the order the client was asked to send them.
+  reports: [] as unknown[][],
 }));
 
 vi.mock("../lib/game-client", () => ({
@@ -38,8 +41,10 @@ vi.mock("../lib/game-client", () => ({
     return {
       connect: () => {},
       disconnect: () => {},
-      sendLine: () => {},
-      setShow: () => {},
+      sendLine: (id: string, state: string) =>
+        fake.reports.push(["line", id, state]),
+      setShow: (running: boolean) => fake.reports.push(["show", running]),
+      setFloor: (busy: boolean) => fake.reports.push(["floor", busy]),
     };
   },
 }));
@@ -140,6 +145,7 @@ beforeEach(() => {
   fake.socket = null;
   fake.starts.length = 0;
   fake.cancels.length = 0;
+  fake.reports.length = 0;
 });
 
 afterEach(() => {
@@ -270,5 +276,39 @@ describe("adopt", () => {
     expect(adopt("minesweeper")).toBe("minesweeper");
     expect(link.bridge.picked()).toBe("minesweeper");
     expect(link.game).toBe("minesweeper");
+  });
+});
+
+describe("the line reports", () => {
+  function snapshot(inFlight: Line | null): DirectorSnapshot {
+    return {
+      status: "running",
+      segmentIndex: null,
+      inFlight,
+      queue: [],
+      counters: {
+        linesSpoken: 0,
+        linesCancelled: 0,
+        linesFailed: 0,
+        eventsIgnored: 0,
+        cueLeaks: 0,
+      },
+      error: null,
+    };
+  }
+
+  it("send the show and its floor through the live client", async () => {
+    await mountConnected();
+    const line = { id: "line-1", source: "chat" } as Line;
+
+    link.bridge.lines.onDirector(snapshot(null), []);
+    link.bridge.lines.onDirector(snapshot(line), []);
+    link.bridge.lines.onDirector(snapshot(null), []);
+
+    expect(fake.reports).toEqual([
+      ["show", true],
+      ["floor", true],
+      ["floor", false],
+    ]);
   });
 });

@@ -1010,6 +1010,66 @@ describe("the show's line reports", () => {
   });
 });
 
+describe("the show's floor", () => {
+  it("passes each floor report to the outbox a run waits on, with its sender", async () => {
+    const contexts: GameRunContext[] = [];
+    const fake: GameModule = {
+      name: "Fake",
+      noun: "Fake",
+      hint: 'Say "start fake".',
+      skill: { id: "fake", name: "Fake", description: "Fake.", tags: [] },
+      command: (text) =>
+        text === "start fake"
+          ? {
+              started: "Fake started",
+              begin: (context) => {
+                contexts.push(context);
+                return { start: () => new Promise(() => {}), cancel() {} };
+              },
+            }
+          : null,
+    };
+    const brain = createGameBrain({
+      now: () => Date.now(),
+      newTaskId: () => "task-1",
+      newSeed: () => 1,
+      games: [fake],
+      send: () => {},
+      listener: () => SHOW,
+    });
+    brains.push(brain);
+    brain.handleRpc(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "SendMessage",
+        params: {
+          message: {
+            messageId: "m",
+            role: "ROLE_USER",
+            parts: [{ text: "start fake" }],
+          },
+        },
+      }),
+      "1.0",
+    );
+    const { outbox } = contexts[0];
+
+    brain.floor(true, SHOW);
+    let free = false;
+    void outbox.free(new AbortController().signal).then(() => {
+      free = true;
+    });
+    // Only the listener's report frees it.
+    brain.floor(false, OTHER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(free).toBe(false);
+    brain.floor(false, SHOW);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(free).toBe(true);
+  });
+});
+
 describe("lastView", () => {
   it("is null before any board and the last board frame after", async () => {
     const { brain, send, frames } = setup();

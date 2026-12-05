@@ -188,6 +188,7 @@ export function runGame<K extends string>(
     show: (running) => {
       if (!running) game.release(SHOW);
     },
+    floor: (busy) => game.floor(busy, SHOW),
   });
   const { brain, body } = stubs();
   // Found as the show finds it: the source remembers each event's hint, and

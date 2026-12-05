@@ -75,6 +75,9 @@ export function createGameServer(options: GameServerOptions): GameServer {
     const { frame } = parsed;
     if (frame.type === "line") {
       brain.line(frame.id, frame.state, ws);
+    } else if (frame.type === "floor") {
+      // Kept only for a declared show, so stopShow releases every report kept.
+      if (shows.includes(ws)) brain.floor(frame.busy, ws);
     } else if (!frame.running) {
       stopShow(ws);
     } else if (!shows.includes(ws)) {
@@ -220,7 +223,7 @@ export function createGameServer(options: GameServerOptions): GameServer {
         stopShow(ws);
       });
       ws.on("error", () => ws.terminate());
-      // The show's declaration and its line reports.
+      // The show's declaration, its line reports and its floor.
       ws.on("message", (data, isBinary) => receive(ws, data, isBinary));
       // The view as it stands, so a page that loads mid-game draws it.
       const view = brain.lastView();

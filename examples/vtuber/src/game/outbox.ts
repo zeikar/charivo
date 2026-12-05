@@ -5,8 +5,9 @@
 // waits for, is sent at once whatever its urgency. While a show listens, the
 // outbox follows each spoken notify it sends through the show's line reports
 // and owns the wait for each gated one, bounded by its own timers; a `toEnd`
-// line has no speak bound and is waited for until it is over. The match
-// waits on it for its move cadence, cascade pause, guess hold and those
+// line has no speak bound and is waited for until it is over. It also keeps
+// each show's report of its floor, so a move can wait for a quiet one. The
+// match waits on it for its move cadence, cascade pause, guess hold and those
 // lines.
 
 import { parseGameFrame } from "./protocol.ts";
@@ -82,8 +83,12 @@ export interface Outbox {
   wait(ms: number, signal: AbortSignal): Promise<void>;
   /** A show's report on a followed line; ignored unless `from` is the listener it was sent under. */
   line(id: string, state: LineState, from: unknown): void;
-  /** Ends the owner's waits and forgets its lines, as when its show stops or its socket closes. */
+  /** A show's report of its floor: whether any line of it, the game's or not, is in flight. Kept until `from` is released. */
+  floor(busy: boolean, from: unknown): void;
+  /** Ends the owner's waits and forgets its lines and its floor, as when its show stops or its socket closes. */
   release(owner: unknown): void;
+  /** Resolves once the listener's last floor report is not busy; at once with no listener. Rejects with the signal's reason once it aborts. */
+  free(signal: AbortSignal): Promise<void>;
   /** Resolves once the gated notify's wait ends; at once for null or an id with no wait. */
   settled(id: string | null, signal: AbortSignal): Promise<void>;
   /** Resolves once every line being spoken now, routine or gated, is over. */
@@ -99,7 +104,7 @@ export interface Outbox {
    * next board's opening waits for them; the last-sent times stay.
    */
   reset(): void;
-  /** Ends every wait, the end line's too, and clears every timer. */
+  /** Ends every wait, the end line's and the floor's too, and clears every timer. */
   close(): void;
 }
 
@@ -136,6 +141,9 @@ export function createOutbox({
   let endLine: Line | null = null;
   /** The `toEnd` lines a reset kept for the next board's opening. */
   const kept = new Set<Line>();
+  /** Each sender's last floor report, kept until that sender is released. */
+  const floors = new Map<unknown, boolean>();
+  const floorWaiters = new Set<() => void>();
 
   /** Serializes and validates; returns the frame to send, or null when it was dropped. */
   function validated(frame: object): string | null {
@@ -286,6 +294,19 @@ export function createOutbox({
     );
   }
 
+  // Read at each check, not at the report: the listener changes when the show
+  // that owned the waits is released, and the next one is read by its own
+  // last report.
+  function floorFree(): boolean {
+    const owner = listener?.() ?? null;
+    return owner === null || floors.get(owner) !== true;
+  }
+
+  function wakeIfFree(): void {
+    if (!floorFree()) return;
+    for (const waiter of [...floorWaiters]) waiter();
+  }
+
   function reset(): void {
     clearHeld();
     if (stateTimer !== null) clearTimeout(stateTimer);
@@ -398,10 +419,41 @@ export function createOutbox({
       }
     },
 
+    floor(busy, from) {
+      floors.set(from, busy);
+      wakeIfFree();
+    },
+
     release(owner) {
       for (const line of [...lines.values()]) {
         if (line.owner === owner) finish(line);
       }
+      floors.delete(owner);
+      wakeIfFree();
+    },
+
+    free(signal) {
+      return new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        if (floorFree()) {
+          resolve();
+          return;
+        }
+        const onFree = () => {
+          floorWaiters.delete(onFree);
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          floorWaiters.delete(onFree);
+          reject(signal.reason);
+        };
+        floorWaiters.add(onFree);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
     },
 
     settled(id, signal) {
@@ -432,6 +484,8 @@ export function createOutbox({
       reset();
       if (endLine !== null) finish(endLine);
       for (const line of [...kept]) finish(line);
+      floors.clear();
+      wakeIfFree();
     },
   };
 }

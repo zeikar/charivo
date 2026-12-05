@@ -1,9 +1,9 @@
 // The data plane between the game and the show: one JSON object per text
 // frame. The game sends context, notify and view frames (a board or a High-Low
-// deck); the show answers with show and line frames, so the game can wait for
-// a line it asked for. This module imports only the board rules, which import
-// only the pure PRNG, so the browser bundle and the Node process can both load
-// it as is.
+// deck); the show answers with show, line and floor frames, so the game can
+// wait for a line it asked for and for a quiet floor. This module imports
+// only the board rules, which import only the pure PRNG, so the browser bundle
+// and the Node process can both load it as is.
 import { cellLabel, parseCellLabel } from "./minesweeper/board.ts";
 
 export const GAME_HOST = "127.0.0.1";
@@ -138,8 +138,14 @@ export interface GameLineFrame {
   state: "started" | "over";
 }
 
+/** Whether any line of the show, the game's or not, holds the floor now. */
+export interface GameFloorFrame {
+  type: "floor";
+  busy: boolean;
+}
+
 export type ShowFrameResult =
-  | { success: true; frame: GameShowFrame | GameLineFrame }
+  | { success: true; frame: GameShowFrame | GameLineFrame | GameFloorFrame }
   | { success: false; reason: string };
 
 /** A show frame is a few dozen characters; this bounds what the game parses. */
@@ -289,7 +295,14 @@ export function parseShowFrame(raw: string): ShowFrameResult {
     };
   }
 
-  return showFail('type must be "show" or "line"');
+  if (frame.type === "floor") {
+    if (typeof frame.busy !== "boolean") {
+      return showFail("busy must be a boolean");
+    }
+    return { success: true, frame: { type: "floor", busy: frame.busy } };
+  }
+
+  return showFail('type must be "show", "line", or "floor"');
 }
 
 function showFail(reason: string): ShowFrameResult {

@@ -98,6 +98,8 @@ export interface GameBrain {
   lastView(): string | null;
   /** A show's report on one of the game's lines; see the outbox's `line`. */
   line(id: string, state: LineState, from: unknown): void;
+  /** A show's report of its floor; see the outbox's `floor`. */
+  floor(busy: boolean, from: unknown): void;
   /** Ends every wait the owner holds, as when its show stops or its socket closes. */
   release(owner: unknown): void;
   /** Stops the running board and every outbox timer. */
@@ -341,6 +343,10 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
 
     line(id, state, from) {
       outbox.line(id, state, from);
+    },
+
+    floor(busy, from) {
+      outbox.floor(busy, from);
     },
 
     release(owner) {

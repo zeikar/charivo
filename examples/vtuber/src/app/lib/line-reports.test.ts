@@ -24,14 +24,18 @@ function setup({
   plan?: ShowPlan;
   port?: FakePortOptions;
   idleAfterMs?: number;
-  reports?: { lineReports: LineReports; calls: Report[] };
+  reports?: { lineReports: LineReports; calls: Report[]; floors: boolean[] };
 } = {}) {
   const calls: Report[] = shared?.calls ?? [];
+  // Kept apart from `calls`, so a test of the line and show reports need not
+  // filter the floor out.
+  const floors: boolean[] = shared?.floors ?? [];
   const lineReports =
     shared?.lineReports ??
     createLineReports({
       line: (id, state) => calls.push(["line", id, state]),
       show: (running) => calls.push(["show", running]),
+      floor: (busy) => floors.push(busy),
     });
   const port = createFakePort(portOptions);
   const source = createPushSource();
@@ -67,13 +71,14 @@ function setup({
 
   return {
     calls,
+    floors,
     lineReports,
     port,
     director,
     entries,
     game,
     chat,
-    reports: { lineReports, calls },
+    reports: { lineReports, calls, floors },
   };
 }
 
@@ -313,6 +318,121 @@ describe("declaring the show", () => {
       ["show", true],
       ["line", "new", "started"],
       ["line", "new", "over"],
+    ]);
+  });
+});
+
+describe("reporting the floor", () => {
+  it("reports busy as a game line goes in flight, and free as it ends", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+    expect(stage.floors).toEqual([]);
+
+    stage.game("task-1:1");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports a viewer's answer holding the floor", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+
+    stage.chat("ann");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports idle talk holding the floor", async () => {
+    const stage = setup({ port: { durationMs: 1_000 }, idleAfterMs: 2_000 });
+    stage.director.start();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stage.entries).toContainEqual(
+      expect.objectContaining({
+        kind: "line-start",
+        line: expect.objectContaining({ source: "idle" }),
+      }),
+    );
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports a segment's cue holding the floor", async () => {
+    const stage = setup({
+      plan: {
+        segments: [
+          { kind: "opening", title: "Hi", cue: "Open.", durationMs: 600_000 },
+        ],
+      },
+      port: { durationMs: 1_000 },
+    });
+    stage.director.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stage.director.getSnapshot().inFlight?.source).toBe("segment");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports only a change, so snapshots with a line still in flight make no call", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+
+    stage.game("task-1:1");
+    // Queued behind the game line: a new snapshot, the same line in flight.
+    stage.chat("ann");
+    stage.chat("bob");
+    expect(stage.director.getSnapshot().queue).toHaveLength(2);
+    expect(stage.floors).toEqual([true]);
+  });
+
+  it("reports nothing after the show leaves running, and starts over in the next show", async () => {
+    const first = setup({ port: { durationMs: 5_000 } });
+    first.director.start();
+    first.game("task-1:1");
+    expect(first.floors).toEqual([true]);
+
+    await first.director.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(first.floors).toEqual([true]);
+
+    const second = setup({
+      port: { durationMs: 1_000 },
+      reports: first.reports,
+    });
+    second.director.start();
+    second.chat("ann");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second.floors).toEqual([true, true, false]);
+  });
+
+  it("runs as before when made with no floor option", async () => {
+    const calls: Report[] = [];
+    const lineReports = createLineReports({
+      line: (id, state) => calls.push(["line", id, state]),
+      show: (running) => calls.push(["show", running]),
+    });
+    const stage = setup({
+      port: { durationMs: 1_000 },
+      reports: { lineReports, calls, floors: [] },
+    });
+    stage.director.start();
+    stage.game("task-1:1");
+    stage.chat("ann");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await stage.director.stop();
+
+    expect(calls).toEqual([
+      ["show", true],
+      ["line", "task-1:1", "started"],
+      ["line", "task-1:1", "over"],
+      ["show", false],
     ]);
   });
 });

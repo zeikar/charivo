@@ -310,6 +310,63 @@ describe("createGameClient", () => {
       expect(frames(1)).toEqual([{ type: "show", running: true }]);
     });
 
+    it("setFloor sends on a change while connected", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      client.setFloor(true);
+      client.setFloor(false);
+      client.setFloor(false);
+      client.setFloor(true);
+      expect(frames(0)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+        { type: "floor", busy: false },
+        { type: "floor", busy: true },
+      ]);
+    });
+
+    it("sends a busy floor again after the show frame on every open while the show runs", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      socket(0).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(1).open();
+      expect(frames(1)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+      ]);
+      client.setFloor(false);
+      socket(1).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(2).open();
+      // A free floor is what the game assumes for every show it learns of.
+      expect(frames(2)).toEqual([{ type: "show", running: true }]);
+    });
+
+    it("forgets a busy floor when the show stops, so the next show reports it afresh", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      client.setShow(false);
+      client.setShow(true);
+      client.setFloor(true);
+      expect(frames(0)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+        { type: "show", running: false },
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+      ]);
+    });
+
     it("sends nothing on open while the show is not running", () => {
       const { client } = setup();
       client.connect();

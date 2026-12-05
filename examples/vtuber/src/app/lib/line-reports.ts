@@ -9,6 +9,11 @@ export interface LineReportsOptions {
   line(id: string, state: "started" | "over"): void;
   /** The show started running, or stopped running. */
   show(running: boolean): void;
+  /**
+   * A line of any source went in flight, or the floor emptied; reported on
+   * change while the show runs. A stopped show frees the floor game-side.
+   */
+  floor?(busy: boolean): void;
 }
 
 /**
@@ -17,12 +22,13 @@ export interface LineReportsOptions {
  * and the line it creates from there on by line id. Listens through
  * `onDirector`, which takes a Director listener's arguments.
  */
-export function createLineReports({ line, show }: LineReportsOptions) {
+export function createLineReports({ line, show, floor }: LineReportsOptions) {
   // Events emitted but not yet decided on, to the notify id.
   const pending = new Map<ShowEvent, string>();
   // Accepted lines not yet over, by line id, to the notify id.
   const lines = new Map<string, string>();
   let running = false;
+  let busy = false;
 
   function follow(entry: DirectorLogEntry): void {
     switch (entry.kind) {
@@ -66,6 +72,7 @@ export function createLineReports({ line, show }: LineReportsOptions) {
           running = false;
           pending.clear();
           lines.clear();
+          busy = false;
           show(false);
         }
         return;
@@ -75,6 +82,11 @@ export function createLineReports({ line, show }: LineReportsOptions) {
         show(true);
       }
       for (const entry of entries) follow(entry);
+      const inFlight = snapshot.inFlight !== null;
+      if (inFlight !== busy) {
+        busy = inFlight;
+        floor?.(busy);
+      }
     },
   };
 }

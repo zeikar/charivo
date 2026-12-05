@@ -14,10 +14,11 @@ import type { HighLowSeat } from "./high-low/match.ts";
 import { createHighLowRulePlayer } from "./high-low/player.ts";
 import type { HighLowPlayer } from "./high-low/player.ts";
 import type { HighLowStyle } from "./high-low/style.ts";
+import type { GameModule } from "./brain.ts";
 import { CANCELED_STATE_TEXT } from "./match.ts";
 import type { MatchSeat } from "./match.ts";
 import { createMinesweeperGame } from "./minesweeper/game.ts";
-import type { OutboxTiming } from "./outbox.ts";
+import type { Outbox, OutboxTiming } from "./outbox.ts";
 import type { PlayStyle } from "./play-style.ts";
 import { createRulePlayer } from "./player.ts";
 import type { MinesweeperPlayer } from "./player.ts";
@@ -523,6 +524,109 @@ describe("game server", () => {
 
       await report(show.ws, over);
       await until(() => boardsAfter(show.frames, first) > 0);
+    });
+  });
+
+  describe("the show's floor", () => {
+    /** A server whose one game never moves, and hands out the outbox it waits on. */
+    async function startProbe() {
+      const outboxes: Outbox[] = [];
+      const probe: GameModule = {
+        name: "Probe",
+        noun: "Probe",
+        hint: 'Say "start probe".',
+        skill: { id: "probe", name: "Probe", description: "Probe.", tags: [] },
+        command: (text) =>
+          text === "start probe"
+            ? {
+                started: "Probe started",
+                begin: ({ outbox }) => {
+                  outboxes.push(outbox);
+                  return { start: () => new Promise(() => {}), cancel() {} };
+                },
+              }
+            : null,
+      };
+      const server = createGameServer({ port: 0, games: [probe] });
+      servers.push(server);
+      const address = await server.listen();
+      await rpc(`http://127.0.0.1:${address.port}`, "SendMessage", {
+        message: {
+          messageId: "m1",
+          role: "ROLE_USER",
+          parts: [{ text: "start probe" }],
+        },
+      });
+      return { port: address.port, outbox: outboxes[0] };
+    }
+
+    /** Whether a wait for a free floor begun now ends by itself in a few ms. */
+    async function freeNow(outbox: Outbox): Promise<boolean> {
+      const controller = new AbortController();
+      let free = false;
+      const waiting = outbox.free(controller.signal).then(
+        () => {
+          free = true;
+        },
+        () => {},
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort(new Error("checked"));
+      await waiting;
+      return free;
+    }
+
+    it("holds the floor from the show's busy report until its free one", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      expect(await freeNow(outbox)).toBe(true);
+
+      await report(show.ws, { type: "floor", busy: true });
+      expect(await freeNow(outbox)).toBe(false);
+      await report(show.ws, { type: "floor", busy: false });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("ignores floor frames from a socket that has declared no running show", async () => {
+      const { port, outbox } = await startProbe();
+      const client = connect(port);
+      await client.opened;
+
+      await report(client.ws, { type: "floor", busy: true });
+      // Now the listener: a report kept from before its show would hold it.
+      await report(client.ws, { type: "show", running: true });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("frees the floor once its show reports stopped", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      await report(show.ws, { type: "floor", busy: true });
+
+      await report(show.ws, { type: "show", running: false });
+      expect(await freeNow(outbox)).toBe(true);
+      // And forgets it: the same socket's next show starts free.
+      await report(show.ws, { type: "show", running: true });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("frees the floor once its show's socket closes, and reads the next show by its own report", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      const next = await connectShow(port);
+      await report(show.ws, { type: "floor", busy: true });
+      await report(next.ws, { type: "floor", busy: true });
+
+      show.ws.close();
+      expect(await freeNow(outbox)).toBe(false);
+      // Freed only by the next show's own report, once the closed one is gone.
+      await report(next.ws, { type: "floor", busy: false });
+      await until(() => freeNow(outbox));
+
+      await report(next.ws, { type: "floor", busy: true });
+      expect(await freeNow(outbox)).toBe(false);
+      next.ws.close();
+      await until(() => freeNow(outbox));
     });
   });
 

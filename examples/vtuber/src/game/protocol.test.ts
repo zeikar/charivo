@@ -604,6 +604,33 @@ describe("parseShowFrame", () => {
     }
   });
 
+  it("round-trips a floor frame with both values", () => {
+    for (const busy of [true, false]) {
+      const frame = { type: "floor", busy };
+      expect(parseShow(frame)).toEqual({ success: true, frame });
+    }
+  });
+
+  it("refuses a floor frame whose busy is not a boolean, by field name", () => {
+    for (const frame of [
+      { type: "floor", busy: "true" },
+      { type: "floor", busy: 1 },
+      { type: "floor", busy: null },
+      { type: "floor" },
+    ]) {
+      expect(parseShow(frame), JSON.stringify(frame)).toEqual({
+        success: false,
+        reason: "busy must be a boolean",
+      });
+    }
+  });
+
+  it("fits a floor frame well inside the size cap", () => {
+    const raw = JSON.stringify({ type: "floor", busy: false });
+    expect(raw.length).toBeLessThan(SHOW_MAX_FRAME_CHARS);
+    expect(parseShow(raw).success).toBe(true);
+  });
+
   it("accepts an id of 1 and of 64 characters", () => {
     for (const id of ["a", "a".repeat(64)]) {
       expect(parseShow({ type: "line", id, state: "over" }).success).toBe(true);
@@ -620,6 +647,10 @@ describe("parseShowFrame", () => {
     expect(parseShow({ type: "show", running: true, extra: 1 })).toEqual({
       success: true,
       frame: { type: "show", running: true },
+    });
+    expect(parseShow({ type: "floor", busy: true, extra: 1 })).toEqual({
+      success: true,
+      frame: { type: "floor", busy: true },
     });
   });
 

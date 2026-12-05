@@ -141,6 +141,7 @@ export function useGameLink(): GameLink {
     const lines = createLineReports({
       line: (id, state) => clientRef.current?.sendLine(id, state),
       show: (running) => clientRef.current?.setShow(running),
+      floor: (busy) => clientRef.current?.setFloor(busy),
     });
     const stableBridge: GameBridge = {
       subscribe(listener) {

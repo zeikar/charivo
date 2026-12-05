@@ -832,3 +832,106 @@ describe("release", () => {
     expect(settled.done).toBe(false);
   });
 });
+
+describe("free", () => {
+  it("resolves at once with no listener, whatever any sender reported", async () => {
+    const { outbox } = setup();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("resolves at once when the listener has not reported, or reported free", async () => {
+    const { outbox } = listening();
+    const unreported = track(outbox.free(live()));
+    outbox.floor(true, SHOW);
+    outbox.floor(false, SHOW);
+    const reportedFree = track(outbox.free(live()));
+    await flush();
+    expect([unreported.done, reportedFree.done]).toEqual([true, true]);
+  });
+
+  it("waits after the listener reports busy until it reports free", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(free.done).toBe(false);
+    outbox.floor(true, SHOW);
+    await flush();
+    expect(free.done).toBe(false);
+    outbox.floor(false, SHOW);
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("is neither held nor freed by another sender's report", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, OTHER);
+    const unheld = track(outbox.free(live()));
+    await flush();
+    expect(unheld.done).toBe(true);
+
+    outbox.floor(true, SHOW);
+    const held = track(outbox.free(live()));
+    outbox.floor(false, OTHER);
+    await flush();
+    expect(held.done).toBe(false);
+    outbox.floor(false, SHOW);
+    await flush();
+    expect(held.done).toBe(true);
+  });
+
+  it("ends when the listener is released", async () => {
+    let current: unknown = SHOW;
+    const { outbox } = setup(undefined, { listener: () => current });
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    current = null;
+    outbox.release(SHOW);
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("reads a sender that becomes the listener after a release by its own last report", async () => {
+    let current: unknown = SHOW;
+    const { outbox } = setup(undefined, { listener: () => current });
+    outbox.floor(true, SHOW);
+    outbox.floor(true, OTHER);
+    const free = track(outbox.free(live()));
+    current = OTHER;
+    outbox.release(SHOW);
+    await flush();
+    expect(free.done).toBe(false);
+    outbox.floor(false, OTHER);
+    await flush();
+    expect(free.done).toBe(true);
+
+    // The released sender's report is gone: had it been kept, its listening
+    // again would hold the floor busy.
+    current = SHOW;
+    const again = track(outbox.free(live()));
+    await flush();
+    expect(again.done).toBe(true);
+  });
+
+  it("ends on close", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    outbox.close();
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("rejects with the signal's reason when aborted, and at once on an aborted signal", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const controller = new AbortController();
+    const waiting = outbox.free(controller.signal);
+    controller.abort(new Error("canceled"));
+    await expect(waiting).rejects.toThrow("canceled");
+    await expect(outbox.free(controller.signal)).rejects.toThrow("canceled");
+  });
+});
