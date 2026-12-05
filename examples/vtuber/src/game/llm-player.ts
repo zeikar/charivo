@@ -1,8 +1,10 @@
-// The LLM player: asks OpenAI to pick among near-tied forced guesses. This is
-// the one game module that holds the key and makes the network call; the key
-// is injected by `main.ts`. Every failure falls back to the rule pick, and no
-// provider text or key ever reaches a reason or the console.
+// The Minesweeper LLM player: asks the model to pick among near-tied forced
+// guesses, through `llm-choice.ts`, which holds the key and the network call.
+// Every failure falls back to the rule pick, and the model's reason is
+// capped and filtered before it can be narrated.
 
+import { createLlmChooser } from "./llm-choice.ts";
+import type { LlmPlayerUsage, LlmProcessBudget } from "./llm-choice.ts";
 import { cellLabel } from "./minesweeper/board.ts";
 import type { BoardAction, BoardObservation } from "./minesweeper/board.ts";
 import type { PlayStyle } from "./play-style.ts";
@@ -15,11 +17,15 @@ import type {
   PlayerDecision,
 } from "./player.ts";
 
-export const LLM_PLAYER_MODEL = "gpt-5.6-terra";
-export const LLM_PLAYER_TIMEOUT_MS = 6_000;
-export const LLM_PLAYER_MAX_COMPLETION_TOKENS = 150;
-export const MAX_LLM_CALLS_PER_BOARD = 8;
-export const MAX_LLM_CALLS_PER_PROCESS = 60;
+export {
+  LLM_PLAYER_MODEL,
+  LLM_PLAYER_TIMEOUT_MS,
+  LLM_PLAYER_MAX_COMPLETION_TOKENS,
+  MAX_LLM_CALLS_PER_TASK as MAX_LLM_CALLS_PER_BOARD,
+  MAX_LLM_CALLS_PER_PROCESS,
+} from "./llm-choice.ts";
+export type { LlmPlayerUsage, LlmProcessBudget } from "./llm-choice.ts";
+
 export const LLM_REASON_MAX_CODE_POINTS = 60;
 /** Replaces a reason that names a number, a cell or odds, which the narration could contradict. */
 export const LLM_NEUTRAL_REASON = "a near tie, settled on a hunch";
@@ -29,8 +35,6 @@ const NAMES_A_NUMBER_OR_CELL = /\p{Nd}/u;
 // reason costs less than odds the board does not back.
 const NAMES_ODDS =
   /[%\uFF05]|(?<![\p{L}\p{N}])(?:(?:coin|toss)[\s\p{Pd}]*(?:flip|toss|up)(?:s|es)?|chances?|odds|per\s?cent(?:ages?)?|fifty|one[\s\p{Pd}]+(?:in|out[\s\p{Pd}]of)|(?:un)?likely|likelier|likeliest|likelihood|probabl[ey]|probabilit(?:y|ies)|half)(?![\p{L}\p{N}])/iu;
-
-const CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions";
 
 // Static and persona-neutral, so every call shares one prompt prefix; the
 // persona arrives as the play style's digest in the user message.
@@ -62,16 +66,6 @@ export const LLM_PLAYER_RESPONSE_FORMAT = {
     },
   },
 };
-
-/** Shared by every board's player in one process. */
-export interface LlmProcessBudget {
-  calls: number;
-}
-
-export interface LlmPlayerUsage {
-  llmCalls: number;
-  tokens: number;
-}
 
 export interface LlmPlayer extends MinesweeperPlayer {
   usage(): LlmPlayerUsage;
@@ -159,28 +153,17 @@ export function capReason(reason: string): string {
   return [...flat].slice(0, LLM_REASON_MAX_CODE_POINTS).join("").trimEnd();
 }
 
-interface ChatCompletion {
-  choices?: {
-    finish_reason?: unknown;
-    message?: { content?: unknown; refusal?: unknown };
-  }[];
-  usage?: {
-    prompt_tokens?: unknown;
-    completion_tokens?: unknown;
-    total_tokens?: unknown;
-  };
-}
-
-const count = (value: unknown) =>
-  typeof value === "number" && Number.isFinite(value) ? value : 0;
-
 export function createLlmPlayer(options: LlmPlayerOptions): LlmPlayer {
-  const { apiKey, rule, style, processBudget } = options;
-  const fetchImpl = options.fetch;
-  let llmCalls = 0;
-  let tokens = 0;
+  const { rule, style } = options;
+  const chooser = createLlmChooser({
+    apiKey: options.apiKey,
+    fetch: options.fetch,
+    processBudget: options.processBudget,
+    noun: "board",
+  });
 
-  // `why` is always a fixed string from this file, never provider text.
+  // `why` is always a fixed string from this file or `llm-choice.ts`, never
+  // provider text.
   async function fallback(
     obs: Observation<BoardObservation>,
     decideOptions: DecideOptions,
@@ -191,64 +174,8 @@ export function createLlmPlayer(options: LlmPlayerOptions): LlmPlayer {
     return { ...decision, by: "fallback" };
   }
 
-  // Resolves to the parsed response body, or to a fixed failure label.
-  async function post(
-    body: unknown,
-    signal: AbortSignal,
-  ): Promise<{ json: unknown } | { failed: string }> {
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, LLM_PLAYER_TIMEOUT_MS);
-    const onAbort = () => controller.abort();
-    signal.addEventListener("abort", onAbort, { once: true });
-    // The caught error is never read: it may carry the provider's text.
-    const failure = (otherwise: string) => ({
-      failed: timedOut ? "timeout" : signal.aborted ? "aborted" : otherwise,
-    });
-    try {
-      let response: Response;
-      try {
-        response = await fetchImpl(CHAT_COMPLETIONS_URL, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${apiKey}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
-      } catch {
-        return failure("network error");
-      }
-      if (!response.ok) return { failed: `HTTP ${response.status}` };
-      try {
-        return { json: await response.json() };
-      } catch {
-        return failure("invalid response JSON");
-      }
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    }
-  }
-
-  function recordUsage(completion: ChatCompletion) {
-    const usage = completion.usage;
-    if (!usage) return;
-    const total = count(usage.total_tokens);
-    tokens += total;
-    console.log(
-      `LLM player usage: ${count(usage.prompt_tokens)} prompt + ` +
-        `${count(usage.completion_tokens)} completion = ${total} tokens ` +
-        `(${tokens} this board)`,
-    );
-  }
-
   return {
-    usage: () => ({ llmCalls, tokens }),
+    usage: () => chooser.usage(),
 
     async decide(obs, decideOptions) {
       const { view, analysis } = obs;
@@ -259,77 +186,22 @@ export function createLlmPlayer(options: LlmPlayerOptions): LlmPlayer {
       ) {
         return rule.decide(obs, decideOptions);
       }
-      if (decideOptions.signal.aborted) {
-        return fallback(obs, decideOptions, "aborted");
-      }
-      if (
-        llmCalls >= MAX_LLM_CALLS_PER_BOARD ||
-        processBudget.calls >= MAX_LLM_CALLS_PER_PROCESS
-      ) {
-        return fallback(obs, decideOptions, "call cap reached");
-      }
-      llmCalls++;
-      processBudget.calls++;
-
-      const result = await post(
-        {
-          model: LLM_PLAYER_MODEL,
-          reasoning_effort: "none",
-          max_completion_tokens: LLM_PLAYER_MAX_COMPLETION_TOKENS,
-          response_format: LLM_PLAYER_RESPONSE_FORMAT,
-          messages: [
-            { role: "system", content: LLM_PLAYER_SYSTEM_PROMPT },
-            {
-              role: "user",
-              content: llmPlayerUserMessage(
-                view,
-                analysis.exact,
-                candidates,
-                style,
-              ),
-            },
-          ],
-        },
-        decideOptions.signal,
-      );
+      const result = await chooser.choose({
+        systemPrompt: LLM_PLAYER_SYSTEM_PROMPT,
+        responseFormat: LLM_PLAYER_RESPONSE_FORMAT,
+        userMessage: llmPlayerUserMessage(
+          view,
+          analysis.exact,
+          candidates,
+          style,
+        ),
+        optionCount: candidates.length,
+        signal: decideOptions.signal,
+      });
       if ("failed" in result) {
         return fallback(obs, decideOptions, result.failed);
       }
-      if (typeof result.json !== "object" || result.json === null) {
-        return fallback(obs, decideOptions, "invalid response");
-      }
-      const completion = result.json as ChatCompletion;
-      recordUsage(completion);
-
-      const first = Array.isArray(completion.choices)
-        ? completion.choices[0]
-        : undefined;
-      const message = first?.message;
-      if (!message) return fallback(obs, decideOptions, "invalid response");
-      if (typeof message.refusal === "string" && message.refusal !== "") {
-        return fallback(obs, decideOptions, "refusal");
-      }
-      if (first.finish_reason === "length") {
-        return fallback(obs, decideOptions, "incomplete reply");
-      }
-      let reply: unknown;
-      try {
-        reply = JSON.parse(String(message.content));
-      } catch {
-        return fallback(obs, decideOptions, "invalid reply JSON");
-      }
-      const { choice, reason } = (reply ?? {}) as {
-        choice?: unknown;
-        reason?: unknown;
-      };
-      if (
-        typeof choice !== "number" ||
-        !Number.isInteger(choice) ||
-        choice < 1 ||
-        choice > candidates.length
-      ) {
-        return fallback(obs, decideOptions, "invalid choice");
-      }
+      const { choice, reason } = result.reply;
       const capped = typeof reason === "string" ? capReason(reason) : "";
       if (capped === "") return fallback(obs, decideOptions, "empty reason");
       const picked = candidates[choice - 1];
