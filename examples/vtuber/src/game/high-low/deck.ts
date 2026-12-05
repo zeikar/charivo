@@ -87,6 +87,36 @@ function shuffledDeck(seed: number): Card[] {
   return deck;
 }
 
+const RANK_WORDS: Record<string, string> = {
+  "2": "two",
+  "3": "three",
+  "4": "four",
+  "5": "five",
+  "6": "six",
+  "7": "seven",
+  "8": "eight",
+  "9": "nine",
+  T: "ten",
+  J: "jack",
+  Q: "queen",
+  K: "king",
+  A: "ace",
+};
+const SUIT_WORDS: Record<string, string> = {
+  S: "spades",
+  H: "hearts",
+  D: "diamonds",
+  C: "clubs",
+};
+
+/**
+ * A card in words: "nine of clubs". Spelled out so the voice never reads "9C"
+ * letter by letter; the page names a card the same way.
+ */
+export function cardWords(card: string): string {
+  return `${RANK_WORDS[card[0]]} of ${SUIT_WORDS[card[1]]}`;
+}
+
 // The multiplier stays unrounded; only the points shown and banked round.
 const pointsFor = (multiplier: number) =>
   Math.min(HILO_MAX_POINTS, Math.round(HILO_BASE_POINTS * multiplier));

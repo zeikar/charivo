@@ -1,9 +1,14 @@
 import { useEffect, useRef, type RefObject } from "react";
 
 import type { GazeCoordinates } from "@charivo/core";
-import type { GameBoardFrame } from "../../game/protocol";
+import type { GameViewFrame } from "../../game/protocol";
 import { HARU_GAZE_ORIGIN } from "../lib/character";
-import { createGazeTracker, gazeToward, type GazeTarget } from "../lib/gaze";
+import {
+  createGazeTracker,
+  gazeBoard,
+  gazeToward,
+  type GazeTarget,
+} from "../lib/gaze";
 import type { VtuberShow } from "./useVtuberShow";
 
 const TICK_MS = 150;
@@ -44,20 +49,20 @@ function direction(target: GazeTarget, stage: HTMLElement): GazeCoordinates {
 /** Turns Haru to what the show is about, for as long as one runs. */
 export function useGaze({
   show,
-  board,
+  view,
   stageRef,
 }: {
   show: VtuberShow;
-  board: GameBoardFrame | null;
+  view: GameViewFrame | null;
   stageRef: RefObject<HTMLDivElement | null>;
 }) {
   const { look, snapshot, status, log } = show;
   const running = snapshot?.status === "running";
 
   // Read by the tick, so it does not restart on every render.
-  const latest = useRef({ snapshot, status, log, board });
+  const latest = useRef({ snapshot, status, log, view });
   useEffect(() => {
-    latest.current = { snapshot, status, log, board };
+    latest.current = { snapshot, status, log, view };
   });
 
   useEffect(() => {
@@ -68,11 +73,11 @@ export function useGaze({
     const tick = () => {
       const stage = stageRef.current;
       if (!stage) return;
-      const { snapshot, status, log, board } = latest.current;
+      const { snapshot, status, log, view } = latest.current;
       const target = tracker.step(Date.now(), {
         line: snapshot?.inFlight ?? null,
         speaking: status === "speaking",
-        board,
+        board: gazeBoard(view),
         entries: log.entries,
       });
       // Every tick: the same target moves when the view or the window changes.

@@ -18,6 +18,7 @@ import type {
   HighLowView,
   Settlement,
 } from "./deck.ts";
+import { cardWords } from "./deck.ts";
 import type { DecisiveKind } from "./player.ts";
 
 export const DECISIVE_PENDING_TTL_MS = 3_000;
@@ -44,31 +45,7 @@ const SCORE_EMPTY_BUST = 25;
 const SCORE_PUSH = 20;
 const SCORE_START = 10;
 
-const RANK_WORDS: Record<string, string> = {
-  "2": "two",
-  "3": "three",
-  "4": "four",
-  "5": "five",
-  "6": "six",
-  "7": "seven",
-  "8": "eight",
-  "9": "nine",
-  T: "ten",
-  J: "jack",
-  Q: "queen",
-  K: "king",
-  A: "ace",
-};
-const SUIT_WORDS: Record<string, string> = {
-  S: "spades",
-  H: "hearts",
-  D: "diamonds",
-  C: "clubs",
-};
-
-// Spelled out so the voice never reads "9C" letter by letter.
-const cardName = (card: Card) =>
-  `the ${RANK_WORDS[card[0]]} of ${SUIT_WORDS[card[1]]}`;
+const cardName = (card: Card) => `the ${cardWords(card)}`;
 const points = (n: number) => `${n.toLocaleString("en-US")} points`;
 /** The run's points; only for a run with a right call. */
 const won = (rungs: readonly number[]) => points(rungs[rungs.length - 1]);

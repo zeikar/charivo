@@ -1,0 +1,453 @@
+/* The High-Low table. Every size is in em, so the caller sizes the whole
+   table with its font size, and every colour is a --hl-* variable the caller
+   sets (OPERATOR_COLORS in HighLowView.tsx lists them). Nothing is told by
+   colour alone: each side, outcome and mark also has a word or a shape. */
+.table {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1em;
+  color: var(--hl-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  border-radius: 0.7em;
+  background: var(--hl-well);
+  font-size: 1.15em;
+  line-height: 1.3;
+}
+
+.strip > div {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.35em;
+  padding: 0.4em 0.45em;
+  box-shadow: -1px 0 0 var(--hl-rule);
+}
+
+.strip dt {
+  font-weight: 600;
+  color: var(--hl-muted);
+}
+
+.strip dd {
+  font-weight: 700;
+}
+
+.cashOut dd {
+  color: var(--hl-accent);
+}
+
+.lostPoints {
+  font-weight: 600;
+  color: var(--hl-muted);
+}
+
+.lostWord {
+  color: var(--hl-bad);
+}
+
+.cashOut dd.off,
+.max {
+  font-weight: 600;
+  color: var(--hl-muted);
+}
+
+.play {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10.5em;
+  align-items: center;
+  gap: 1em;
+}
+
+.pair {
+  display: flex;
+  justify-content: center;
+  gap: 1.5em;
+}
+
+.card,
+.slot {
+  position: relative;
+  flex: none;
+  width: 11.8em;
+  aspect-ratio: 5 / 7;
+}
+
+.card {
+  overflow: hidden;
+  border-radius: 0.9em;
+}
+
+.face {
+  background: var(--hl-face);
+  box-shadow:
+    inset 0 0 0 1px var(--hl-face-edge),
+    0 0.5em 1.4em rgb(8 6 30 / 0.3);
+  color: var(--hl-ink);
+}
+
+.red {
+  color: var(--hl-red);
+}
+
+.rank {
+  position: absolute;
+  top: 0.12em;
+  left: 0.16em;
+  font-size: 4.6em;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+
+.cornerSuit {
+  position: absolute;
+  top: 5.3em;
+  left: 0.9em;
+  width: 2.6em;
+  height: 2.6em;
+}
+
+.bigSuit {
+  position: absolute;
+  right: 0.75em;
+  bottom: 0.75em;
+  width: 6.2em;
+  height: 6.2em;
+}
+
+/* A card back's lattice, inside a face-coloured edge. */
+.back {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1em;
+  border: 0.35em solid var(--hl-face);
+  background-color: var(--hl-back);
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      var(--hl-back-line) 0 0.12em,
+      transparent 0.12em 1.3em
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      var(--hl-back-line) 0 0.12em,
+      transparent 0.12em 1.3em
+    );
+  box-shadow: 0 0.5em 1.4em rgb(8 6 30 / 0.3);
+  color: var(--hl-call);
+  text-align: center;
+}
+
+/* The call waits on this card: a ring as well as the glow. */
+.called {
+  box-shadow:
+    0 0 0 0.22em var(--hl-accent),
+    var(--hl-glow);
+}
+
+.callArrow {
+  font-size: 2em;
+  line-height: 1;
+}
+
+.call {
+  font-size: 2.3em;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.backMark {
+  font-size: 5em;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--hl-muted);
+  opacity: 0.6;
+}
+
+.backNote {
+  padding: 0 0.4em;
+  font-size: 1.45em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.stamp {
+  position: absolute;
+  top: -0.55em;
+  right: -0.6em;
+  display: flex;
+  align-items: center;
+  gap: 0.3em;
+  border: 0.16em solid var(--hl-push);
+  border-radius: 99em;
+  padding: 0.15em 0.65em;
+  background: var(--hl-rung);
+  font-size: 1.35em;
+  font-weight: 800;
+  box-shadow: 0 0.3em 0.9em rgb(8 6 30 / 0.35);
+}
+
+.stamp[data-outcome="correct"] {
+  border-color: var(--hl-good);
+}
+
+.stamp[data-outcome="bust"] {
+  border-color: var(--hl-bad);
+}
+
+.stampMark {
+  color: var(--hl-push);
+}
+
+.stamp[data-outcome="correct"] .stampMark {
+  color: var(--hl-good);
+}
+
+.stamp[data-outcome="bust"] .stampMark {
+  color: var(--hl-bad);
+}
+
+.callLine {
+  margin-top: 0.75em;
+  font-size: 1.4em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.callLine[data-outcome="correct"] {
+  color: var(--hl-good);
+}
+
+.callLine[data-outcome="bust"] {
+  color: var(--hl-bad);
+}
+
+.callLine[data-outcome="banked"] {
+  color: var(--hl-accent);
+}
+
+/* Newest on top, joined by a rail behind the rungs. */
+.ladder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45em;
+}
+
+.ladder::before {
+  content: "";
+  position: absolute;
+  top: 0.8em;
+  bottom: 0.8em;
+  left: calc(50% - 0.07em);
+  width: 0.14em;
+  background: var(--hl-rule);
+}
+
+.rung {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 0.5em;
+  border: 0.12em solid var(--hl-rule);
+  border-radius: 0.7em;
+  padding: 0.3em 0.7em;
+  background: var(--hl-rung);
+  color: var(--hl-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Still to play for. */
+.next {
+  border-style: dashed;
+}
+
+.current {
+  border: 0.2em solid var(--hl-accent);
+  color: var(--hl-text);
+}
+
+.current[data-tag="lost"] {
+  border-color: var(--hl-bad);
+}
+
+.current[data-tag="lost"] .rungMult,
+.current[data-tag="lost"] .rungPts {
+  text-decoration: line-through;
+}
+
+.tag {
+  flex-basis: 100%;
+  font-size: 0.9em;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--hl-accent);
+}
+
+.current[data-tag="lost"] .tag {
+  color: var(--hl-bad);
+}
+
+.rungMult {
+  font-size: 1.25em;
+  font-weight: 700;
+}
+
+.current .rungMult {
+  font-size: 1.45em;
+}
+
+.rungPts {
+  font-size: 1.05em;
+  font-weight: 600;
+}
+
+.odds {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45em;
+}
+
+.oddsCaption {
+  font-size: 1.15em;
+  font-weight: 600;
+  color: var(--hl-muted);
+}
+
+.bar {
+  display: flex;
+  gap: 0.15em;
+  height: 1em;
+  overflow: hidden;
+  border-radius: 99em;
+  background: var(--hl-well);
+}
+
+.bar > span {
+  flex-basis: 0;
+}
+
+.side[data-side="higher"] .sideMark {
+  color: var(--hl-higher);
+}
+
+.bar > [data-side="higher"] {
+  background: var(--hl-higher);
+}
+
+.bar > [data-side="push"] {
+  background: var(--hl-push);
+}
+
+.bar > [data-side="lower"] {
+  background: var(--hl-lower);
+}
+
+.side[data-side="push"] .sideMark {
+  color: var(--hl-push);
+}
+
+.side[data-side="lower"] .sideMark {
+  color: var(--hl-lower);
+}
+
+.oddsLabels {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  font-size: 1.35em;
+  font-weight: 700;
+}
+
+.oddsLabels li:nth-child(2) {
+  text-align: center;
+}
+
+.oddsLabels li:last-child {
+  text-align: end;
+}
+
+.side {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+  border-radius: 0.4em;
+  padding: 0.05em 0.35em;
+}
+
+/* The side the call is on: boxed. */
+.side[data-called] {
+  box-shadow: inset 0 0 0 0.12em var(--hl-accent);
+}
+
+.sideMark {
+  font-size: 0.85em;
+}
+
+/* A rung is not a flex row like a side's label, so it spaces its own mark. */
+.rungMult .sideMark {
+  margin-right: 0.3em;
+}
+
+.trail {
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  min-height: 2.9em;
+  border-radius: 0.7em;
+  padding: 0.45em 0.9em;
+  background: var(--hl-well);
+}
+
+.trailLabel {
+  flex: none;
+  font-size: 1.15em;
+  font-weight: 600;
+  color: var(--hl-muted);
+}
+
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  min-width: 0;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 0.1em;
+  border-radius: 0.35em;
+  padding: 0.15em 0.4em;
+  background: var(--hl-face);
+  box-shadow: inset 0 0 0 1px var(--hl-face-edge);
+  color: var(--hl-ink);
+  font-size: 1.25em;
+  font-weight: 800;
+}
+
+.chip svg {
+  width: 0.85em;
+  height: 0.85em;
+}
+
+.chip.red {
+  color: var(--hl-red);
+}
+
+.trailNote {
+  font-size: 1.15em;
+  font-weight: 600;
+  color: var(--hl-muted);
+}

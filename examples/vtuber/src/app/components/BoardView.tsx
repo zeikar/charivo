@@ -267,7 +267,7 @@ export function BoardView({ board }: { board: GameBoardFrame | null }) {
         ) : (
           <div className="mx-3 flex min-h-48 w-full flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 px-6 py-8 text-center sm:mx-0">
             <p className="max-w-56 text-sm leading-relaxed text-gray-500">
-              Turn on Live game in the Director panel, then start a board.
+              Turn on Live game in the Director panel, then start a game.
             </p>
           </div>
         )}

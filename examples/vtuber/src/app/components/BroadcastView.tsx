@@ -1,5 +1,5 @@
 import type { DirectorSnapshot, ShowPlan } from "../../director";
-import type { GameBoardFrame } from "../../game/protocol";
+import type { GameViewFrame } from "../../game/protocol";
 import { HARU_CHARACTER } from "../lib/character";
 import type { BroadcastScene } from "../lib/broadcast-scene";
 import { buildTranscript, type ShowLog } from "../lib/show-log";
@@ -11,6 +11,11 @@ import {
   STATUS_LABELS,
 } from "./BoardView";
 import styles from "./BroadcastView.module.css";
+import {
+  describeCardsLeft,
+  HighLowTable,
+  HILO_STATUS_LABELS,
+} from "./HighLowView";
 import { FOCUS_RING } from "./focus-ring";
 
 // No blue and no amber: those are Haru's and the super chat's.
@@ -61,7 +66,7 @@ function Chat({ log, scene }: { log: ShowLog; scene: BroadcastScene }) {
 
 type BroadcastViewProps = {
   scene: BroadcastScene;
-  board: GameBoardFrame | null;
+  view: GameViewFrame | null;
   snapshot: DirectorSnapshot | null;
   plan: ShowPlan;
   log: ShowLog;
@@ -76,7 +81,7 @@ type BroadcastViewProps = {
  */
 export function BroadcastView({
   scene,
-  board,
+  view,
   snapshot,
   plan,
   log,
@@ -98,21 +103,36 @@ export function BroadcastView({
         <div
           className={`${styles.room} ${scene === "game" ? styles.roomDim : ""}`}
         />
-        {scene === "game" && board ? (
+        {scene === "game" && view?.type === "board" ? (
           <section aria-label="Minesweeper board" className={styles.board}>
             <div className={styles.boardHead}>
               <h1 className={styles.title}>{title || "Minesweeper"}</h1>
-              <p className={styles.status} data-status={board.status}>
-                {difficultyName(board)}, {describeMines(board)}
-                {board.status !== "playing" &&
-                  `, ${STATUS_LABELS[board.status].toLowerCase()}`}
+              <p className={styles.status} data-status={view.status}>
+                {difficultyName(view)}, {describeMines(view)}
+                {view.status !== "playing" &&
+                  `, ${STATUS_LABELS[view.status].toLowerCase()}`}
               </p>
             </div>
             <BoardGrid
-              board={board}
-              cellFontSize={`${60 / board.cols}cqw`}
+              board={view}
+              cellFontSize={`${60 / view.cols}cqw`}
               className={styles.grid}
             />
+          </section>
+        ) : scene === "game" && view?.type === "hilo" ? (
+          <section
+            aria-label="High-Low deck"
+            className={`${styles.board} ${styles.hilo}`}
+          >
+            <div className={styles.boardHead}>
+              <h1 className={styles.title}>{title || "High-Low"}</h1>
+              <p className={styles.status} data-status={view.status}>
+                Run {view.run}, {describeCardsLeft(view)}
+                {view.status !== "playing" &&
+                  `, ${HILO_STATUS_LABELS[view.status].toLowerCase()}`}
+              </p>
+            </div>
+            <HighLowTable frame={view} className={styles.hiloTable} />
           </section>
         ) : (
           title && <h1 className={styles.talkTitle}>{title}</h1>

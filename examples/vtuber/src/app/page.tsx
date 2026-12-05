@@ -6,6 +6,7 @@ import { BoardView } from "./components/BoardView";
 import { BroadcastView } from "./components/BroadcastView";
 import { ChatPanel } from "./components/ChatPanel";
 import { DirectorPanel } from "./components/DirectorPanel";
+import { HighLowView } from "./components/HighLowView";
 import { ShowBar } from "./components/ShowBar";
 import { Stage } from "./components/Stage";
 import { useBoardAutoplay } from "./hooks/useBoardAutoplay";
@@ -21,8 +22,7 @@ export default function Home() {
   const game = useGameLink();
   const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
   useBoardAutoplay({ show, game });
-  const board = game.view?.type === "board" ? game.view : null;
-  useGaze({ show, board, stageRef: canvasContainerRef });
+  useGaze({ show, view: game.view, stageRef: canvasContainerRef });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
@@ -43,7 +43,7 @@ export default function Home() {
       {scene && (
         <BroadcastView
           scene={scene}
-          board={board}
+          view={game.view}
           snapshot={show.snapshot}
           plan={show.plan}
           log={show.log}
@@ -82,7 +82,11 @@ export default function Home() {
             broadcastScene={scene}
           />
           <div inert={broadcast} className="contents">
-            <BoardView board={board} />
+            {game.view?.type === "hilo" ? (
+              <HighLowView frame={game.view} />
+            ) : (
+              <BoardView board={game.view} />
+            )}
           </div>
         </div>
 

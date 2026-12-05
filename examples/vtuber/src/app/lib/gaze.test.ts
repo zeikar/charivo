@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DirectorLogEntry, Line } from "../../director";
-import type { GameBoardFrame } from "../../game/protocol";
+import type { GameBoardFrame, GameHiLoFrame } from "../../game/protocol";
 import {
   createGazeTracker,
+  gazeBoard,
   gazeTarget,
   gazeToward,
   sameTarget,
@@ -169,7 +170,82 @@ function follow(...inputs: Partial<GazeInput>[]) {
 
 const line = (id: string, source: Line["source"]) => ({ id, source }) as Line;
 const frame = (over: Partial<GameBoardFrame> = {}) =>
-  ({ status: "playing", ...over }) as GameBoardFrame;
+  gazeBoard({ type: "board", status: "playing", ...over } as GameBoardFrame);
+
+const TURN: GameHiLoFrame = {
+  type: "hilo",
+  rev: 4,
+  status: "playing",
+  run: 1,
+  left: 48,
+  card: "9C",
+  higher: 20,
+  lower: 25,
+  ifHigher: 225,
+  ifLower: 180,
+  rungs: [150],
+  banked: 0,
+  trail: ["5H", "2D"],
+};
+const PENDING: GameHiLoFrame = { ...TURN, pending: "higher" };
+const BUST: GameHiLoFrame = {
+  ...PENDING,
+  rev: 5,
+  drawn: "4H",
+  outcome: "bust",
+};
+const hilo = (over: Partial<GameHiLoFrame> = {}) =>
+  gazeBoard({ ...TURN, ...over });
+
+describe("gazeBoard", () => {
+  it("has nothing to look at without a view", () => {
+    expect(gazeBoard(null)).toBeNull();
+  });
+
+  it("reads a board as playing, its pending cell and a loss", () => {
+    expect(frame({ pending: "D4" })).toEqual({
+      playing: true,
+      pending: "D4",
+      lost: false,
+    });
+    expect(frame({ status: "won" })).toEqual({
+      playing: false,
+      pending: undefined,
+      lost: false,
+    });
+    expect(frame({ status: "lost" })).toMatchObject({
+      playing: false,
+      lost: true,
+    });
+  });
+
+  it("reads a deck as playing, the next card while a call waits, and a bust as lost", () => {
+    expect(gazeBoard(TURN)).toEqual({
+      playing: true,
+      pending: undefined,
+      lost: false,
+    });
+    expect(gazeBoard(PENDING)).toMatchObject({
+      playing: true,
+      pending: "next",
+      lost: false,
+    });
+    // Turned: the call is settled, so it is no longer waiting.
+    expect(gazeBoard(BUST)).toEqual({
+      playing: true,
+      pending: undefined,
+      lost: true,
+    });
+    expect(hilo({ pending: "lower", drawn: "QS", outcome: "correct" })).toEqual(
+      { playing: true, pending: undefined, lost: false },
+    );
+    expect(hilo({ outcome: "banked" })?.lost).toBe(false);
+    expect(hilo({ status: "canceled" })?.playing).toBe(false);
+    expect(
+      hilo({ status: "over", pending: "higher", drawn: "2S", outcome: "bust" }),
+    ).toEqual({ playing: false, pending: undefined, lost: true });
+  });
+});
 
 describe("createGazeTracker", () => {
   it("reads a chat until it answers, and is done once the audio ends", () => {
@@ -250,6 +326,46 @@ describe("createGazeTracker", () => {
         { ...talk, entries },
       ),
     ).toEqual(["camera", "chat", "chat", "camera"]);
+  });
+
+  it("follows a deck: the table, the next card once called, a stare at a bust", () => {
+    expect(
+      follow(
+        { board: gazeBoard(TURN) },
+        { board: gazeBoard(PENDING) },
+        { board: gazeBoard(PENDING) },
+        { board: gazeBoard(BUST) },
+        { board: gazeBoard(BUST) },
+        // The next run's first card, a moment after the stare.
+        { board: hilo({ rev: 6, run: 2, card: "4H", rungs: [], trail: [] }) },
+      ),
+    ).toEqual(["board", "next", "next", "next", "next", "board"]);
+  });
+
+  it("stares at a bust on the deck's last card", () => {
+    expect(
+      follow(
+        { board: hilo({ left: 1, pending: "lower" }) },
+        {
+          board: hilo({
+            status: "over",
+            left: 1,
+            pending: "lower",
+            drawn: "KD",
+            outcome: "bust",
+          }),
+        },
+        {
+          board: hilo({
+            status: "over",
+            left: 1,
+            pending: "lower",
+            drawn: "KD",
+            outcome: "bust",
+          }),
+        },
+      ),
+    ).toEqual(["next", "next", "next"]);
   });
 
   it("keeps each look for a moment", () => {
