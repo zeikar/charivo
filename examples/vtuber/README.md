@@ -319,8 +319,9 @@ Edge cases:
   failed voice, a withheld reply) reports `over` at once.
 
 **Timing.** The pacing sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) and the
-TTLs in `salience.ts`, beside the Director's own pacing, so the game never sends
-a result the Director would refuse:
+TTLs in `salience.ts`, beside the Director's own pacing, so no routine line is
+refused for arriving too soon (`source-cooldown`). A gated line that cannot get
+the floor in time still expires, as **Floor-gated play** describes:
 
 | Constant          | Value             | Why                                                |
 | ----------------- | ----------------- | -------------------------------------------------- |
