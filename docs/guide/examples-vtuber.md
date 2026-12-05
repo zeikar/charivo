@@ -14,7 +14,8 @@ It runs a scripted ten-minute livestream on its own. Haru, an Iki character,
 opens the show, moves through topics, answers a mock viewer chat, reacts to
 game events, fills quiet moments, and says goodbye. The game events are
 scripted by default; an optional game, a separate loopback process that plays
-real Minesweeper boards, can supply them live. A Director panel shows each decision as it is made.
+real Minesweeper boards or High-Low decks, can supply them live. A Director
+panel picks the game and shows each decision as it is made.
 
 It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
 
@@ -35,18 +36,21 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   [speaking style](./tts.md#speaking-style) that goes with that face. A failed or
   slow classification does not stop the line, and a line about a game event
   skips it for the game's own affect hint
-- A broadcast view for OBS to capture (press B): the board, chat, subtitle and
+- A broadcast view for OBS to capture (press B): the game, chat, subtitle and
   character on one 16:9 picture without controls, over the same running show
 - Gaze by rule: `charivo.react({ gaze })` turns her to the chat she is reading,
-  the board, the cell she is about to pick, or the viewers
-- A Minesweeper game process whose Player Brain (a solver that reasons only as far
-  as the play style's skill, plus a model only on forced guesses) plays real
-  boards while Haru narrates them. It feeds the show over a WebSocket (a reflex
-  on the face, then a paced line, silent state context, and the board for the
-  UI), hears back on the same socket when each line about it starts and ends,
-  and waits for her at decisive moments (a guess's click, a big cascade, the
-  next board). It takes board tasks over a hand-written, A2A-shaped JSON-RPC
-  control plane
+  the game, the cell or card she is about to play, or the viewers
+- A game process that hosts two games, one per task, while Haru narrates the
+  play: Minesweeper, whose Player Brain is a solver that reasons only as far as
+  the play style's skill, plus a model only on forced guesses; and High-Low,
+  whose rule player calls on exact odds, with a model only on close calls and
+  big pots. It feeds the show over a WebSocket (a reflex on the face, then a
+  paced line, silent state context, and a view frame for the UI), hears back on
+  the same socket when each line about it starts and ends, and waits for her at
+  decisive moments (a guess's click, a big cascade, a decisive call's card, a
+  cash-out, a bust that loses a right call, the next task). It takes tasks
+  over a hand-written, A2A-shaped JSON-RPC control plane, and the operator
+  picks the game in the Director panel
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,
@@ -74,9 +78,9 @@ With the game on, game messages enter through a source:
 game process --notify--> game source --> reflex on the face (body.react)
                                      \--> agent event --> Director --> line
 game process --context-> game source --> silent history (replace by key)
-game process --board---> board view in the UI (not the source, not the log)
+game process --view----> board or High-Low view in the UI (not the source, not the log)
 Director log --line start / end--> line reports --line / show--> game process
-operator (panel) or the show's Minesweeper segment
+operator (panel, the picked game) or the show's segment for that game
   --SendMessage / GetTask / CancelTask--> game process
 ```
 
@@ -101,8 +105,8 @@ in the README for the protocol, the deadline rule and the reasons.
 Chat goes through Gemini or OpenAI on the server, chosen by
 `VTUBER_LLM_PROVIDER`. Speech is a local TTS server when one is running, and
 otherwise the browser's Web Speech API, with lip sync simulated from the text.
-The game process uses OpenAI directly, only for forced guesses, and runs
-rule-only without a key.
+The game process uses OpenAI directly, only for Minesweeper's forced guesses and
+High-Low's close calls and big pots, and runs rule-only without a key.
 
 ## API Routes
 
@@ -125,7 +129,7 @@ The game is not a route. It is a separate Node process on
 reaches directly, and it accepts only the app's own origin or a request with no
 `Origin` (any local process). It is the one place
 that reads `OPENAI_API_KEY` outside the chat route, and it caps its model calls
-at 8 per board and 60 per process.
+at 8 per task and 60 per process, shared by both games.
 
 Because the routes are unauthenticated and the show makes requests without anyone
 typing, the `dev` and `start` scripts both pass `--hostname 127.0.0.1`. Do not expose the app on a
@@ -149,7 +153,8 @@ in the README.
 - [`examples/vtuber/src/adapters/charivo-cascade-port.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-cascade-port.ts)
   for how a settled brain turn becomes the end of a line
 - [`examples/vtuber/src/game/`](https://github.com/zeikar/charivo/tree/main/examples/vtuber/src/game)
-  for the game: the Minesweeper rules and solver, the players, the match runner,
+  for the game: the task host and its game modules, the Minesweeper rules and
+  solver, the High-Low deck, the players of both games, their match runners,
   the outbox timing, the protocol, and the A2A-shaped control plane
 - [`examples/vtuber/src/adapters/charivo-game-source.ts`](https://github.com/zeikar/charivo/blob/main/examples/vtuber/src/adapters/charivo-game-source.ts)
   for how a game message becomes a reflex, a line, or silent context
@@ -189,16 +194,21 @@ pnpm --filter ./examples/vtuber tts
 ```
 
 To use the game, run it in another terminal. It reads `.env.local` too: with
-`OPENAI_API_KEY` it spends that key on forced guesses, and without it, it plays
-rule-only. A key already exported in your shell wins over the file:
+`OPENAI_API_KEY` it spends that key on Minesweeper's forced guesses and
+High-Low's decisive calls, and without it, it plays rule-only. A key already
+exported in your shell wins over the file:
 
 ```bash
 pnpm --filter ./examples/vtuber game
 ```
 
-Then turn on Live game in the Director panel and start a board there; with it on,
-the show's Minesweeper segment also starts boards by itself. Node
-22.13 or newer is required; the script uses `--experimental-strip-types`.
+Then turn on Live game in the Director panel, pick Minesweeper or High-Low, and
+press Start board or Start deck there. With it on, the show plans its game segment
+around the pick, or around the game already in play when it starts, and that
+segment also starts the game's tasks by itself. The pick is locked while a task
+the page started is live, while a show is starting, and while a show runs on a
+game's plan. Node 22.13 or newer is required; the script uses
+`--experimental-strip-types`.
 
 ## When To Use It
 

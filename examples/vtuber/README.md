@@ -4,9 +4,10 @@ An autonomous AI VTuber built on Charivo's public API. It runs a scripted
 ten-minute show on its own: Haru, an [Iki](https://github.com/zeikar/iki)
 character, opens the stream, talks
 through topics, answers a mock viewer chat, reacts to game events (scripted, or
-from an optional Minesweeper game process that plays real boards), fills quiet
-moments, and says goodbye. A Director panel next to the stage shows every
-decision the show makes.
+from an optional game process that plays real Minesweeper boards or High-Low
+decks, the game picked in the Director panel), fills quiet moments, and says
+goodbye. A Director panel next to the stage shows every decision the show
+makes.
 
 ![The broadcast view mid-show: Haru's Minesweeper board on the left, the mock chat with a highlighted super chat at the top right, Haru at the bottom right, and her spoken line as a subtitle](./docs/broadcast-game.webp)
 
@@ -33,9 +34,10 @@ It is a worked example of:
 - a Director that decides what the character says next from four inputs (viewer
   chat, external agent events, an idle timer, and a segment schedule)
 - an optional game, a separate loopback process that plays real Minesweeper
-  boards with a Player Brain, feeds the show events about the play and takes
-  board tasks over an A2A-shaped control plane (see
-  [Game Brain](#game-brain))
+  boards or High-Low decks with a Player Brain, one game per task, feeds the
+  show events about the play and takes its tasks over an A2A-shaped control
+  plane; the operator picks the game in the Director panel, and the show plans
+  its game segment around the pick (see [Game Brain](#game-brain))
 - a priority queue with pacing, cooldowns, and interrupts in front of a
   conversation brain: every line is one typed `brain.submit(...)` turn
 - a cascade stack (chat through a server route on Gemini or OpenAI, a local or browser voice) driving an
@@ -82,12 +84,12 @@ The Start click is also the user gesture the browser needs before it allows
 speech.
 
 **Broadcast view.** Press **B** (or the button) for the picture viewers see:
-Haru in her room, the chat, her line as a subtitle, and the board while there is
-one, with no controls. **B** or **Esc** comes back. The picture is the largest
-16:9 box that fits the window, with black around it. The show runs in this tab,
-so capture this window in OBS, with the browser full screen or its toolbar
-cropped; the page opened as a browser source would run a second show. Errors and
-the Director show only in the operator view.
+Haru in her room, the chat, her line as a subtitle, and the game, a board or the
+High-Low table, while there is one, with no controls. **B** or **Esc** comes
+back. The picture is the largest 16:9 box that fits the window, with black
+around it. The show runs in this tab, so capture this window in OBS, with the
+browser full screen or its toolbar cropped; the page opened as a browser source
+would run a second show. Errors and the Director show only in the operator view.
 
 ![The operator view in the same show: the stage with Haru's speech bubble, the live board, the stream chat with queued and super chat badges, and the Director panel's decision log](./docs/operator.webp)
 
@@ -125,14 +127,24 @@ pnpm --filter ./examples/vtuber game
 
 It listens on `127.0.0.1:3003` and reads `examples/vtuber/.env.local` through
 `--env-file-if-exists` (a missing file is fine). With `OPENAI_API_KEY` set, the
-game spends that key on forced guesses; without it, it plays rule-only and
-makes no paid call. A key already exported in your shell wins over the file, so
-unset it if you want the file's key. Then turn on **Live game** in the Director
-panel (off by default), pick a difficulty (intermediate by default), and use
-**Start board** and **Cancel** there. With it off or the game not running, the
-show behaves as before; with it on and connected, Start picks a show plan whose
-long Minesweeper segment starts boards by itself (see [Game Brain](#game-brain)).
-The script is `node --env-file-if-exists=.env.local --experimental-strip-types
+game spends that key on Minesweeper's forced guesses and High-Low's decisive
+calls; without it, it plays rule-only and makes no paid call. A key already
+exported in your shell wins over the file, so unset it if you want the file's
+key. Then turn on **Live game** in the Director panel (off by default), pick the
+game (Minesweeper by default, or High-Low) and, for Minesweeper, a difficulty
+(intermediate by default), and use **Start board** or **Start deck** and
+**Cancel** there. With it off or the game not running, the show behaves as
+before; with it on and connected, Start runs that game's show plan, whose long
+game segment starts the game's tasks by itself (see
+[Game Brain](#game-brain)). A game already in play when the show starts decides
+over the pick, and the select then follows it: a page reloaded mid-deck shows
+Minesweeper in the select, but the server replays the live deck's frame, so the
+show runs High-Low's plan. The Game select is locked while a Start or Cancel is
+in flight or a task this page started is live, while a show is starting, and
+while a show on a game's plan runs or stops. A task started from elsewhere
+(another page, or a direct request to the game) locks nothing and is not
+covered by that. The script is
+`node --env-file-if-exists=.env.local --experimental-strip-types
 src/game/main.ts`, checked on Node 26.8.1. On Node 22.13 to 22.17, the repo's
 minimum, the Node docs say that flag is what enables it; that was not run here.
 
@@ -143,50 +155,70 @@ caps under [Safety](#game-brain).
 
 ## Game Brain
 
-A separate Node process (`src/game/`) plays real Minesweeper, one board per
-task, on `127.0.0.1:3003`. It talks to the show over two planes on one port.
-"Brain" names three things here: `src/game/brain.ts` is the A2A task lifecycle,
-`PlayerBrain` is the move chooser, and the Character Brain is Charivo's cascade
-brain that speaks.
+A separate Node process (`src/game/`) on `127.0.0.1:3003` hosts game modules,
+Minesweeper and High-Low. One task runs one game, a board or a deck, and one
+task runs at a time; the start command picks the game. It talks to the show
+over two planes on one port. "Brain" names three things here:
+`src/game/brain.ts` is the A2A task lifecycle, `PlayerBrain` is the move
+chooser, and the Character Brain is Charivo's cascade brain that speaks.
 
-**Two brains.** The **Player Brain** (in the game process) chooses moves: a
-solver opens every cell it can prove at the play style's skill, and a language
-model is asked only to pick among near-tied forced guesses. The **Character Brain** (Haru, in the browser)
-narrates the play as her own, from second-person game events such as "You opened
-D4". She never decides a move and the talker issues no commands. The two are
-coupled at a few decisive moments: the show tells the game when the line about
-a game event has started and when it is over, and the Player Brain waits for
-that before a guess's click, after a big cascade and before the next board (see
-**Floor-gated play** below).
+**Two brains.** The **Player Brain** (in the game process) chooses moves. In
+Minesweeper a solver opens every cell it can prove at the play style's skill,
+and a language model is asked only to pick among near-tied forced guesses; in
+High-Low a rule takes the likelier call on exact odds, and the model is asked
+only on close calls and big pots (see **High-Low** below). The **Character
+Brain** (Haru, in the browser) narrates the play as her own, from second-person
+game events such as "You opened D4". She never decides a move and the talker
+issues no commands. The two are coupled at a few decisive moments: the show
+tells the game when the line about a game event has started and when it is
+over, and the Player Brain waits for that before a guess's click, after a big
+cascade, before a decisive High-Low call's card turns, after a cash-out or a
+bust that loses a right call, and before the next task (see **Floor-gated
+play** below).
 
 **Modules under `src/game/`:**
 
 | File                    | Role                                                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `minesweeper/board.ts`  | The rules: seeded board, first-click safety, cascade, flags, win and loss. Beginner is 9x9 with 10 mines, intermediate 16x16 with 40. Imports nothing |
-| `minesweeper/solver.ts` | Analysis of the public view, as deep as the skill allows: proven safe cells, proven mines, and the mine chance of every other hidden cell             |
-| `player.ts`             | The `PlayerBrain` interface, `certainMove`, the rule player and the hybrid player                                                                     |
-| `llm-player.ts`         | The one file that holds the network call and the key                                                                                                  |
-| `play-style.ts`         | How the persona plays; the show sends it with each board. Imports nothing                                                                             |
-| `match.ts`              | Plays one board: observe, analyze once per revision, ask the player, check, apply, publish                                                            |
-| `salience.ts`           | A pure ranking of what a move is worth saying, the second-person texts, and which lines the game waits for (`gate`)                                   |
-| `outbox.ts`             | Every frame the game sends and all of its timing, including the waits for Haru's lines, followed through the show's reports                           |
-| `brain.ts`              | The A2A task lifecycle: one board per task                                                                                                            |
-| `server.ts`, `main.ts`  | The HTTP and WebSocket listener; `main.ts` reads the key and builds the player                                                                        |
-| `protocol.ts`, `a2a.ts` | The wire shapes, the show's frames back to the game included; both import nothing the browser cannot load                                             |
+| `brain.ts` | The A2A task lifecycle: hosts the game modules, one game per task and one task at a time; the first module that claims a start command runs it |
+| `lines.ts` | The game-neutral line both games offer: the draft, the candidate with its `gate`, the spoken and gated TTLs, and the helpers that build them |
+| `rng.ts` | The seeded PRNG both games use, for the mines and the shuffle. Imports nothing |
+| `player.ts` | The `PlayerBrain` interface and the hybrid player, shared by both games; Minesweeper's `certainMove` and rule player |
+| `llm-choice.ts` | One model call that picks among numbered options, for both games' LLM players: the request, its timeout, the per-task and per-process caps, and the usage log. The only game file with the key and the network call |
+| `outbox.ts` | Every frame the game sends and all of its timing, including the waits for Haru's lines, followed through the show's reports; one outbox for the process, whichever game runs |
+| `minesweeper/game.ts` | Minesweeper as a module: the `start board` command, its play-style part, and the `board-result` artifact |
+| `minesweeper/board.ts` | The rules: seeded board, first-click safety, cascade, flags, win and loss. Beginner is 9x9 with 10 mines, intermediate 16x16 with 40. Imports only `rng.ts` |
+| `minesweeper/solver.ts` | Analysis of the public view, as deep as the skill allows: proven safe cells, proven mines, and the mine chance of every other hidden cell |
+| `llm-player.ts` | Minesweeper's LLM player on `llm-choice.ts`: its prompt, and the cap and filter on the model's reason |
+| `play-style.ts` | How the persona plays Minesweeper; the show sends it with each board. Imports nothing |
+| `match.ts` | Plays one board: observe, analyze once per revision, ask the player, check, apply, publish |
+| `salience.ts` | Minesweeper's lines: a pure ranking of what a move is worth saying, the second-person texts, and which lines the game waits for (`gate`) |
+| `high-low/game.ts` | High-Low as a module: the `start high-low` command, its style part, and the `high-low-result` artifact |
+| `high-low/deck.ts` | The rules: a seeded 52-card deck, runs, pushes, busts, cash-outs and scoring, and the exact odds in every view. Imports only `protocol.ts` and `rng.ts` |
+| `high-low/style.ts` | How the persona plays High-Low; the show sends it with each deck. Imports nothing |
+| `high-low/player.ts` | What makes a turn decisive, the legal actions, and the rule player |
+| `high-low/llm-player.ts` | High-Low's LLM player on `llm-choice.ts`: asked on decisive turns only, and its reply is the choice alone |
+| `high-low/match.ts` | Plays one deck: decide, check, apply, publish, and the turn, reveal and banked frames |
+| `high-low/salience.ts` | High-Low's lines: the second-person texts, and which lines the game waits for (`gate`) |
+| `server.ts`, `main.ts` | The HTTP and WebSocket listener; `main.ts` reads the key and builds each game's player |
+| `protocol.ts`, `a2a.ts` | The wire shapes, the show's frames back to the game included; both import nothing the browser cannot load |
 
-**The players.** `PlayerBrain<V, A>` has one method, `decide(observation,
-{ signal, deadlineAt })`, and answers `{ action, reason, by }` where `by` is
-`rule`, `llm` or `fallback`. Kind (opening, certain, guess) and risk are derived
-by the match from the solver, never reported by the player. Three players ship:
+**The players.** `PlayerBrain<O, A>` has one method, `decide(observation,
+{ signal, deadlineAt })`, over the game's own observation type `O`, and answers
+`{ action, reason, by }` where `by` is `rule`, `llm` or `fallback`.
+Minesweeper's observation is the board's view with the solver's analysis;
+High-Low's is the turn's view alone. In Minesweeper, kind (opening, certain,
+guess) and risk are derived by the match from the solver, never reported by
+the player. Three Minesweeper players ship:
 
 - the rule player takes the certain move when there is one, else the
   lowest-risk guess
 - the LLM player (`gpt-5.6-terra`, 6 s timeout, 150 completion tokens) picks one
   of at most four near-tied candidates and gives a short reason
-- the hybrid player asks the LLM only when `shouldUseLlm` says the turn is a real
-  choice (`defaultShouldUseLlm`: no certain move, and two or more candidates
-  within the play style's risk margin), else the rule player
+- the hybrid player, which High-Low shares, asks the LLM only when
+  `shouldUseLlm` says the turn is a real choice (`defaultShouldUseLlm`: no
+  certain move, and two or more candidates within the play style's risk
+  margin), else the rule player
 
 A certain move has one definition, `certainMove`: a proven safe reveal, or a
 proven unflagged mine when the play style flags mines. The match replaces any
@@ -234,7 +266,7 @@ it still wins more than half of them. No level guesses on most beginner boards,
 so the panel starts on intermediate, to show her choose. The candidates column
 is the share of guess turns that reach the LLM: about 2.8 per novice
 intermediate board. 6.5% of those boards have more than 8 such turns, and the
-per-board cap sends the rest to the rule pick.
+per-task cap sends the rest to the rule pick.
 
 **The guess flow.** A forced guess is announced before its click:
 
@@ -255,17 +287,103 @@ per-board cap sends the rest to the rule pick.
 
 How long steps 1 and 4 can wait is in the table under **Floor-gated play**.
 
+**High-Low** (`high-low/`). One task plays one 52-card deck, shuffled from the
+task's seed. Aces are high; suits never matter.
+
+- A deck is a series of runs. A card lies face up; each turn the player calls
+  `higher` or `lower` on the next card, or cashes out.
+- A card of equal rank is a push: it is turned, the run goes on, and the points
+  do not change.
+- A run starts at 100 points (`HILO_BASE_POINTS`). A right call multiplies it by
+  the call's fair odds with pushes set aside,
+  `(higher + lower) / cards on the called side`, counted over the cards still
+  in the deck. The multiplier stays unrounded; a run's points are
+  `round(100 x multiplier)`, capped at 999,999,999 (`HILO_MAX_POINTS`),
+  because legal calls can multiply past the safe integers. No player here
+  comes near it.
+- Cashing out is allowed on any turn once the run has a right call. It banks
+  the run's points, and the next run starts on the same face-up card.
+- A wrong call busts the run: its points are lost, and the next run starts on
+  the card that busted it.
+- The deck ends when its last card is turned, after 51 calls. A run with a
+  right call is then banked as it stands.
+
+A single call that can win pays its odds, so that call is break-even on
+average, before rounding and below the cap. A call on a side with no card
+cannot win, and at the cap a right call adds nothing. This says nothing about
+when to bank: every run starts on a fresh 100, so a cash-out also buys a new
+stake. The rule player is a persona, not a score maximiser, and no test asserts
+break-even.
+
+**The High-Low player** (`high-low/style.ts`, `high-low/player.ts`). Every
+card turned is public, so each turn's view carries how many cards left are
+higher and lower than the face-up card, and the player needs no analysis. The
+show sends a High-Low style with each deck: `digest`, `hesitationMs`,
+`closeMargin` and `bigPot`. Haru's (`HARU_HIGH_LOW_STYLE`) has a 0.1 close
+margin, a 300-point big pot and a 2.5 s hold. The match derives whether a turn
+is decisive from the odds and the pot, never from the player, checked in this
+order:
+
+1. With no card left above or below the face-up card, every draw is a push and
+   the turn is never decisive.
+2. `pot`: the run has a right call and at least `bigPot` points, and the
+   likelier call wins less than 80% of the time (`SURE_CALL`), pushes aside.
+3. `close`: both calls can win, and their chances, pushes aside, differ by at
+   most `closeMargin`.
+
+So a 300-point run on an even call is a `pot` turn, not a `close` one. The rule
+player cashes out on a `pot` turn and otherwise takes the likelier call,
+`higher` on a tie and when only pushes are left. The hybrid asks the LLM on
+decisive turns only. On a routine turn the match replaces any answer but the
+rule's, and an illegal or failed answer becomes the rule pick, marked
+`fallback`.
+
+The LLM (`high-low/llm-player.ts`) is offered at most three options, higher,
+lower and, once the run has a right call, cash out, each with its exact chance
+and what it pays, beside the cards left, the run, the banked total and the
+style's digest. It shares Minesweeper's model, 6 s timeout, 150-token
+completion cap and call caps, with its own static prompt and a strict static
+schema whose one field is `choice`. So the LLM's reply is the choice alone,
+and no model text is spoken in High-Low: its lines are built from the
+validated action and the deck, and give the kind of decision (a close call, or
+a big pot she lets ride), the same whoever decided. Minesweeper narrates the
+LLM's reason once it is capped and filtered; High-Low does not, because its
+announcement is spoken before the card turns, and a reason such as "the next
+card will beat this one" passes any word filter while predicting the outcome.
+
+Measured with the rule player in Haru's style on seeds 1 to 1,000
+(`high-low/player.test.ts`), the mean per deck:
+
+| Per deck                                    | Mean    |
+| ------------------------------------------- | ------- |
+| Close calls                                 | 4.697   |
+| Big pots                                    | 3.317   |
+| Decisive turns                              | 8.014   |
+| Decks with more decisive turns than the 8-call cap | 41.4% |
+| Cash-outs                                   | 3.317   |
+| Busts after a right call in the run         | 7.598   |
+| Busts before any right call                 | 2.596   |
+| Routine calls                               | 46.303  |
+| Banked points | 1,476.715 |
+
+The rule player cashes out every big pot, so those two rows match. In the
+decks over the cap, the per-task cap of 8 calls sends the later decisive turns
+to the rule pick. These figures follow the rule player's choices: an LLM that
+lets a big pot ride changes which later turns are decisive, so a deck with the
+LLM can differ.
+
 **Floor-gated play.** The floor is the right to speak, held by the line Haru is
 saying; a gated line is a game line the game waits for, holding play until the
-show reports that line over. Certain moves never wait,
-so routine play goes on while she talks. The show reports each line's start and
-end (see the data plane below).
+show reports that line over. Minesweeper's certain moves and High-Low's routine
+calls never wait, so routine play goes on while she talks. The show reports
+each line's start and end (see the data plane below).
 
-Three kinds of line are gated, marked with `gate` by `salience.ts`: the guess
-announcement, the line naming a cascade of 15 cells or more, and a board's end
-line (boom or win). One line per move names a cascade: a guess's result already
-does, and a certain move or an opening that also crosses the near-win threshold
-gets one line saying both. All three follow one rule:
+In Minesweeper, three kinds of line are gated, marked with `gate` by
+`salience.ts`: the guess announcement, the line naming a cascade of 15 cells or
+more, and a board's end line (boom or win). One line per move names a cascade:
+a guess's result already does, and a certain move or an opening that also
+crosses the near-win threshold gets one line saying both. Every gated line, in
+either game, follows one rule:
 
 - They are `high`, so they cut idle filler. A `high` game line also cuts the
   game's own line in flight, which is why a guess first waits for the line she
@@ -282,11 +400,49 @@ gets one line saying both. All three follow one rule:
 | Guess, before the reflex                          | the game line she is speaking when the turn begins, routine commentary included | 0                 | 17 s from that line's `started` report |
 | Guess, before the click                           | the announcement                                                                | 12 s              | 29 s                                   |
 | Cascade of 15 cells or more, before the next move | the line naming the cascade                                                     | 12 s              | 29 s                                   |
-| Next board, before its opening click              | the last finished board's end line                                              | 12 s from the end | 29 s from the end                      |
+| Next board or deck, before its first frame | the last finished task's end line, of either game | 12 s from the end | 29 s from the end |
 
 The cascade pause follows the cascade's wait. The end line's wait is the only
-one that outlives a board: a cancel ends the canceled board's other waits and
-keeps it, so the next board's opening still waits for it.
+one that outlives a task: a cancel ends the canceled task's other waits and
+keeps it, so the next task's opening still waits for it, whichever game it is.
+
+In High-Low the game holds only where the picture must not move under her words.
+A line takes 12 to 17 s in a show (2.7 s to the first audio, then 9 to 14 s).
+Waiting on all 51 calls would make a deck about 12 minutes of back-to-back
+`high` lines: longer than the 9-minute game segment, with no room for routine or
+idle talk, and every viewer's answer would cost the announcement behind it (a
+gated line that cannot start within 10 s is skipped). Four kinds of line are
+gated, marked with `gate` by `high-low/salience.ts`:
+
+| Moment | Line | Waits on | A silent show | Longest |
+| --- | --- | --- | --- | --- |
+| Decisive turn, before the reflex | none | the game line she is speaking when the turn begins | 0 | 17 s from that line's `started` report |
+| Decisive call, before the card turns | the announcement: `gate: "move"`, `nervous`, states no outcome | the announcement | 12 s | 29 s |
+| Cash-out, before the next run's first turn frame | the cash-out line: `gate: "move"`, `happy` | that line | 12 s | 29 s |
+| Bust of a run with a right call, before the next run's first turn frame | the bust line: `gate: "move"`, `sad` | that line | 12 s | 29 s |
+| Deck end, before the next task's first frame | the end line: `gate: "end"` | that line | 12 s from the end | 29 s from the end |
+
+Routine lines, never waited for, are paced by the spoken gap with the 20 s TTL:
+the deck's first card, a routine call that came up right (with the streak and
+the points), a decisive call that came up right (`relieved`), a push, and a
+bust before any right call in the run, whether on its first call or after
+pushes.
+
+- **The announcement** is the game: the card must not turn while she is still
+  saying which way she goes. It is `high`, so the turn first waits out the line
+  she is speaking, as a guess does.
+- **A cash-out and a bust** end a run, and the next run's first frame would
+  otherwise replace the banked or bust picture under the line. A cash-out is
+  decided on a decisive turn, so it has already waited for quiet. A bust on a
+  routine call cannot wait first, so its line may cut a routine line she is
+  speaking, as a big cascade's line does.
+- **A bust before any right call** loses nothing, and the next run can bust the
+  same way: gated, these would chain lines about nothing.
+- **The deck end** is one line that also tells the last call's outcome, with no
+  separate bust line, and it outlives the task as a board's end line does.
+- Gated lines can follow each other (an announcement, then its bust; a
+  cash-out, then a close call on the same card). Each is sent only once the one
+  before is over, so neither cuts the other.
 
 A wait ends when the show reports `over`, or at one of two bounds in
 `OutboxTiming` (values under Timing): the line start wait (`lineStartMs`) until
@@ -297,7 +453,7 @@ above the gated TTL, so a line the show can still start is always waited for.
 The speak wait is above the longest line the simulation models (16.6 s). Both
 are an escape hatch, not pacing: when one fires the game moves on, and she may
 still be speaking. With no show (no socket, or only pages with no running show)
-the game follows no line and every wait ends at once, so moves and board frames
+the game follows no line and every wait ends at once, so moves and view frames
 keep the timing below.
 
 Edge cases:
@@ -306,10 +462,12 @@ Edge cases:
   viewer's answer, a cue or the 15 s interrupt cooldown holds the floor, is
   dropped as stale (or refused as `expired` when the Director can tell on
   arrival), and its wait ends then. It is never spoken after play has moved on.
+  In High-Low the card turns without it.
 - **A wait ended early**, by a cancel or by the owner's socket closing: a line
   the show already has can still start until its TTL is up.
-- **Routine lines.** For the guess's first wait, the outbox also follows each
-  routine line it sends on the current board, with no timer until it starts. A
+- **Routine lines.** For the first wait of a guess or a decisive High-Low turn,
+  the outbox also follows each routine line it sends on the current task, with
+  no timer until it starts. A
   `started` report marks it as being spoken until its `over`, or for the speak
   wait. A routine line that starts after the turn begins does not hold it: it
   is older news, which the announcement overtakes like any `high` game line.
@@ -319,15 +477,15 @@ Edge cases:
   failed voice, a withheld reply) reports `over` at once.
 
 **Timing.** The pacing sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) and the
-TTLs in `salience.ts`, beside the Director's own pacing, so no routine line is
+TTLs in `lines.ts`, beside the Director's own pacing, so no routine line is
 refused for arriving too soon (`source-cooldown`). A gated line that cannot get
 the floor in time still expires, as **Floor-gated play** describes:
 
 | Constant          | Value             | Why                                                |
 | ----------------- | ----------------- | -------------------------------------------------- |
-| Move cadence      | 1,200 ms          | Between certain moves                              |
-| Cascade pause     | +2,000 ms         | After a cascade of 15 cells or more                |
-| Guess hold        | 2,000 to 3,000 ms | The play style's hesitation                        |
+| Move cadence | 1,200 ms | Between certain moves, and before each High-Low turn |
+| Cascade pause | +2,000 ms | After a cascade of 15 cells or more; High-Low turns one card a turn and never uses it |
+| Guess hold | 2,000 to 3,000 ms | The style's hesitation, before a guess's click or a decisive call's card turns |
 | Pending highlight | at least 1,000 ms | Always seen before the reveal                      |
 | Spoken gap        | 11,000 ms         | Above the Director's 10 s agent cooldown           |
 | Line start wait   | up to 12,000 ms   | A gated line's wait until `started`                |
@@ -336,15 +494,26 @@ the floor in time still expires, as **Floor-gated play** describes:
 | `state` gap       | 3,000 ms          | Latest state wins                                  |
 | Spoken `ttlMs`    | 20,000 ms         | A late routine result is dropped, not spoken stale |
 | Gated `ttlMs`     | 10,000 ms         | Below the line start wait                          |
-| Next board        | 17,000 ms         | The show's wait after a board ends                 |
+| Next task | 17,000 ms | The show's wait after a board or a deck ends |
 
-A board's end line is never held: it goes out with the final move, and the next
-board's opening waits for it. The next-board wait (`NEXT_BOARD_DELAY_MS`, in the
-app) is above the spoken gap, so the next board's own opening line is not held
+A task's end line is never held: it goes out with the final move, and the next
+task's opening waits for it. The next-task wait (`NEXT_BOARD_DELAY_MS`, in the
+app) is above the spoken gap, so the next task's own opening line is not held
 behind the end line. One outbox serves the whole process, so its gaps carry
-across boards, and a routine line still held when the next board starts is
-dropped. A board's `durationMs` counts from its task's start, so it includes the
-waits, the previous board's end line among them.
+across tasks and games, and a routine line still held when the next task starts
+is dropped. A task's `durationMs` counts from its start, so it includes the
+waits, the previous task's end line among them.
+
+**A High-Low turn.** The move cadence after the last frame (and after a
+run-end line's wait), the turn frame goes out: the face-up card and its odds.
+A routine turn's frame already carries the pending call, and the reveal frame
+follows the pending minimum (1,000 ms) later. A decisive turn's frame has no
+call yet; then the wait for quiet, the face-only reflex and the decision; then
+either the pending frame and the announcement, with the reveal after the later
+of the hold (the style's `hesitationMs` inside the 2 to 3 s bounds) and the
+decision plus the pending minimum, then after the announcement's wait; or, for
+a cash-out, the banked frame and its line after the hold. With no show every
+wait ends at once.
 
 Because the spoken gap is longer than the move cadence, the game itself drops
 routine lines while the gap is closed, and keeps only the best one to send when
@@ -370,30 +539,89 @@ held for a routine line. It allows 2.7 s for the reply and the first audio, then
 can still lose the floor to a viewer's answer, a cue or the interrupt cooldown,
 and be skipped.
 
+A second simulation (`src/app/lib/high-low-timing.simulation.test.ts`), on the
+same harness (`floor-gating.harness.ts`), plays one deck per seed (1 to 8) in
+Haru's style, each in its own show on `HIGH_LOW_SHOW_PLAN`, started as the
+High-Low segment begins. It pins that:
+
+- every deck ends before the segment's 540 s are up, when the show would cancel
+  it, and the longest deck's length, 483.5 s (seed 3), as a literal
+- a gated line never starts after the frame it gates (the reveal, or the next
+  run's first turn frame), and a started one is over before that frame lands
+- no decisive turn begins while a game line she started earlier is still being
+  spoken, and a held turn goes on because she finished the line
+- a gated line is lost only by being skipped as `stale`, and no game line is
+  refused as `source-cooldown`
+
+It also checks that the seeds reach an announcement spoken to its end before
+its card turns, a cash-out's and a bust's line each holding the next run's
+first turn frame, a decisive turn held for a routine line, and a routine call
+turned while a routine line was being spoken.
+
+Measured over the same eight seeds, and not pinned: the decks took from 311 s
+up to that longest one, and 6 of their 122 gated lines (end lines counted, none
+of them among the 6) were skipped. The deck opens as the segment begins, while
+Haru is still speaking the segment's cue, so in 5 of the 8 decks the deck's
+first gated line, sent 1 to 9 s in, cannot start within its 10 s TTL and is
+dropped as `stale`; the card turns without it. The Minesweeper run's opening
+line ("You started a new intermediate board…"), sent as its segment begins, is
+dropped the same way, though it is a routine line. The sixth was a bust line
+queued behind an announcement's interrupt: the Director's 15 s interrupt
+cooldown held it until it went stale.
+
 **Data plane, both directions.** The browser opens
 `ws://127.0.0.1:3003/events` directly (loopback, not relayed: Next's App Router
 cannot accept a WebSocket upgrade without a custom server, which would replace
 `next dev` / `next start`). One JSON object per text frame. The game sends
-three messages:
+two messages and one view frame type per game:
 
 | Message   | Fields                                                                      | Limits                                                                                                                                                                                                                                                                                                                         |
 | --------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `context` | `type`, `key`, `text`                                                       | `key` is `state`, the one key the game has; sent after a move and coalesced to one per 3 s                                                                                                                                                                                                                                     |
 | `notify`  | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
 | `board`   | `type`, `rev`, `cols`, `rows`, `mines`, `cells`, `status`, `pending?`       | `cols` and `rows` 1 to 30; `cells` is `cols` x `rows` characters of `.` `F` `*` `0`-`8`, with every mine `F` on a won board; `status` is `playing`, `won`, `lost` or `canceled`; `pending` is a cell label on the board such as `D4`                                                                                           |
+| `hilo` | `type`, `rev`, `status`, `run`, `left`, `card`, `higher`, `lower`, `ifHigher`, `ifLower`, `rungs`, `banked`, `trail`, `pending?`, `drawn?`, `outcome?` | `rev` is a non-negative integer, the deck's revision (the game never lets it go down within a deck, though the parser does not check that); `status` is `playing`, `over` or `canceled`; `run` counts from 1; `left` is 0 to 51, and `higher` and `lower` (cards left above and below `card`) add up to at most `left`, the rest being pushes; `card`, `drawn` and each `trail` card are a rank of `23456789TJQKA` and a suit of `SHDC`; `ifHigher` and `ifLower` are 0 to 999,999,999, 0 when that side has no card; `rungs` holds at most 51 integers 0 to 999,999,999; `banked` is at most 51 x 999,999,999; `trail` holds at most 51 cards; `pending` is `higher` or `lower`; `outcome` is `correct`, `push`, `bust` or `banked`; `drawn` needs `pending` and an `outcome`, a call's outcome needs `drawn`, and `banked` has neither `pending` nor `drawn` |
 
-A `board` frame is not a `GameMessage`: it is sent on every change and again to a
-socket that connects mid-board, and the app routes it to the board view only,
-past the feed, the adapter and the activity log. `text` in `context` and
-`notify` is flattened to one line and must be 1 to 180 code points, so the
-longest text, fully escaped by the event projection, fits one history slot.
-Every frame is validated by the same parser before the game sends it, so a bad
-text is dropped at the source and logged by field name only. A frame over 4,096
-characters, invalid JSON, an unknown `type`, or a field out of range is rejected
-on the show's side and shown in the panel. The game sends only to sockets
-connected at that moment. A cancel after a board's first move sends the canceled board and one more
-`state` saying no board is running; one before it, while the opening waits for
-the last board's end line, sends nothing.
+A view frame (`board` or `hilo`) is not a `GameMessage`: it is sent on every
+change, and the last one again to a socket that connects mid-game, and the app
+routes it to the game's view only, past the feed, the adapter and the activity
+log. The view draws the board or the High-Low table by the frame's type. `text`
+in `context` and `notify` is flattened to one line and must be 1 to 180 code
+points, so the longest text, fully escaped by the event projection, fits one
+history slot. Every frame is validated by the same parser before the game sends
+it, so a bad text is dropped at the source and logged by field name only. A
+frame over 4,096 characters, invalid JSON, an unknown `type`, or a field out of
+range is rejected on the show's side and shown in the panel. The game sends only
+to sockets connected at that moment. A cancel after a task's first frame sends
+its view frame as `canceled` and one more `state` saying the board (or deck) was
+canceled and none is running; one before it, while the opening waits for the
+last task's end line, sends nothing.
+
+High-Low sends three kinds of `hilo` frame, and each can be drawn from itself
+alone:
+
+- **A turn frame** has no `outcome`: the face-up card, its odds, and the live
+  run's `rungs` and `trail`, with `pending` once the call is made.
+- **A reveal frame** (`correct`, `push` or `bust`) is the call as it was made,
+  plus what it settled. `card` is the card called against, never the one
+  turned, and `drawn` is the card turned. `run`, `trail`, `left`, `higher`,
+  `lower`, `ifHigher` and `ifLower` are what the call faced, and `pending` is
+  the call. `rungs` is the settled run: with its new rung after a right call,
+  unchanged after a push, and the lost run's rungs after a bust. `banked` is
+  the total after it, which on the deck's last call includes a run banked as
+  it stands; that frame's `status` is `over`.
+- **A banked frame** repeats the turn frame it follows, with
+  `outcome: "banked"`, the banked run's `rungs` and the new `banked` total.
+
+After a reveal, the next turn frame shows the turned card as `card` with its own
+odds; after a cash-out it shows the same face-up card. After a bust or a
+cash-out it is the next `run` with no `rungs` and no `trail`. The panel reads
+each kind for what it is. Only a turn frame with `status: "playing"` is live:
+only there is a cash-out value offered (once the run has a rung), and `ifHigher`
+and `ifLower` shown as the next rung. On a reveal frame the odds are labelled as
+the ones the call faced, the cards left are `left - 1`, and `rungs` say what the
+run made or lost. A reveal, banked, `over` or `canceled` frame offers no
+cash-out and shows no next rung.
 
 The show answers on the same socket with two frames, the only ones the game
 takes from it, so the game can wait for a line it asked for:
@@ -419,8 +647,8 @@ rules:
   not following is ignored without a log line, so no page can fill the game's
   log.
 
-The board view sits beside the stage from the `xl` breakpoint up and below it on
-narrower screens.
+The game's view, the board or the High-Low table, sits beside the stage from the
+`xl` breakpoint up and below it on narrower screens.
 
 **What each message becomes** (`src/adapters/charivo-game-source.ts`, a
 `ShowEventSource`):
@@ -438,7 +666,7 @@ narrower screens.
   history and never becomes a line.
 - The feed going offline (a dropped socket, or the toggle): if this show wrote a
   game state, that history slot is replaced with one silent note that the feed
-  is offline, so later lines are not prompted with a board that is no longer
+  is offline, so later lines are not prompted with a game that is no longer
   reported.
 
 A line's start and end go back to the game through `src/app/lib/line-reports.ts`.
@@ -471,41 +699,63 @@ face, and a big moment to a motion too (a win's laugh bounces, a boom droops),
 through `charivo.setAffectMap()`. The guess's face-only reflex and its
 announcement are `nervous`, and a guess that comes up safe is `relieved`. A big
 cascade from a certain move is `happy`, and now that its line is gated it is
-`high` too, so it shows the laugh and its bounce rather than the smile. The map also names `surprised` and
-`angry`, which the current game does not send. The game never names an
-expression id and never sends `avatar:*`. An unmapped label resolves to nothing
-and only the line is queued.
+`high` too, so it shows the laugh and its bounce rather than the smile. High-Low
+sends the same four labels: a decisive turn's reflex and its announcement are
+`nervous`, and a decisive call that comes up right is `relieved`; a cash-out is
+`happy` and `high`, so it laughs and bounces; a bust that loses a right call is
+`sad`, which droops; the deck's end line is `sad` after a bust, and otherwise
+`happy` when anything is banked. Its other routine lines carry no hint. The map
+also names `surprised` and `angry`, which neither game sends. The game never
+names an expression id and never sends `avatar:*`. An unmapped label resolves to
+nothing and only the line is queued.
 
 **The scripted fallback.** The scripted game events emit only while their
 toggle is on and the live game is not connected. Going offline clears the live
-state first. A show started with the live game connected runs the Minesweeper
-plan, so the fallback stays silent for that whole show even if the game drops.
+state first. A show started with the live game connected runs a game's plan,
+Minesweeper's or High-Low's, so the fallback stays silent for that whole show
+even if the game drops.
 
 **Control plane, show to game.** The show reads
-`GET /.well-known/agent-card.json`, then calls `POST /a2a` with `SendMessage`
-(text `start board <difficulty>`, where the difficulty is `beginner` or
-`intermediate`), `GetTask` and `CancelTask`. The message must carry exactly one
-play-style data part: `digest` (at most 200 characters), `riskMargin` (0 to
-0.15), `hesitationMs` (an integer from 2,000 to 3,000), `flagMines`, `opening`
-(`corner` or `center`) and `skill` (`novice`, `casual` or `expert`). The game keeps no copy; Haru's style is
-`HARU_PLAY_STYLE` in `src/app/lib/character.ts`. A missing or malformed part, an
-unknown command, or a start while a board runs is `TASK_STATE_REJECTED` with a
-reason.
+`GET /.well-known/agent-card.json`, then calls `POST /a2a` with `SendMessage`,
+`GetTask` and `CancelTask`. The Agent Card is named "Minesweeper and High-Low"
+and lists one skill per game, `play-board` and `play-high-low`. The message's
+text picks the game, and the message must carry exactly one data part, that
+game's style:
 
-One task is one board. A win and a loss both end `TASK_STATE_COMPLETED`, with the
-outcome in the artifact `board-result`: a text line and a data part with
-`outcome`, `durationMs`, `guesses`, `llmCalls` and `playerTokens`. There is no
-`FAILED` state. A cancel ends `TASK_STATE_CANCELED`, and so does a game fault
-("Board stopped on a game fault"; the error itself is never logged). A board's
-result also reaches the character as the game's own final `notify`; the task's
-artifact reaches the panel.
+- `start board <difficulty>`, where the difficulty is `beginner` or
+  `intermediate`, with a play style: `digest` (at most 200 characters),
+  `riskMargin` (0 to 0.15), `hesitationMs` (an integer from 2,000 to 3,000),
+  `flagMines`, `opening` (`corner` or `center`) and `skill` (`novice`, `casual`
+  or `expert`). Haru's is `HARU_PLAY_STYLE`.
+- `start high-low`, with a High-Low style: `digest` (at most 200 characters),
+  `hesitationMs` (an integer from 2,000 to 3,000), `closeMargin` (0 to 0.3) and
+  `bigPot` (an integer of at least 100). Haru's is `HARU_HIGH_LOW_STYLE`.
 
-The operator can start and cancel a board from the panel. During a show with the
-live game connected, the show also starts the next board itself, 17 s after the
-last one ends, while it is in the Minesweeper segment. When the show leaves that
-segment, by its end or by Stop, it cancels the board running then. A board
-started from the panel outside the segment is not canceled: it keeps running
-after Stop until it ends or you press **Cancel**.
+Both of Haru's styles are in `src/app/lib/character.ts`, and the game keeps no
+copy. A missing, second or malformed data part, or an unknown command, is
+`TASK_STATE_REJECTED` with a reason; an unknown command's names both commands.
+A start while any task runs is rejected too, whichever game either is, with a
+reason that names the running task ("A deck is already running. Cancel it
+first.").
+
+One task is one board or one deck. A board's win and loss both end
+`TASK_STATE_COMPLETED`, with the outcome in the artifact `board-result`: a text
+line and a data part with `outcome`, `durationMs`, `guesses`, `llmCalls` and
+`playerTokens`. A deck ends `TASK_STATE_COMPLETED` ("Deck over") when its last
+card is turned, with the artifact `high-low-result`: a text line and a data
+part with `banked`, `runs`, `busts`, `cashOuts`, `durationMs`, `llmCalls` and
+`playerTokens`. There is no `FAILED` state. A cancel ends `TASK_STATE_CANCELED`
+("Board canceled", "Deck canceled"), and so does a game fault ("Board stopped
+on a game fault", and the same for a deck; the error itself is never logged).
+A task's result also reaches the character as the game's own final `notify`;
+the task's artifact reaches the panel.
+
+The operator can start and cancel a task of the picked game from the panel.
+During a show on a game's plan, the show also starts the next task of that game
+itself, 17 s after the last one ends, while it is in the game's segment. When
+the show leaves that segment, by its end or by Stop, it cancels the task
+running then. A task started from the panel outside the segment is not
+canceled: it keeps running after Stop until it ends or you press **Cancel**.
 
 **A2A-shaped, not conformant.** The game follows the v1.0 shape for what it
 needs: the `A2A-Version: 1.0` header, `TASK_STATE_*` states,
@@ -522,38 +772,43 @@ README does not state browser support for the client.
 `Origin` is absent or is `http://127.0.0.1:3002` or `http://localhost:3002`, the
 rule `/api/chat` uses. Unlike before, this process now holds a key
 (`OPENAI_API_KEY`, read only in `src/game/main.ts`). An absent `Origin` is
-accepted, so any local process can start boards; that is why LLM calls are
-capped at 8 per board and 60 per process. The key and provider error bodies
-never reach a frame, a task's text or a log: a failed call logs a fixed message
-and the numeric HTTP status, and the chat route turns the OpenAI
-SDK's own logging off (`OPENAI_LOG`). Without the key the game runs rule-only.
-The same `Origin` rule admits a local process to `/events`, so one that
-declares a show before the page does becomes the owner under the data plane's
-owner rules: it can end the game's waits early or stall each one up to the
-timeouts, and nothing more.
+accepted, so any local process can start tasks; that is why LLM calls are capped
+at 8 per task and 60 per process, one budget that both games share. The key and
+provider error bodies never reach a frame, a task's text or a log: a failed call
+logs a fixed message and the numeric HTTP status, and the chat route turns the
+OpenAI SDK's own logging off (`OPENAI_LOG`). Without the key the game runs
+rule-only. The same `Origin` rule admits a local process to `/events`, so one
+that declares a show before the page does becomes the owner under the data
+plane's owner rules: it can end the game's waits early or stall each one up to
+the timeouts, and nothing more.
 
-**Budget.** The player's token usage is logged and summed into the artifact's
-`playerTokens`; one live call on 2026-12-02 measured 297 tokens (272 prompt and
-25 completion) in about 2.8 s. The talker and the classifier share the chat
-route, which logs each request's tokens and a running total for both together.
-The total restarts with the server, and with a dev reload of the route. A
-request that times out or gets no answer is not counted even if it is billed, so
-the provider's dashboard stays the authority. The daily allowance on the key is
-unconfirmed.
+**Budget.** The player's token usage is logged and summed into either artifact's
+`playerTokens`; one live Minesweeper call on 2026-12-02 measured 297 tokens (272
+prompt and 25 completion) in about 2.8 s. The talker and the classifier share
+the chat route, which logs each request's tokens and a running total for both
+together. The total restarts with the server, and with a dev reload of the
+route. A request that times out or gets no answer is not counted even if it is
+billed, so the provider's dashboard stays the authority. The daily allowance on
+the key is unconfirmed.
 
-**Status.** Automated tests cover the rules, the solver, the players (with the
-network faked), the match and its decisive-moment waits, the outbox timing, the
-gated lines and the line waits, the wire parsers in both directions, the A2A
-task lifecycle, the server and its show owner, the show-side client and its
-reports, the line reports, autoplay, and the floor-gated play simulation above.
-Two things were measured live. A narration probe on 2026-12-02 against
-`gpt-5.6-terra` (the talker told, in second person, what the game did) got 5 of
-5 replies in the first person, and none named a cell the event did not name. The
-LLM player made one live call (the figures under Budget). Both predate the
-skill: the guess line then read "You had no safe cell", and the LLM player's
-prompt said a solver had proven it. A full live show on OpenAI, a full show with
-the game running against a real browser and voice, and floor-gated play in any
-live show have not been measured.
+**Status.** Automated tests cover both games' rules, the solver, the players
+(with the network faked), both matches and their decisive-moment waits, the
+outbox timing, the gated lines and the line waits, the wire parsers in both
+directions, the view frames of both games, the A2A task lifecycle with both
+modules (the start command picking the game, one task at a time across both),
+the server and its show owner, the show-side client and its reports, the line
+reports, the game registry, the pick and its lock, the High-Low table in both
+views and gaze over it, autoplay in either game's segment, and both floor-gated
+play simulations above. Two things were measured live. A narration probe on
+2026-12-02 against `gpt-5.6-terra` (the talker told, in second person, what the
+game did) got 5 of 5 replies in the first person, and none named a cell the
+event did not name. The Minesweeper LLM player made one live call (the figures
+under Budget). Both predate the skill: the guess line then read "You had no
+safe cell", and the LLM player's prompt said a solver had proven it. A full
+live show on OpenAI, a full show with the game running against a real browser
+and voice, and floor-gated play in any live show have not been measured.
+High-Low has not been watched in a live show, and its LLM player has made no
+live call.
 
 ## The chat route
 
@@ -650,7 +905,7 @@ into another app:
 | Layer                   | Path            | May import                                                                                                                                                                                         |
 | ----------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Director (portable)     | `src/director/` | its own files only (tests also `vitest`, `node:*`)                                                                                                                                                 |
-| Game (Node process)     | `src/game/`     | `ws`, `node:*` and global `fetch`; no `openai` SDK. `a2a.ts`, `play-style.ts` and `minesweeper/board.ts` import nothing, and `protocol.ts` imports only `board.ts`, so the browser can import them |
+| Game (Node process) | `src/game/` | `ws`, `node:*` and global `fetch`; no `openai` SDK. `a2a.ts`, `play-style.ts`, `rng.ts` and `high-low/style.ts` import nothing, `minesweeper/board.ts` imports only `rng.ts`, `protocol.ts` only `board.ts`, `lines.ts` only `protocol.ts`, and `high-low/deck.ts` only `protocol.ts` and `rng.ts`, so the browser can import them. No file under `high-low/` imports a file under `minesweeper/` or Minesweeper's `match.ts`, `salience.ts`, `llm-player.ts` or `play-style.ts` |
 | Charivo cascade adapter | `src/adapters/` | `@charivo/core` (types), `../director`, `../game` (types)                                                                                                                                          |
 | App                     | `src/app/`      | Next.js, React, `@charivo/*`, the layers above                                                                                                                                                     |
 
@@ -698,9 +953,11 @@ face agrees with the reflex. It names the face by id, so the map entry's motion
 
 **Gaze is a rule, not an LLM decision, and not the mouse** (`src/app/lib/gaze.ts`).
 While a show runs she reads the chat as she works out an answer to it and gives
-the answer to the viewers, watches the board in play and the cell she is about to
-pick, splits talk about her play between the board and the viewers, and glances
-at a super chat or a boom. The direction comes from where those are drawn, in
+the answer to the viewers, watches the game in play (the board, or the High-Low
+table while a deck plays) and what she is about to play (the cell she picks, or
+the next card while a call is pending and not yet turned), splits talk about
+her play between the game and the viewers, and glances at a super chat, a boom
+or a bust (at the next card). The direction comes from where those are drawn, in
 either view. It is an `ambient` claim through `charivo.react()`, so any other
 gaze wins. The eyes follow it and the head turns a little after them (Iki's own
 follow, about 10° at a full turn), on top of the idle drift.
@@ -819,8 +1076,8 @@ One part is **not built**: the command arrow from the talker (the talker
 delegating work to an agent through LLM tools). The game agent builds the other
 two arrows: its events reach the Director, and the operator or the show's own
 segment (not the talker) starts and cancels its tasks over an A2A-shaped control
-plane (see [Game Brain](#game-brain)). The game agent is a real Minesweeper
-player, not a script.
+plane (see [Game Brain](#game-brain)). The game agent really plays Minesweeper
+and High-Low; it is not a script.
 
 ### Where this could go
 

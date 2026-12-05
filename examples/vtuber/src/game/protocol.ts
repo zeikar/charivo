@@ -2,7 +2,8 @@
 // frame. The game sends context, notify and view frames (a board or a High-Low
 // deck); the show answers with show and line frames, so the game can wait for
 // a line it asked for. This module imports only the board rules, which import
-// nothing, so the browser bundle and the Node process can both load it as is.
+// only the pure PRNG, so the browser bundle and the Node process can both load
+// it as is.
 import { cellLabel, parseCellLabel } from "./minesweeper/board.ts";
 
 export const GAME_HOST = "127.0.0.1";
