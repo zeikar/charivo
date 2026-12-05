@@ -122,6 +122,9 @@ export function createMatch(options: MatchOptions): Match {
   // Bumped when the run stops, so a continuation from before cannot act.
   let runToken = 0;
   let phase: "idle" | "running" | "over" = "idle";
+  // False while the opening waits for the last board's end line: the screen
+  // still shows that board, which a cancel must not replace.
+  let moved = false;
   let startedAt = 0;
   let guesses = 0;
   const recent: RecentMove[] = [];
@@ -175,6 +178,7 @@ export function createMatch(options: MatchOptions): Match {
     // Every action reaching here was checked against the analysis.
     if (!result.ok)
       throw new Error(`match applied an illegal move: ${result.reason}`);
+    moved = true;
     if (move.kind === "guess") guesses++;
     recent.push({ action, kind: move.kind });
     const view = board.view();
@@ -380,6 +384,7 @@ export function createMatch(options: MatchOptions): Match {
       runToken++;
       controller.abort();
       outbox.reset();
+      if (!moved) return;
       outbox.board(boardFrame(board.view(), "canceled"));
       outbox.state(CANCELED_STATE_TEXT);
     },

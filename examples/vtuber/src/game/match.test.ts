@@ -1275,6 +1275,19 @@ describe("a cancel during a wait", () => {
     expect(run.ends).toEqual([]);
   }
 
+  /** No move yet: the finished board stays on screen, so nothing is sent. */
+  async function expectSilentCancel(
+    run: { match: { cancel(): void }; frames: Frame[]; ends: unknown[] },
+    done: Promise<void>,
+  ) {
+    const before = run.frames.length;
+    run.match.cancel();
+    await vi.runAllTimersAsync();
+    await done;
+    expect(run.frames.slice(before)).toEqual([]);
+    expect(run.ends).toEqual([]);
+  }
+
   it("for the last board's end line", async () => {
     const { frames, next } = await endedBoard();
     const second = next();
@@ -1282,7 +1295,7 @@ describe("a cancel during a wait", () => {
     const done = second.match.start();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(frames.length).toBe(sent);
-    await expectCanceledRun(second, done);
+    await expectSilentCancel(second, done);
   });
 
   it("for the line she is speaking before a guess", async () => {
@@ -1329,7 +1342,7 @@ describe("a cancel during a wait", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(frames.length).toBe(sent);
     answer(endId, "over");
-    await expectCanceledRun(second, done);
+    await expectSilentCancel(second, done);
   });
 
   it("right after a report that ends the wait before a guess", async () => {

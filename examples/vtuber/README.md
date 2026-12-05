@@ -390,8 +390,9 @@ Every frame is validated by the same parser before the game sends it, so a bad
 text is dropped at the source and logged by field name only. A frame over 4,096
 characters, invalid JSON, an unknown `type`, or a field out of range is rejected
 on the show's side and shown in the panel. The game sends only to sockets
-connected at that moment. A cancel sends one more `state` saying no board is
-running.
+connected at that moment. A cancel after a board's first move sends the canceled board and one more
+`state` saying no board is running; one before it, while the opening waits for
+the last board's end line, sends nothing.
 
 The show answers on the same socket with two frames, the only ones the game
 takes from it, so the game can wait for a line it asked for:
