@@ -9,7 +9,7 @@ import {
 } from "../outbox.ts";
 import { parseGameFrame } from "../protocol.ts";
 import type { GameHiLoFrame, GameMessage } from "../protocol.ts";
-import { createHighLow } from "./deck.ts";
+import { createHighLow, HIGH_LOW_CALLS } from "./deck.ts";
 import type { Call, HighLowAction, HighLowView } from "./deck.ts";
 import {
   bankedFrame,
@@ -34,6 +34,8 @@ vi.mock("./salience.ts", async (importOriginal) => {
 });
 
 const STYLE: HighLowStyle = HARU_HIGH_LOW_STYLE;
+// A line on every routine card, for the tests that look for one.
+const EVERY_CARD: HighLowStyle = { ...STYLE, talkEvery: 1 };
 
 // Seeded decks as the rule player plays them in Haru's style.
 // A routine right call, then a routine bust that loses it, then a bust on
@@ -49,6 +51,9 @@ const BUST_FIRST_CALL = 2;
 const BUST_AFTER_PUSH = 33;
 // Seven routine right calls before the first decisive turn.
 const LONG_ROUTINE = 31;
+// Two routine right calls, a close call that busts, then a routine right
+// call, a push and another routine right call.
+const ROUTINE_AROUND_CLOSE = 51;
 
 const { moveCadenceMs, pendingMinShowMs, lineStartMs, lineSpeakMs } =
   DEFAULT_OUTBOX_TIMING;
@@ -75,6 +80,8 @@ const DECIDE = { signal: new AbortController().signal, deadlineAt: 0 };
 
 function setup(options: {
   seed: number;
+  /** Haru's by default. */
+  style?: HighLowStyle;
   player?: HighLowPlayer;
   usage?: HighLowSeat["usage"];
   timing?: Partial<OutboxTiming>;
@@ -119,11 +126,12 @@ function setup(options: {
     });
   const ends: { at: number; result: HighLowResult; sent: number }[] = [];
   const progress: string[] = [];
+  const style = options.style ?? STYLE;
   const match = createHighLowMatch({
     seed: options.seed,
-    style: STYLE,
+    style,
     seat: {
-      player: options.player ?? createHighLowRulePlayer(STYLE),
+      player: options.player ?? createHighLowRulePlayer(style),
       usage: options.usage ?? ZERO_USAGE,
     },
     outbox,
@@ -135,15 +143,20 @@ function setup(options: {
   return { match, outbox, frames, ends, progress, answer };
 }
 
-/** A show that ends each gated line as it arrives, except those matching `keep`. */
+/** A show that ends each spoken line as it arrives, except those matching `keep`. */
 const answering =
   (keep?: RegExp) =>
   (frame: Frame, answer: Answer): void => {
     if (frame.kind !== "message" || frame.message.type !== "notify") return;
-    const { id, text, urgency, speak } = frame.message;
-    if (speak === false || urgency !== "high" || keep?.test(text)) return;
+    const { id, text, speak } = frame.message;
+    if (speak === false || keep?.test(text)) return;
     answer(id!, "over");
   };
+
+/** A show that ends the deck's first line as it is sent and answers nothing else. */
+const openingOver = (frame: Frame, answer: Answer): void => {
+  if (DECK_START.test(notifyText(frame))) answer(notifyId(frame), "over");
+};
 
 /** Advances virtual time in steps until `done` holds. */
 async function advanceUntil(done: () => boolean) {
@@ -185,6 +198,25 @@ const isOpenTurn = (f: Frame) =>
   f.kind === "hilo" &&
   f.hilo.pending === undefined &&
   f.hilo.outcome === undefined;
+const isSpoken = (f: Frame) => {
+  const notify = notifyOf(f);
+  return notify !== null && notify.speak !== false;
+};
+/** For each call's reveal, whether a spoken line went out before the next view frame. */
+const revealLines = (frames: Frame[]) =>
+  frames.flatMap((f, i) => {
+    if (f.kind !== "hilo" || f.hilo.drawn === undefined) return [];
+    const next = nextHilo(frames, i);
+    return [frames.slice(i + 1, next === -1 ? undefined : next).some(isSpoken)];
+  });
+/** The times of a routine run's frames from the opening: a turn frame and a reveal per call, on the cadence. */
+const routineTimes = (calls: number) => [
+  0,
+  ...Array.from({ length: calls }, (_, k) => [
+    (k + 1) * moveCadenceMs + k * pendingMinShowMs,
+    (k + 1) * (moveCadenceMs + pendingMinShowMs),
+  ]).flat(),
+];
 
 /** Only the canceled view and the canceled state went out. */
 function expectOnlyCanceled(after: Frame[]) {
@@ -451,7 +483,9 @@ describe("a deck run with no show", () => {
 
     expect(ends).toHaveLength(1);
     expect(hilos(frames).at(-1)?.status).toBe("over");
-    expect(progress.at(-1)).toMatch(/^Over: 51 of 51 calls made/);
+    expect(progress.at(-1)).toMatch(
+      new RegExp(`^Over: ${HIGH_LOW_CALLS} of ${HIGH_LOW_CALLS} calls made`),
+    );
     expect(errors).not.toHaveBeenCalled();
     for (const frame of frames) {
       expect(parseGameFrame(frame.raw).success).toBe(true);
@@ -461,18 +495,22 @@ describe("a deck run with no show", () => {
     expect(revs).toEqual([...revs].sort((a, b) => a - b));
   });
 
-  it("sends the first frame, its state and the deck's first line in the turn of start()", async () => {
+  it("sends the first frame and its state in the turn of start(), and the deck's first line at once after", async () => {
+    const t0 = Date.now();
     const { match, frames } = setup({ seed: RIGHT_THEN_BUST });
     const done = match.start();
+    expect(frames).toHaveLength(2);
 
+    await vi.advanceTimersByTimeAsync(0);
     expect(frames).toHaveLength(3);
+    expect(frames[2].at).toBe(t0);
     const [first, state, line] = frames;
     expect(first.kind === "hilo" && first.hilo).toMatchObject({
       rev: 0,
       status: "playing",
       run: 1,
       left: 51,
-      calls: 51,
+      calls: HIGH_LOW_CALLS,
       rungs: [],
       trail: [],
       banked: 0,
@@ -617,6 +655,7 @@ describe("a deck run with no show", () => {
   it("sends each line after its move's view and state frames", async () => {
     const { match, frames } = setup({
       seed: POT_CASH_OUT,
+      style: EVERY_CARD,
       timing: { spokenGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
     });
     await runToEnd(match);
@@ -643,6 +682,7 @@ describe("the announcement", () => {
     const { match, frames, answer } = setup({
       seed: CLOSE_FIRST,
       listener: SHOWING,
+      onSend: openingOver,
     });
     const done = match.start();
     await vi.advanceTimersByTimeAsync(moveCadenceMs);
@@ -662,23 +702,25 @@ describe("the announcement", () => {
     await done;
   });
 
-  it("after a started, holds the card past the start bound, to the speak bound at most", async () => {
+  it("after a started, holds the card well past the speak bound, and turns it on over", async () => {
     const t0 = Date.now();
     const { match, frames, answer } = setup({
       seed: CLOSE_FIRST,
       listener: SHOWING,
+      onSend: openingOver,
     });
     const done = match.start();
     await vi.advanceTimersByTimeAsync(moveCadenceMs + 1_000);
     const announcedAt = spokenAt(frames, ANNOUNCEMENT);
     answer(notifyId(frames[announcedAt]), "started");
 
-    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
+    await vi.advanceTimersByTimeAsync(3 * lineSpeakMs);
     expect(nextHilo(frames, announcedAt)).toBe(-1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(hiloTimes(frames, t0).at(-1)).toBe(
-      moveCadenceMs + 1_000 + lineSpeakMs,
-    );
+    answer(notifyId(frames[announcedAt]), "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const reveal = frames[nextHilo(frames, announcedAt)];
+    expect(reveal.kind === "hilo" && reveal.hilo.outcome).toBe("correct");
+    expect(reveal.at - t0).toBe(moveCadenceMs + 1_000 + 3 * lineSpeakMs);
 
     match.cancel();
     await done;
@@ -702,113 +744,306 @@ describe("the announcement", () => {
   });
 });
 
-describe("the line before a decisive turn", () => {
-  // Seed 1: the deck's first line at 0, then a close call at the cadence.
-  function firstLineStarted() {
+describe("a line holds the next turn", () => {
+  /** LONG_ROUTINE with a line on every card, the deck's first line ended at once. */
+  function everyCard(onSend?: (frame: Frame, answer: Answer) => void) {
     const t0 = Date.now();
-    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const run = setup({
+      seed: LONG_ROUTINE,
+      style: EVERY_CARD,
+      listener: SHOWING,
+      onSend: (frame, answer) => {
+        openingOver(frame, answer);
+        onSend?.(frame, answer);
+      },
+    });
     const done = run.match.start();
-    const line = notifyOf(run.frames[spokenAt(run.frames, DECK_START)])!;
-    run.answer(line.id!, "started");
-    const begun = () =>
-      run.frames.some(
-        (f) =>
-          isReflex(f) ||
-          (f.kind === "hilo" && f.hilo.pending !== undefined) ||
-          ANNOUNCEMENT.test(notifyText(f)),
-      );
-    return { ...run, t0, done, line, begun };
+    return { ...run, t0, done };
   }
+  const FIRST_REVEAL = moveCadenceMs + pendingMinShowMs;
 
-  it("holds the reflex, the pending frame and the announcement until that line is over", async () => {
-    const { match, frames, answer, t0, done, line, begun } = firstLineStarted();
-    await vi.advanceTimersByTimeAsync(7_400);
-    // Only the opening frame: the first turn shows on it.
-    expect(hiloTimes(frames, t0)).toEqual([0]);
-    expect(begun()).toBe(false);
+  it("holds the next turn frame for an unanswered routine line until the start bound, then the cadence", async () => {
+    const { match, frames, t0, done } = everyCard();
+    await vi.advanceTimersByTimeAsync(FIRST_REVEAL);
+    const lineAt = frames.findIndex(
+      (f) => isSpoken(f) && !DECK_START.test(notifyText(f)),
+    );
+    expect(frames[lineAt].at - t0).toBe(FIRST_REVEAL);
+    expect(notifyOf(frames[lineAt])?.urgency).toBe("low");
 
-    answer(line.id!, "over");
-    await vi.advanceTimersByTimeAsync(0);
-    const reflexAt = frames.findIndex(isReflex);
-    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
-    expect(frames[reflexAt].at - t0).toBe(7_400);
-    expect(frames[announcedAt - 1].kind).toBe("hilo");
-    expect(frames[announcedAt - 1].at - t0).toBe(7_400);
-    expect(frames[announcedAt].at - t0).toBe(7_400);
-
-    match.cancel();
-    await done;
-  });
-
-  it("begins the speak bound after the report when no over comes", async () => {
-    const { match, frames, t0, done, begun } = firstLineStarted();
-    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
-    expect(begun()).toBe(false);
+    await vi.advanceTimersByTimeAsync(lineStartMs + moveCadenceMs - 1);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(lineSpeakMs);
-    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(lineSpeakMs);
+    expect(frames[nextHilo(frames, lineAt)].at - t0).toBe(
+      FIRST_REVEAL + lineStartMs + moveCadenceMs,
+    );
 
     match.cancel();
     await done;
   });
 
-  it("is not waited for when it was sent but not started", async () => {
+  it("holds the next turn frame for a started routine line until its over, however long, then the cadence", async () => {
+    const { match, frames, answer, t0, done } = everyCard((frame, reply) => {
+      if (isSpoken(frame) && !DECK_START.test(notifyText(frame))) {
+        reply(notifyId(frame), "started");
+      }
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_REVEAL);
+    const lineAt = frames.findIndex(
+      (f) => isSpoken(f) && !DECK_START.test(notifyText(f)),
+    );
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    answer(notifyId(frames[lineAt]), "over");
+    await vi.advanceTimersByTimeAsync(moveCadenceMs - 1);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames[nextHilo(frames, lineAt)].at - t0).toBe(
+      FIRST_REVEAL + 60_000 + moveCadenceMs,
+    );
+
+    match.cancel();
+    await done;
+  });
+
+  it("holds the first turn for the deck's first line, unanswered, until the start bound", async () => {
     const t0 = Date.now();
-    const { match, frames } = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const { match, frames } = setup({ seed: LONG_ROUTINE, listener: SHOWING });
     const done = match.start();
+    await vi.advanceTimersByTimeAsync(0);
     expect(spokenAt(frames, DECK_START)).toBeGreaterThan(-1);
-    await vi.advanceTimersByTimeAsync(moveCadenceMs);
-    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(moveCadenceMs);
-    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(moveCadenceMs);
+
+    await vi.advanceTimersByTimeAsync(lineStartMs + moveCadenceMs - 1);
+    expect(hilos(frames)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hiloTimes(frames, t0)).toEqual([0, lineStartMs + moveCadenceMs]);
 
     match.cancel();
     await done;
   });
 
-  it.each([
-    ["unanswered", false],
-    ["being spoken", true],
-  ])(
-    "leaves routine calls on their cadence while a routine line is %s",
-    async (_, speaking) => {
-      const t0 = Date.now();
-      const baseline = setup({ seed: LONG_ROUTINE });
-      const baselineDone = baseline.match.start();
-      await vi.advanceTimersByTimeAsync(20_000);
-      baseline.match.cancel();
-      await baselineDone;
-      // Up to the first decisive turn's frame, which goes out on the cadence too.
-      const firstDecisive = baseline.frames.findIndex(
-        (f, i) => i > 0 && isOpenTurn(f),
-      );
-      expect(firstDecisive).toBeGreaterThan(0);
-      const expected = hiloTimes(
-        baseline.frames.slice(0, firstDecisive + 1),
-        t0,
-      );
-      // Seven routine calls: a turn frame and a reveal each.
-      expect(expected).toHaveLength(1 + 2 * 7 + 1);
+  it("holds the first turn for the deck's first line, started, until its over", async () => {
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: LONG_ROUTINE,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const opening = notifyId(frames[spokenAt(frames, DECK_START)]);
+    answer(opening, "started");
 
-      const t1 = Date.now();
-      const { match, frames } = setup({
-        seed: LONG_ROUTINE,
-        listener: SHOWING,
-        timing: { spokenGapMs: 0 },
-        onSend: (frame, answer) => {
-          const notify = notifyOf(frame);
-          if (speaking && notify && notify.speak !== false) {
-            answer(notify.id!, "started");
-          }
-        },
-      });
-      const done = match.start();
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(hiloTimes(frames, t1).slice(0, expected.length)).toEqual(expected);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hilos(frames)).toHaveLength(1);
+    answer(opening, "over");
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    expect(hiloTimes(frames, t0)).toEqual([0, 30_000 + moveCadenceMs]);
+
+    match.cancel();
+    await done;
+  });
+
+  it("with no show, keeps the routine cadence and sends each line with its reveal", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({ seed: LONG_ROUTINE, style: EVERY_CARD });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(7 * (moveCadenceMs + pendingMinShowMs));
+
+    expect(hiloTimes(frames, t0)).toEqual(routineTimes(7));
+    expect(revealLines(frames)).toEqual(Array(7).fill(true));
+    for (const [i, frame] of frames.entries()) {
+      if (frame.kind !== "hilo" || frame.hilo.drawn === undefined) continue;
+      const line = frames.find((f, j) => j > i && isSpoken(f));
+      expect(line?.at).toBe(frame.at);
+    }
+
+    match.cancel();
+    await done;
+  });
+});
+
+describe("routine cards between lines", () => {
+  it.each([
+    [
+      "Haru's talkEvery of 3, one routine line in three",
+      STYLE,
+      [false, false, true, false, false, true, false],
+    ],
+    ["talkEvery 1, a line on every card", EVERY_CARD, Array(7).fill(true)],
+  ])("on %s", async (_, style, expected) => {
+    const t0 = Date.now();
+    const { match, frames } = setup({
+      seed: LONG_ROUTINE,
+      style,
+      listener: SHOWING,
+      onSend: answering(),
+      // So each reveal's state goes out with it.
+      timing: { stateGapMs: 0 },
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(7 * (moveCadenceMs + pendingMinShowMs));
+
+    // Silent cards keep the cadence and the pending minimum.
+    expect(hiloTimes(frames, t0)).toEqual(routineTimes(7));
+    expect(revealLines(frames)).toEqual(expected);
+    // A silent card still sends its view and its state.
+    for (const [i, frame] of frames.entries()) {
+      if (frame.kind !== "hilo" || frame.hilo.drawn === undefined) continue;
+      const state = frames[i + 1];
+      expect(state.kind === "message" && state.message.type).toBe("context");
+    }
+
+    match.cancel();
+    await done;
+  });
+
+  it("starts the count over after a decisive turn's line", async () => {
+    const { match, frames } = setup({
+      seed: ROUTINE_AROUND_CLOSE,
+      listener: SHOWING,
+      onSend: answering(),
+    });
+    const done = match.start();
+    await advanceUntil(() => revealLines(frames).length === 6);
+
+    expect(turns().map((t) => t.kind)).toEqual(["close", null]);
+    // Two silent cards, the close call's result, then two more silent cards
+    // before the third routine card's line: the first of them would have
+    // been the third routine card since the deck's first line.
+    expect(revealLines(frames)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+    ]);
+    expect(frames.filter(isSpoken).map(notifyText)).toEqual([
+      expect.stringMatching(DECK_START),
+      expect.stringMatching(ANNOUNCEMENT),
+      expect.stringMatching(BUST_LINE),
+      expect.stringMatching(/: right, a streak of \d+ for /),
+    ]);
+
+    match.cancel();
+    await done;
+  });
+
+  describe("the floor", () => {
+    /** LONG_ROUTINE in Haru's style, on a show that ends each line as it arrives. */
+    function quietShow(seed = LONG_ROUTINE) {
+      const t0 = Date.now();
+      const run = setup({ seed, listener: SHOWING, onSend: answering() });
+      const done = run.match.start();
+      const busy = (value: boolean) => run.outbox.floor(value, SHOW);
+      const reveals = () =>
+        run.frames.filter(
+          (f) => f.kind === "hilo" && f.hilo.drawn !== undefined,
+        );
+      return { ...run, t0, done, busy, reveals };
+    }
+
+    it("holds a silent card's reveal while the floor is busy, then turns it at once", async () => {
+      const { match, frames, t0, done, busy, reveals } = quietShow();
+      // Idle talk can start 3 s after the last line ends, before the second
+      // silent card turns.
+      await vi.advanceTimersByTimeAsync(3_000);
+      busy(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(hiloTimes(frames, t0)).toEqual(routineTimes(2).slice(0, 4));
+      expect(reveals()).toHaveLength(1);
+
+      busy(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reveals()).toHaveLength(2);
+      expect(reveals()[1].at - t0).toBe(13_000);
+      expect(revealLines(frames)).toEqual([false, false]);
 
       match.cancel();
       await done;
-    },
-  );
+    });
+
+    it("holds a spoken routine card's reveal and its line while the floor is busy", async () => {
+      const { match, frames, t0, done, busy, reveals } = quietShow();
+      await vi.advanceTimersByTimeAsync(5_000);
+      busy(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(hiloTimes(frames, t0)).toEqual(routineTimes(3).slice(0, 6));
+      expect(frames.filter(isSpoken)).toHaveLength(1);
+
+      busy(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reveals()[2].at - t0).toBe(15_000);
+      expect(revealLines(frames)).toEqual([false, false, true]);
+      expect(frames.filter(isSpoken).at(-1)?.at).toBe(reveals()[2].at);
+
+      match.cancel();
+      await done;
+    });
+
+    it("holds a decisive call's reveal past its announcement while the floor is busy", async () => {
+      const { match, frames, t0, done, busy, reveals } = quietShow(CLOSE_FIRST);
+      await vi.advanceTimersByTimeAsync(moveCadenceMs);
+      const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+      expect(announcedAt).toBeGreaterThan(-1);
+      busy(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reveals()).toHaveLength(0);
+
+      busy(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const [reveal] = reveals();
+      expect(reveal.at - t0).toBe(moveCadenceMs + 10_000);
+      expect(reveal.kind === "hilo" && reveal.hilo.outcome).toBe("correct");
+
+      match.cancel();
+      await done;
+    });
+
+    it("with no show, holds no reveal for a busy report", async () => {
+      const t0 = Date.now();
+      const { match, frames, outbox } = setup({ seed: LONG_ROUTINE });
+      const done = match.start();
+      outbox.floor(true, SHOW);
+      await vi.advanceTimersByTimeAsync(3 * (moveCadenceMs + pendingMinShowMs));
+      expect(hiloTimes(frames, t0)).toEqual(routineTimes(3));
+
+      match.cancel();
+      await done;
+    });
+  });
+
+  it("turns no silent card while the line before it is being spoken", async () => {
+    const THIRD = /: right, a streak of 3 for /;
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: LONG_ROUTINE,
+      listener: SHOWING,
+      onSend: (frame, reply) => {
+        answering(THIRD)(frame, reply);
+        if (THIRD.test(notifyText(frame))) reply(notifyId(frame), "started");
+      },
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(3 * (moveCadenceMs + pendingMinShowMs));
+    const lineAt = spokenAt(frames, THIRD);
+    expect(frames[lineAt].at - t0).toBe(3 * (moveCadenceMs + pendingMinShowMs));
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    answer(notifyId(frames[lineAt]), "over");
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    const next = frames[nextHilo(frames, lineAt)];
+    expect(next.at - t0).toBe(
+      3 * (moveCadenceMs + pendingMinShowMs) + 60_000 + moveCadenceMs,
+    );
+    expect(next.kind === "hilo" && next.hilo.pending).toBeDefined();
+    expect(revealLines(frames)).toEqual([false, false, true]);
+
+    match.cancel();
+    await done;
+  });
 });
 
 describe("the end of a run", () => {
@@ -890,32 +1125,47 @@ describe("the end of a run", () => {
   it.each([
     ["on the run's first call", BUST_FIRST_CALL],
     ["after a push", BUST_AFTER_PUSH],
-  ])("holds nothing for a bust before any right call, %s", async (_, seed) => {
-    // No spoken gap, so the routine bust line goes out with its reveal.
-    const { match, frames } = setup({
-      seed,
-      listener: SHOWING,
-      timing: { spokenGapMs: 0 },
-    });
-    const done = match.start();
-    await advanceUntil(() => hilos(frames).some((h) => h.outcome === "bust"));
-    const bustAt = frames.findIndex(
-      (f) => f.kind === "hilo" && f.hilo.outcome === "bust",
-    );
-    const bust = frames[bustAt];
-    expect(bust.kind === "hilo" && bust.hilo.rungs).toEqual([]);
-    const line = frames.slice(bustAt).find((f) => notifyOf(f) !== null);
-    expect(notifyText(line!)).toMatch(/bust before any right call/);
-    expect(notifyOf(line!)?.urgency).toBe("low");
+  ])(
+    "holds the next run's first turn frame for the low line of a bust before any right call, %s",
+    async (_, seed) => {
+      const EMPTY_BUST = /bust before any right call/;
+      const { match, frames, answer } = setup({
+        seed,
+        listener: SHOWING,
+        onSend: answering(EMPTY_BUST),
+      });
+      const done = match.start();
+      await advanceUntil(() => hilos(frames).some((h) => h.outcome === "bust"));
+      const bustAt = frames.findIndex(
+        (f) => f.kind === "hilo" && f.hilo.outcome === "bust",
+      );
+      const bust = frames[bustAt];
+      expect(bust.kind === "hilo" && bust.hilo.rungs).toEqual([]);
+      // Sent with its reveal, whatever the routine count: after a push, that
+      // push was a silent card.
+      const line = frames.slice(bustAt).find(isSpoken)!;
+      expect(notifyText(line)).toMatch(EMPTY_BUST);
+      expect(notifyOf(line)?.urgency).toBe("low");
+      expect(line.at).toBe(bust.at);
+      expect(
+        revealLines(frames)
+          .slice(0, -1)
+          .every((spoken) => !spoken),
+      ).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(moveCadenceMs);
-    const next = frames[nextHilo(frames, bustAt)];
-    expect(next.at - bust.at).toBe(moveCadenceMs);
-    expect(next.kind === "hilo" && next.hilo.run).toBe(2);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(nextHilo(frames, bustAt)).toBe(-1);
+      answer(notifyId(line), "over");
+      const answeredAt = Date.now();
+      await vi.advanceTimersByTimeAsync(moveCadenceMs);
+      const next = frames[nextHilo(frames, bustAt)];
+      expect(next.at - answeredAt).toBe(moveCadenceMs);
+      expect(next.kind === "hilo" && next.hilo.run).toBe(2);
 
-    match.cancel();
-    await done;
-  });
+      match.cancel();
+      await done;
+    },
+  );
 });
 
 describe("the end of a deck", () => {
@@ -1009,6 +1259,52 @@ async function endedDeck() {
 }
 
 describe("the opening", () => {
+  it("holds the deck's first line while the floor is busy, then sends it at once", async () => {
+    const t0 = Date.now();
+    const run = setup({ seed: LONG_ROUTINE, listener: SHOWING });
+    const { frames } = run;
+    run.outbox.floor(true, SHOW);
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The deck shows at once; only its line waits.
+    expect(hiloTimes(frames, t0)).toEqual([0]);
+    expect(frames.filter(isSpoken)).toEqual([]);
+
+    run.outbox.floor(false, SHOW);
+    await vi.advanceTimersByTimeAsync(0);
+    const line = frames[spokenAt(frames, DECK_START)];
+    expect(line.at - t0).toBe(20_000);
+
+    run.match.cancel();
+    await done;
+  });
+
+  it("with no show, holds the deck's first line for no busy report", async () => {
+    const t0 = Date.now();
+    const { match, frames, outbox } = setup({ seed: LONG_ROUTINE });
+    outbox.floor(true, SHOW);
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(frames[spokenAt(frames, DECK_START)].at).toBe(t0);
+
+    match.cancel();
+    await done;
+  });
+
+  it("sends nothing more for a cancel while the deck's first line waits for the floor", async () => {
+    const run = setup({ seed: LONG_ROUTINE, listener: SHOWING });
+    run.outbox.floor(true, SHOW);
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const before = run.frames.length;
+    run.match.cancel();
+    run.outbox.floor(false, SHOW);
+    await vi.runAllTimersAsync();
+    await done;
+    expectOnlyCanceled(run.frames.slice(before));
+    expect(run.frames.some(isSpoken)).toBe(false);
+  });
+
   it("of a second deck waits for the last deck's end line", async () => {
     const { frames, answer, endId, next } = await endedDeck();
     const second = next();
@@ -1022,6 +1318,34 @@ describe("the opening", () => {
     const first = frames[sent];
     expect(first.kind === "hilo" && first.hilo.rev).toBe(0);
     expect(first.at).toBe(Date.now());
+
+    second.match.cancel();
+    await done;
+  });
+
+  it("of a deck after a cancel waits for the line the canceled deck left being spoken", async () => {
+    const frames: Frame[] = [];
+    const first = setup({ seed: LONG_ROUTINE, listener: SHOWING, frames });
+    const firstDone = first.match.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const opening = notifyId(frames[spokenAt(frames, DECK_START)]);
+    first.answer(opening, "started");
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.match.cancel();
+    await firstDone;
+    expect(first.outbox.endPending()).toBe(true);
+
+    const second = setup({ seed: CLOSE_FIRST, outbox: first.outbox, frames });
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(frames.length).toBe(sent);
+
+    first.answer(opening, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = frames[sent];
+    expect(opened.kind === "hilo" && opened.hilo.rev).toBe(0);
+    expect(opened.at).toBe(Date.now());
 
     second.match.cancel();
     await done;
@@ -1069,7 +1393,11 @@ describe("the player", () => {
       replaced++;
       return rule === "higher" ? "lower" : "higher";
     });
-    const { match, frames } = setup({ seed: RIGHT_THEN_BUST, player });
+    const { match, frames } = setup({
+      seed: RIGHT_THEN_BUST,
+      style: EVERY_CARD,
+      player,
+    });
     await runToEnd(match);
 
     expect(replaced).toBeGreaterThan(0);
@@ -1166,15 +1494,32 @@ describe("a cancel during a wait", () => {
     await expectCanceledRun(run, done);
   });
 
-  it("for the line she is speaking before a decisive turn", async () => {
-    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+  /** LONG_ROUTINE with a line on every card, its first routine line started at 2.2 s. */
+  async function routineLineStarted() {
+    const run = setup({
+      seed: LONG_ROUTINE,
+      style: EVERY_CARD,
+      listener: SHOWING,
+      onSend: (frame, answer) => {
+        openingOver(frame, answer);
+        if (isSpoken(frame) && !DECK_START.test(notifyText(frame))) {
+          answer(notifyId(frame), "started");
+        }
+      },
+    });
     const done = run.match.start();
-    run.answer(
-      notifyId(run.frames[spokenAt(run.frames, DECK_START)]),
-      "started",
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + pendingMinShowMs);
+    const lineAt = run.frames.findIndex(
+      (f) => isSpoken(f) && !DECK_START.test(notifyText(f)),
     );
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(run.frames.some(isReflex)).toBe(false);
+    expect(lineAt).toBeGreaterThan(-1);
+    return { run, done, lineAt };
+  }
+
+  it("for a started routine line", async () => {
+    const { run, done, lineAt } = await routineLineStarted();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(nextHilo(run.frames, lineAt)).toBe(-1);
     await expectCanceledRun(run, done);
   });
 
@@ -1199,7 +1544,11 @@ describe("a cancel during a wait", () => {
   });
 
   it("for the announcement", async () => {
-    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const run = setup({
+      seed: CLOSE_FIRST,
+      listener: SHOWING,
+      onSend: openingOver,
+    });
     const done = run.match.start();
     await vi.advanceTimersByTimeAsync(moveCadenceMs + 5_000);
     expect(spokenAt(run.frames, ANNOUNCEMENT)).toBeGreaterThan(-1);
@@ -1227,20 +1576,22 @@ describe("a cancel during a wait", () => {
     await expectSilentCancel(second, done);
   });
 
-  it("right after a report that ends the wait before a decisive turn", async () => {
-    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
-    const done = run.match.start();
-    const lineId = notifyId(run.frames[spokenAt(run.frames, DECK_START)]);
-    run.answer(lineId, "started");
-    await vi.advanceTimersByTimeAsync(5_000);
-    run.answer(lineId, "over");
+  it("right after a report that ends a started routine line's wait", async () => {
+    const { run, done, lineAt } = await routineLineStarted();
+    await vi.advanceTimersByTimeAsync(30_000);
+    run.answer(notifyId(run.frames[lineAt]), "over");
     await expectCanceledRun(run, done);
-    expect(run.frames.some(isReflex)).toBe(false);
-    expect(spokenAt(run.frames, ANNOUNCEMENT)).toBe(-1);
+    expect(hilos(run.frames.slice(lineAt)).map((h) => h.status)).toEqual([
+      "canceled",
+    ]);
   });
 
   it("right after a report that ends the announcement's wait", async () => {
-    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const run = setup({
+      seed: CLOSE_FIRST,
+      listener: SHOWING,
+      onSend: openingOver,
+    });
     const done = run.match.start();
     await vi.advanceTimersByTimeAsync(moveCadenceMs + 5_000);
     const announcedAt = spokenAt(run.frames, ANNOUNCEMENT);

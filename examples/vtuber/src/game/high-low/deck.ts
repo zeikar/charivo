@@ -127,8 +127,14 @@ const pointsFor = (multiplier: number) =>
 const fairOdds = (higher: number, lower: number, side: number) =>
   (higher + lower) / side;
 
-/** The calls a deck allows by default: every card but the face-up one. */
-export const HIGH_LOW_CALLS = 51;
+/**
+ * The calls a deck makes by default; the rest of the 52 stay face down and
+ * still count in the odds. Sized in Haru's style (`talkEvery` 3) by the fit
+ * test in high-low-timing.simulation.test.ts: the largest count whose longest
+ * deck over seeds 1 to 200 ends a minute before its segment does. A style
+ * that talks more can overrun the segment, which cancels the deck.
+ */
+export const HIGH_LOW_CALLS = 20;
 
 export function createHighLow({
   seed,

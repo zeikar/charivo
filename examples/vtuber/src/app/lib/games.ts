@@ -27,7 +27,7 @@ export interface GameEntry<S> {
   viewType: GameViewFrame["type"];
   /**
    * Whether autoplay starts only one task per segment. A deck runs minutes
-   * (the longest measured 483.5 s of the segment's 540 s), so a second one
+   * (the longest measured 477.4 s of the segment's 540 s), so a second one
    * could not finish; boards repeat.
    */
   oneTaskPerSegment: boolean;

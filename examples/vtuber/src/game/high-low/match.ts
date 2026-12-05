@@ -1,16 +1,20 @@
-// The High-Low match: plays one deck from its first face-up card to the last
-// card turned, or a cancel. Each turn it asks the player, checks the answer
+// The High-Low match: plays one deck from its first face-up card to its last
+// call, or a cancel. Each turn it asks the player, checks the answer
 // against the rules and applies it, then publishes through the outbox, which
 // holds all of its timing. Whether a turn is decisive comes from the odds and
 // the pot here, never from the player.
 //
-// Routine calls never wait for Haru's lines; these moments do: a decisive
-// turn waits for the line she is speaking before its reflex, and for its
-// announcement before the card turns; a cash-out, and a bust that loses a
-// right call, hold the next run's first turn frame for their line; and the
-// opening waits for the last game's end line. A bust before any right call
-// holds nothing. The outbox owns each wait, and with no show every one ends
-// at once. No turn turns more than one card, so `cascadePauseMs` is not used.
+// Turn by turn: every line is one the game waits for, so each turn begins
+// only once the last line sent is over or was never started, and one game
+// line is outstanding at a time. A decisive call's card also waits for its
+// announcement, and every call's card waits for a quiet floor, whoever holds
+// it, as the last thing before it turns. A routine card (a routine turn's
+// right call or push) gets its line only every `style.talkEvery` routine
+// cards since the deck's last line; every other line is always sent. The
+// opening waits for the last game's end line, and for a line a canceled deck
+// left being spoken; its own line waits for a quiet floor. The outbox owns
+// each wait, and with no show every one ends at once. No turn turns more than one card, so `cascadePauseMs` is not
+// used.
 
 import type { Outbox } from "../outbox.ts";
 import type { PlayerDecision } from "../player.ts";
@@ -152,6 +156,8 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
   let startedAt = 0;
   let busts = 0;
   let cashOuts = 0;
+  // Routine cards turned since the deck's last line.
+  let quietCards = 0;
 
   const holdMs = Math.min(
     Math.max(style.hesitationMs, timing.guessHoldMinMs),
@@ -164,7 +170,7 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
 
   /**
    * Applies a checked action against `view` and publishes it; returns the id
-   * of the gated line the outbox sent for it, or null.
+   * of the line the outbox sent for it, or null for a silent card.
    */
   function play(
     decision: Decision,
@@ -187,7 +193,16 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
         : revealFrame(view, decision.action as Call, settlement),
     );
     outbox.state(deckStateText(after));
-    const id = outbox.offer(rankTurn({ view, decision, kind, settlement }));
+    // The deck's last call is its end line, always sent. Every turn's line is
+    // offered here, a decisive call's result just after its announcement, so
+    // this is where the routine count starts over.
+    const routineCard =
+      kind === null && settlement.outcome !== "bust" && view.calls > 1;
+    let id: string | null = null;
+    if (!routineCard || ++quietCards >= style.talkEvery) {
+      quietCards = 0;
+      id = outbox.offer(rankTurn({ view, decision, kind, settlement }));
+    }
     onProgress(progressLine(after));
     if (after.status === "over") {
       phase = "over";
@@ -256,11 +271,15 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
     moved = true;
     outbox.view(turnFrame(first, "playing"));
     outbox.state(deckStateText(first));
+    // The deck opens as its segment's cue is spoken, often behind a viewer's
+    // answer too: offered then, its line would run out its TTL in the queue.
+    await outbox.free(signal);
+    if (token !== runToken || signal.aborted) return;
     let id = outbox.offer([deckStartLine(first)]);
 
     while (token === runToken) {
       let revision = deck.view().revision;
-      // A run-end line holds the next run's first turn frame.
+      // The last line sent holds every turn, a silent card's included.
       await outbox.settled(id, signal);
       await outbox.wait(timing.moveCadenceMs, signal);
       if (!live(token, revision)) return;
@@ -277,23 +296,21 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
         // The rule never cashes out on a routine turn.
         outbox.view(turnFrame(view, "playing", decision.action as Call));
         await outbox.wait(timing.pendingMinShowMs, signal);
+        // Last, so a line that starts during the highlight still holds the card.
+        await outbox.free(signal);
         if (!live(token, revision)) return;
         id = play(decision, view, null);
         continue;
       }
 
-      // A decisive turn: its announcement is high and would cut the line she
-      // is speaking, so the turn waits for that line first. A line that
-      // starts after this point is not waited for: the announcement
-      // overtakes it like any high game line. Then the face reacts, and once
-      // the decision is in, either the pending call and its announcement go
-      // out and the card turns after the hold and the announcement, or the
-      // cash-out shows after the hold. On the deck's first turn the opening
-      // frame already shows this turn, and a repeat could re-animate the panel.
+      // A decisive turn: the face reacts, and once the decision is in, either
+      // the pending call and its announcement go out and the card turns after
+      // the hold, the announcement's end and a quiet floor, or the cash-out
+      // shows after the hold, turning no card. On the deck's first turn the
+      // opening frame already shows this turn, and a repeat could re-animate
+      // the panel.
       const open = turnFrame(view, "playing");
       if (outbox.lastView() !== JSON.stringify(open)) outbox.view(open);
-      await outbox.quiet(signal);
-      if (!live(token, revision)) return;
       const turnStart = now();
       outbox.reflex(decisivePendingDraft(kind));
       const decision = await decide(token, view, null, turnStart + holdMs);
@@ -316,6 +333,7 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
       );
       await outbox.wait(revealAt - now(), signal);
       await outbox.settled(intent, signal);
+      await outbox.free(signal);
       if (!live(token, revision)) return;
       id = play(decision, view, kind);
     }

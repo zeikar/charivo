@@ -4,12 +4,13 @@
 // the deck, so it reads the same whoever decided, and a decision's `reason`
 // is never read.
 //
-// The game waits for a decisive call's announcement before the card turns,
-// and for a cash-out and a bust that loses a right call before the next run
-// shows; the deck's end line outlives the task. Every other line is routine.
+// The game waits for every line, to its end: the next turn begins only once
+// the line about the last one is over, or was never started. Each keeps its
+// own urgency, so a routine line waits without jumping a viewer's chat. The
+// deck's end line outlives the task.
 
 import type { PlayerDecision } from "../player.ts";
-import { gated, spoken } from "../lines.ts";
+import { spoken, waited } from "../lines.ts";
 import type { NotifyDraft, SalienceCandidate } from "../lines.ts";
 import type {
   Call,
@@ -71,7 +72,7 @@ export function callIntent(
     kind === "pot"
       ? `You let your big pot of ${won(view.rungs)} ride and call ${call} on ${card}.`
       : `It is a close call on ${card}: you call ${call}, ${stake}.`;
-  return gated(spoken(SCORE_CALL, "high", text, "nervous"), "move");
+  return waited(spoken(SCORE_CALL, "high", text, "nervous"));
 }
 
 /** The one candidate line for an applied action. */
@@ -85,7 +86,7 @@ export function rankTurn({
   const streak = `streak of ${rungs.length}`;
   if (settlement.outcome === "banked") {
     const text = `You cashed out a ${streak} on ${cardName(view.card)} and banked ${won(rungs)}, for a total of ${points(banked)}.`;
-    return [gated(spoken(SCORE_CASH_OUT, "high", text, "happy"), "move")];
+    return [waited(spoken(SCORE_CASH_OUT, "high", text, "happy"))];
   }
 
   const drawn = cardName(settlement.drawn);
@@ -109,16 +110,18 @@ export function rankTurn({
     const text = `That deck is over: your last call, ${decision.action}, turned up ${drawn}: ${result}. You banked ${banked.toLocaleString("en-US")} in all.`;
     const affect =
       settlement.outcome === "bust" ? "sad" : banked > 0 ? "happy" : undefined;
-    return [gated(spoken(SCORE_END, "high", text, affect), "end")];
+    return [waited(spoken(SCORE_END, "high", text, affect), "end")];
   }
 
   const called = `You called ${decision.action} on ${cardName(view.card)} and ${drawn} came up`;
   if (settlement.outcome === "correct") {
     const text = `${called}: right, a ${streak} for ${won(rungs)}.`;
     return [
-      kind === null
-        ? spoken(SCORE_RIGHT, "low", text)
-        : spoken(SCORE_DECISIVE_RIGHT, "normal", text, "relieved"),
+      waited(
+        kind === null
+          ? spoken(SCORE_RIGHT, "low", text)
+          : spoken(SCORE_DECISIVE_RIGHT, "normal", text, "relieved"),
+      ),
     ];
   }
   if (settlement.outcome === "push") {
@@ -126,27 +129,28 @@ export function rankTurn({
       rungs.length > 0
         ? `${called}: a push, so your ${won(rungs)} stand.`
         : `${called}: a push, with ${NOTHING_WON}.`;
-    return [spoken(SCORE_PUSH, "low", text)];
+    return [waited(spoken(SCORE_PUSH, "low", text))];
   }
   if (rungs.length === 0) {
-    // Loses nothing, and the next run can bust the same way: waiting on these
-    // would chain lines about nothing.
+    // Loses nothing, so it stays low: it waits without jumping a viewer's chat.
     const text = `${called}: bust before any right call, so you lose nothing.`;
-    return [spoken(SCORE_EMPTY_BUST, "low", text)];
+    return [waited(spoken(SCORE_EMPTY_BUST, "low", text))];
   }
   const text = `${called}: bust, losing ${won(rungs)}, and your banked total stays ${points(banked)}.`;
-  return [gated(spoken(SCORE_BUST, "high", text, "sad"), "move")];
+  return [waited(spoken(SCORE_BUST, "high", text, "sad"))];
 }
 
 const callsLeft = (calls: number) =>
   calls === 1 ? "1 call" : `${calls} calls`;
 
-/** The routine line on a deck's first face-up card. */
+/** The deck's first line, a low one, on its first face-up card. */
 export function deckStartLine(view: HighLowView): SalienceCandidate {
-  return spoken(
-    SCORE_START,
-    "low",
-    `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`,
+  return waited(
+    spoken(
+      SCORE_START,
+      "low",
+      `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`,
+    ),
   );
 }
 

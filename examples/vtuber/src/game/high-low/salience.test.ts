@@ -6,7 +6,7 @@ import {
   parseGameFrame,
 } from "../protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "../lines.ts";
-import { GATED_TTL_MS, SPOKEN_TTL_MS } from "../lines.ts";
+import { GATED_TTL_MS } from "../lines.ts";
 import type {
   Call,
   Card,
@@ -147,15 +147,21 @@ const only = (candidates: SalienceCandidate[]) => {
   return candidates[0];
 };
 
-function expectRoutine(candidate: SalienceCandidate) {
-  expect(candidate.gate).toBeUndefined();
-  expect(candidate.draft.urgency).not.toBe("high");
-  expect(candidate.draft.ttlMs).toBe(SPOKEN_TTL_MS);
+/** A line the next move waits for to its end, keeping its own urgency. */
+function expectRoutine(
+  candidate: SalienceCandidate,
+  urgency: "low" | "normal",
+) {
+  expect(candidate.gate).toBe("move");
+  expect(candidate.toEnd).toBe(true);
+  expect(candidate.draft.urgency).toBe(urgency);
+  expect(candidate.draft.ttlMs).toBe(GATED_TTL_MS);
   expect(candidate.draft.speak).toBeUndefined();
 }
 
 function expectGated(candidate: SalienceCandidate, gate: "move" | "end") {
   expect(candidate.gate).toBe(gate);
+  expect(candidate.toEnd).toBe(true);
   expect(candidate.draft.urgency).toBe("high");
   expect(candidate.draft.ttlMs).toBe(GATED_TTL_MS);
   expect(candidate.draft.speak).toBeUndefined();
@@ -228,8 +234,7 @@ describe("callIntent", () => {
 describe("rankTurn", () => {
   it("tells a routine right call with the streak and the points", () => {
     const line = only(rankTurn(turn(right())));
-    expectRoutine(line);
-    expect(line.draft.urgency).toBe("low");
+    expectRoutine(line, "low");
     expect(line.draft.affectHint).toBeUndefined();
     expect(line.draft.text).toBe(
       "You called higher on the nine of clubs and the queen of hearts came up: right, a streak of 3 for 900 points.",
@@ -239,7 +244,7 @@ describe("rankTurn", () => {
   it("is relieved after a decisive call that came up right, still routine", () => {
     for (const kind of ["close", "pot"] as const) {
       const line = only(rankTurn(turn(right(), { kind })));
-      expectRoutine(line);
+      expectRoutine(line, "normal");
       expect(line.draft.affectHint).toBe("relieved");
       expect(line.draft.text).toBe(
         "You called higher on the nine of clubs and the queen of hearts came up: right, a streak of 3 for 900 points.",
@@ -250,12 +255,12 @@ describe("rankTurn", () => {
 
   it("tells a push as a routine line", () => {
     const line = only(rankTurn(turn(push())));
-    expectRoutine(line);
+    expectRoutine(line, "low");
     expect(line.draft.text).toBe(
       "You called higher on the nine of clubs and the nine of hearts came up: a push, so your 450 points stand.",
     );
     const fresh = only(rankTurn(turn(push([]), {}, { rungs: [] })));
-    expectRoutine(fresh);
+    expectRoutine(fresh, "low");
     expect(fresh.draft.text).toBe(
       "You called higher on the nine of clubs and the nine of hearts came up: a push, with nothing won on this run yet.",
     );
@@ -291,8 +296,7 @@ describe("rankTurn", () => {
     const afterPush = turn(bust([]), {}, { rungs: [], trail: ["9D"] });
     for (const t of [first, afterPush]) {
       const line = only(rankTurn(t));
-      expectRoutine(line);
-      expect(line.draft.urgency).toBe("low");
+      expectRoutine(line, "low");
       expect(line.draft.text).toBe(
         "You called higher on the nine of clubs and the four of spades came up: bust before any right call, so you lose nothing.",
       );
@@ -394,8 +398,7 @@ describe("deckStartLine", () => {
         banked: 0,
       }),
     );
-    expectRoutine(line);
-    expect(line.draft.urgency).toBe("low");
+    expectRoutine(line, "low");
     expect(line.draft.text).toBe(
       "You started a new deck on the nine of clubs, with 51 calls to make.",
     );
