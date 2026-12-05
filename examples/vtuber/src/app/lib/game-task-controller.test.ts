@@ -4,7 +4,7 @@ import type { A2ATask, A2ATaskState, AgentCard } from "../../game/a2a";
 import type { PlayStyle } from "../../game/play-style";
 import {
   GameTaskError,
-  type BoardStartRequest,
+  type GameStartRequest,
   type GameTaskClient,
 } from "./game-task-client";
 import {
@@ -22,13 +22,13 @@ const STYLE: PlayStyle = {
   skill: "expert",
   opening: "center",
 };
-const BEGINNER: BoardStartRequest = {
-  difficulty: "beginner",
-  playStyle: STYLE,
+const BEGINNER: GameStartRequest = {
+  text: "start board beginner",
+  data: STYLE,
 };
-const INTERMEDIATE: BoardStartRequest = {
-  difficulty: "intermediate",
-  playStyle: STYLE,
+const INTERMEDIATE: GameStartRequest = {
+  text: "start board intermediate",
+  data: STYLE,
 };
 
 const card: AgentCard = {
@@ -83,7 +83,7 @@ async function flush() {
 function fakeClient() {
   const discovers: Deferred<AgentCard>[] = [];
   const starts: Array<{
-    request: BoardStartRequest;
+    request: GameStartRequest;
     reply: Deferred<A2ATask>;
   }> = [];
   const gets: Array<{ id: string; reply: Deferred<A2ATask> }> = [];
@@ -94,7 +94,7 @@ function fakeClient() {
       discovers.push(reply);
       return reply.promise;
     }),
-    startBoard: vi.fn((request: BoardStartRequest) => {
+    start: vi.fn((request: GameStartRequest) => {
       const reply = deferred<A2ATask>();
       starts.push({ request, reply });
       return reply.promise;
@@ -239,8 +239,8 @@ describe("createGameTaskController", () => {
       expect(state().canStart).toBe(false);
       controller.start(BEGINNER);
       controller.cancel();
-      expect(client.startBoard).toHaveBeenCalledTimes(1);
-      expect(client.startBoard).toHaveBeenCalledWith(INTERMEDIATE);
+      expect(client.start).toHaveBeenCalledTimes(1);
+      expect(client.start).toHaveBeenCalledWith(INTERMEDIATE);
       expect(client.cancelTask).not.toHaveBeenCalled();
     });
 
@@ -252,7 +252,7 @@ describe("createGameTaskController", () => {
       controller.cancel();
       controller.start(INTERMEDIATE);
       expect(client.cancelTask).toHaveBeenCalledTimes(1);
-      expect(client.startBoard).toHaveBeenCalledTimes(1);
+      expect(client.start).toHaveBeenCalledTimes(1);
     });
 
     it("stores a returned working task and enables Cancel", async () => {
@@ -341,7 +341,7 @@ describe("createGameTaskController", () => {
       expect(state().pending).toBe(true);
       expect(state().canStart).toBe(false);
       controller.start(INTERMEDIATE);
-      expect(client.startBoard).toHaveBeenCalledTimes(1);
+      expect(client.start).toHaveBeenCalledTimes(1);
 
       at(starts, 0).reply.resolve(task("t1", "TASK_STATE_WORKING"));
       await flush();
@@ -357,7 +357,7 @@ describe("createGameTaskController", () => {
       controller.setConnected(false);
       controller.start(INTERMEDIATE);
       controller.cancel();
-      expect(client.startBoard).toHaveBeenCalledTimes(1);
+      expect(client.start).toHaveBeenCalledTimes(1);
       expect(client.cancelTask).not.toHaveBeenCalled();
     });
 
@@ -622,7 +622,7 @@ describe("createGameTaskController", () => {
       controller.setConnected(true);
       controller.start(BEGINNER);
       expect(client.discover).toHaveBeenCalledTimes(1);
-      expect(client.startBoard).toHaveBeenCalledTimes(1);
+      expect(client.start).toHaveBeenCalledTimes(1);
     });
 
     it("dispose() while a mutation is pending ignores its result", async () => {

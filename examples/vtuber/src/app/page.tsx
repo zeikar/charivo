@@ -14,6 +14,7 @@ import { useGaze } from "./hooks/useGaze";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
 import { broadcastScene } from "./lib/broadcast-scene";
+import { gameLocked } from "./lib/games";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -25,6 +26,7 @@ export default function Home() {
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
+  const gameLock = gameLocked(game.task, show.lifecycle, show.plan);
   const { broadcast, enter, exit } = useBroadcastView();
   const scene = broadcast
     ? broadcastScene(game.view !== null, show.snapshot, show.plan)
@@ -99,6 +101,7 @@ export default function Home() {
             onScriptedViewersChange={show.setScriptedViewers}
             onScriptedGameEventsChange={show.setScriptedGameEvents}
             game={game}
+            gameLock={gameLock}
           />
         </div>
       </main>

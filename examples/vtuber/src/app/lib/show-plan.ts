@@ -49,12 +49,31 @@ export const MINESWEEPER_SEGMENT: Segment = {
   durationMs: 540_000,
 };
 
-// Chosen at Start when the live game is connected. The opening and the
-// segment add up to ten minutes, as in the default plan.
+// Chosen at Start when the live game is connected and Minesweeper is the pick
+// or the board in play. The opening and the segment add up to ten minutes, as
+// in the default plan.
 export const MINESWEEPER_SHOW_PLAN: ShowPlan = {
   segments: [
     DEFAULT_SHOW_PLAN.segments[0],
     MINESWEEPER_SEGMENT,
+    DEFAULT_SHOW_PLAN.segments[DEFAULT_SHOW_PLAN.segments.length - 1],
+  ],
+};
+
+/** While the show is in this segment, the app starts decks on the live game. */
+export const HIGH_LOW_SEGMENT: Segment = {
+  kind: "topic",
+  title: "Playing High-Low",
+  cue: "Time for High-Low. You are playing your own deck on stream now, calling whether each next card is higher or lower and banking points before a run busts, so talk the viewers through how it is going, based on the latest game update.",
+  durationMs: 540_000,
+};
+
+// Chosen at Start when the live game is connected and High-Low is the pick or
+// the deck in play. Ten minutes before the ending, as in the default plan.
+export const HIGH_LOW_SHOW_PLAN: ShowPlan = {
+  segments: [
+    DEFAULT_SHOW_PLAN.segments[0],
+    HIGH_LOW_SEGMENT,
     DEFAULT_SHOW_PLAN.segments[DEFAULT_SHOW_PLAN.segments.length - 1],
   ],
 };

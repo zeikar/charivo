@@ -11,13 +11,13 @@ import {
 import type { GameLink } from "./useGameLink";
 import type { VtuberShow } from "./useVtuberShow";
 
-/** Runs boards on the live game while the show is in its Minesweeper segment. */
+/** Runs the picked game on the live game process while the show is in a game segment. */
 export function useBoardAutoplay({
   show,
   game,
 }: {
   show: Pick<VtuberShow, "lifecycle" | "snapshot" | "plan">;
-  game: Pick<GameLink, "task" | "startBoard" | "cancelTask">;
+  game: Pick<GameLink, "task" | "start" | "cancelTask">;
 }): void {
   const stateRef = useRef(INITIAL_AUTOPLAY_STATE);
   // Bumped by the delay timer, so the effect steps again when the wait ends.
@@ -25,7 +25,7 @@ export function useBoardAutoplay({
   // `stopping` already counts as off, so Stop cancels before the Director settles.
   const active =
     show.lifecycle === "running" && inBoardSegment(show.snapshot, show.plan);
-  const { task, startBoard, cancelTask } = game;
+  const { task, start, cancelTask } = game;
 
   // Re-runs on every task change; the controller emits one when a Start
   // settles, which is when an owed cancel can be sent.
@@ -37,12 +37,12 @@ export function useBoardAutoplay({
       now,
     });
     stateRef.current = state;
-    if (action === "start") startBoard();
+    if (action === "start") start();
     else if (action === "cancel") cancelTask();
 
     const due = nextStartAt(state);
     if (!active || due === null || due <= now) return;
     const timer = setTimeout(() => setWake((n) => n + 1), due - now);
     return () => clearTimeout(timer);
-  }, [active, task, startBoard, cancelTask, wake]);
+  }, [active, task, start, cancelTask, wake]);
 }

@@ -15,6 +15,8 @@ import {
 } from "../../director/fake-port";
 import {
   DEFAULT_SHOW_PLAN,
+  HIGH_LOW_SEGMENT,
+  HIGH_LOW_SHOW_PLAN,
   MINESWEEPER_SEGMENT,
   MINESWEEPER_SHOW_PLAN,
   SHOW_DIRECTOR_CONFIG,
@@ -184,17 +186,27 @@ describe("DEFAULT_SHOW_PLAN", () => {
   });
 });
 
-describe("MINESWEEPER_SHOW_PLAN", () => {
-  it("gives the opening and the Minesweeper segment at least ten minutes", () => {
-    const total = MINESWEEPER_SHOW_PLAN.segments.reduce(
-      (sum, segment) =>
-        segment.kind === "ending" ? sum : sum + segment.durationMs,
+describe.each([
+  {
+    name: "MINESWEEPER_SHOW_PLAN",
+    plan: MINESWEEPER_SHOW_PLAN,
+    segment: MINESWEEPER_SEGMENT,
+  },
+  {
+    name: "HIGH_LOW_SHOW_PLAN",
+    plan: HIGH_LOW_SHOW_PLAN,
+    segment: HIGH_LOW_SEGMENT,
+  },
+])("$name", ({ plan, segment }) => {
+  it("gives the opening and the game segment at least ten minutes", () => {
+    const total = plan.segments.reduce(
+      (sum, item) => (item.kind === "ending" ? sum : sum + item.durationMs),
       0,
     );
     expect(total).toBeGreaterThanOrEqual(TEN_MINUTES_MS);
-    expect(MINESWEEPER_SHOW_PLAN.segments).toEqual([
+    expect(plan.segments).toEqual([
       DEFAULT_SHOW_PLAN.segments[0],
-      MINESWEEPER_SEGMENT,
+      segment,
       DEFAULT_SHOW_PLAN.segments[DEFAULT_SHOW_PLAN.segments.length - 1],
     ]);
   });
@@ -203,7 +215,7 @@ describe("MINESWEEPER_SHOW_PLAN", () => {
     const { port, director, log } = runShow(
       { durationMs: realisticDurationMs },
       [],
-      MINESWEEPER_SHOW_PLAN,
+      plan,
     );
 
     await vi.advanceTimersByTimeAsync(TEN_MINUTES_MS - 1);
@@ -217,16 +229,16 @@ describe("MINESWEEPER_SHOW_PLAN", () => {
     const reached = log.flatMap((entry) =>
       entry.kind === "segment" ? [entry.segment] : [],
     );
-    expect(reached).toEqual(MINESWEEPER_SHOW_PLAN.segments);
+    expect(reached).toEqual(plan.segments);
     const cuesSpoken = log.flatMap((entry) =>
       entry.kind === "line-start" && entry.line.source === "segment"
         ? [entry.line.input]
         : [],
     );
     expect(cuesSpoken).toEqual(
-      MINESWEEPER_SHOW_PLAN.segments.map((segment) => ({
+      plan.segments.map((item) => ({
         kind: "direction",
-        text: segment.cue,
+        text: item.cue,
       })),
     );
     expect(port.calls[port.calls.length - 1].input).toEqual({

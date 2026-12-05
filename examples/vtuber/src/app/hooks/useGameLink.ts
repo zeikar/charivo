@@ -10,7 +10,6 @@ import type {
 import type { Difficulty } from "../../game/minesweeper/board";
 import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
 import type { GameMessage, GameViewFrame } from "../../game/protocol";
-import { HARU_PLAY_STYLE } from "../lib/character";
 import {
   createGameClient,
   type GameClient,
@@ -23,6 +22,7 @@ import {
   type GameTaskController,
   type GameTaskControllerState,
 } from "../lib/game-task-controller";
+import { GAMES, showGame, taskBusy, type GameId } from "../lib/games";
 
 // 127.0.0.1, not localhost: the task client checks the card's interface URL
 // against this origin exactly.
@@ -58,6 +58,14 @@ export interface GameBridge extends GameFeed {
   report(entry: GameSourceReport): void;
   /** Tells the game how each of its notifies went, and when the show runs. */
   lines: LineReports;
+  /** The game the panel has picked, as of this call. */
+  picked(): GameId;
+  /**
+   * The game a show starting now runs: `showGame(pick, view)` for the latest
+   * view, which then becomes the pick. Changes nothing while the page's own
+   * task is pending or live, since the frame in play is then that task's.
+   */
+  adopt(pick: GameId): GameId;
 }
 
 export interface GameLink {
@@ -69,11 +77,15 @@ export interface GameLink {
   view: GameViewFrame | null;
   /** Newest first, capped. */
   activity: GameActivityEntry[];
-  /** The difficulty the next Start board uses. */
+  /** The game the next Start runs. */
+  game: GameId;
+  /** Refused while a Start or Cancel is pending or the task is live. */
+  setGame(game: GameId): void;
+  /** The difficulty the next Minesweeper board uses; kept while High-Low is picked. */
   difficulty: Difficulty;
   setDifficulty(difficulty: Difficulty): void;
-  /** Starts a board at `difficulty` with Haru's play style. */
-  startBoard(): void;
+  /** Starts the picked game with Haru's style for it. */
+  start(): void;
   cancelTask(): void;
   bridge: GameBridge;
 }
@@ -83,6 +95,7 @@ export function useGameLink(): GameLink {
   const [status, setStatus] = useState<GameClientStatus>("off");
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
   const [view, setView] = useState<GameViewFrame | null>(null);
+  const [game, setGameState] = useState<GameId>("minesweeper");
   const [difficulty, setDifficulty] = useState<Difficulty>("intermediate");
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
@@ -94,10 +107,22 @@ export function useGameLink(): GameLink {
   const listenersRef = useRef(new Set<(event: GameFeedEvent) => void>());
   const connectedRef = useRef(false);
   const seqRef = useRef(0);
+  // Beside their state, so the show reads them at the moment it starts.
+  const gameRef = useRef<GameId>("minesweeper");
+  const viewRef = useRef<GameViewFrame | null>(null);
 
   // Lazy state, not useMemo: the show's startShow depends on the bridge, so
   // it must never be rebuilt.
-  const [{ bridge, appendActivity }] = useState(() => {
+  const [{ bridge, appendActivity, setPick }] = useState(() => {
+    // Read at the call, not from the rendered state, so a pick made before
+    // the disabled select renders is refused too.
+    const setPick = (next: GameId): boolean => {
+      const state = controllerRef.current?.getState();
+      if (state && taskBusy(state)) return false;
+      gameRef.current = next;
+      setGameState(next);
+      return true;
+    };
     const append = (entry: GameActivity) => {
       seqRef.current += 1;
       const next: GameActivityEntry = {
@@ -122,8 +147,17 @@ export function useGameLink(): GameLink {
       isConnected: () => connectedRef.current,
       report: append,
       lines,
+      picked: () => gameRef.current,
+      adopt(pick) {
+        const next = showGame(pick, viewRef.current);
+        return setPick(next) ? next : pick;
+      },
     };
-    return { bridge: stableBridge, appendActivity: append };
+    return {
+      bridge: stableBridge,
+      appendActivity: append,
+      setPick,
+    };
   });
 
   useEffect(() => {
@@ -145,7 +179,10 @@ export function useGameLink(): GameLink {
         connectedRef.current = next === "connected";
         setStatus(next);
         controller.setConnected(next === "connected");
-        if (next !== "connected") setView(null);
+        if (next !== "connected") {
+          viewRef.current = null;
+          setView(null);
+        }
         // In this same call, so the adapter replaces the live state before
         // the scripted fallback, which reads isConnected(), can emit.
         if (wasConnected && next !== "connected") fan({ kind: "offline" });
@@ -154,7 +191,10 @@ export function useGameLink(): GameLink {
         appendActivity({ kind: "message", message });
         fan({ kind: "message", message });
       },
-      onView: setView,
+      onView: (frame) => {
+        viewRef.current = frame;
+        setView(frame);
+      },
       onRejected: (reason) => {
         appendActivity({ kind: "rejected", reason });
       },
@@ -180,9 +220,13 @@ export function useGameLink(): GameLink {
     else clientRef.current?.disconnect();
   }, []);
 
-  // The controller holds every guard (connection, discovery, pending).
-  const startBoard = useCallback(() => {
-    controllerRef.current?.start({ difficulty, playStyle: HARU_PLAY_STYLE });
+  // The controller holds every guard (connection, discovery, pending). The
+  // pick is read from its ref, so a Start right after the show adopts a game
+  // sends that game.
+  const start = useCallback(() => {
+    controllerRef.current?.start(
+      GAMES[gameRef.current].startRequest(difficulty),
+    );
   }, [difficulty]);
 
   const cancelTask = useCallback(() => {
@@ -196,9 +240,11 @@ export function useGameLink(): GameLink {
     task,
     view,
     activity,
+    game,
+    setGame: setPick,
     difficulty,
     setDifficulty,
-    startBoard,
+    start,
     cancelTask,
     bridge,
   };

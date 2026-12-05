@@ -20,7 +20,7 @@ import {
 } from "./board-autoplay";
 import {
   GameTaskError,
-  type BoardStartRequest,
+  type GameStartRequest,
   type GameTaskClient,
 } from "./game-task-client";
 import {
@@ -28,7 +28,11 @@ import {
   type GameTaskController,
   type GameTaskControllerState,
 } from "./game-task-controller";
-import { DEFAULT_SHOW_PLAN, MINESWEEPER_SHOW_PLAN } from "./show-plan";
+import {
+  DEFAULT_SHOW_PLAN,
+  HIGH_LOW_SHOW_PLAN,
+  MINESWEEPER_SHOW_PLAN,
+} from "./show-plan";
 
 function task(id: string, state: A2ATaskState): A2ATask {
   return { id, contextId: id, status: { state } };
@@ -195,36 +199,34 @@ describe("inBoardSegment", () => {
     segmentIndex: number | null,
   ) => ({ status, segmentIndex }) as DirectorSnapshot;
 
-  it("holds only while a running show is in the Minesweeper segment", () => {
-    expect(inBoardSegment(null, MINESWEEPER_SHOW_PLAN)).toBe(false);
-    expect(
-      inBoardSegment(snapshot("running", null), MINESWEEPER_SHOW_PLAN),
-    ).toBe(false);
-    expect(inBoardSegment(snapshot("running", 0), MINESWEEPER_SHOW_PLAN)).toBe(
-      false,
-    );
-    expect(inBoardSegment(snapshot("running", 1), MINESWEEPER_SHOW_PLAN)).toBe(
-      true,
-    );
+  it.each([
+    ["Minesweeper", MINESWEEPER_SHOW_PLAN],
+    ["High-Low", HIGH_LOW_SHOW_PLAN],
+  ])("holds only while a running show is in the %s segment", (_, plan) => {
+    expect(inBoardSegment(null, plan)).toBe(false);
+    expect(inBoardSegment(snapshot("running", null), plan)).toBe(false);
+    expect(inBoardSegment(snapshot("running", 0), plan)).toBe(false);
+    expect(inBoardSegment(snapshot("running", 1), plan)).toBe(true);
     // The ending has begun.
-    expect(inBoardSegment(snapshot("running", 2), MINESWEEPER_SHOW_PLAN)).toBe(
-      false,
-    );
+    expect(inBoardSegment(snapshot("running", 2), plan)).toBe(false);
     // Stopped mid-segment.
-    expect(inBoardSegment(snapshot("stopped", 1), MINESWEEPER_SHOW_PLAN)).toBe(
-      false,
-    );
-    expect(inBoardSegment(snapshot("running", 1), DEFAULT_SHOW_PLAN)).toBe(
-      false,
-    );
+    expect(inBoardSegment(snapshot("stopped", 1), plan)).toBe(false);
+  });
+
+  it("never holds on the default plan", () => {
+    for (let index = 0; index < DEFAULT_SHOW_PLAN.segments.length; index++) {
+      expect(
+        inBoardSegment(snapshot("running", index), DEFAULT_SHOW_PLAN),
+      ).toBe(false);
+    }
   });
 });
 
 // The real controller, driven the way useBoardAutoplay drives it.
 const POLL_MS = 1_000;
-const BEGINNER: BoardStartRequest = {
-  difficulty: "beginner",
-  playStyle: HARU_PLAY_STYLE,
+const BEGINNER: GameStartRequest = {
+  text: "start board beginner",
+  data: HARU_PLAY_STYLE,
 };
 const card: AgentCard = {
   name: "Minesweeper",
@@ -275,7 +277,7 @@ async function readyController() {
   const cancels: { id: string; reply: Deferred<A2ATask> }[] = [];
   const client: GameTaskClient = {
     discover: () => Promise.resolve(card),
-    startBoard: vi.fn(() => {
+    start: vi.fn(() => {
       const reply = deferred<A2ATask>();
       starts.push(reply);
       return reply.promise;

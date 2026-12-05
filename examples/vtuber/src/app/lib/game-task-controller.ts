@@ -11,7 +11,7 @@ import {
 import type { A2ATask } from "../../game/a2a";
 import {
   GameTaskError,
-  type BoardStartRequest,
+  type GameStartRequest,
   type GameTaskClient,
 } from "./game-task-client";
 
@@ -36,7 +36,7 @@ export interface GameTaskController {
   getState(): GameTaskControllerState;
   /** Pass every connection change; a repeat of the current value is ignored. */
   setConnected(connected: boolean): void;
-  start(request: BoardStartRequest): void;
+  start(request: GameStartRequest): void;
   cancel(): void;
   dispose(): void;
 }
@@ -212,7 +212,7 @@ export function createGameTaskController({
     start(request) {
       if (disposed || !canStart()) return;
       beginMutation();
-      mutate(client.startBoard(request), (result) => {
+      mutate(client.start(request), (result) => {
         if (result.status.state === "TASK_STATE_REJECTED") {
           const reason = result.status.message
             ? textOfMessage(result.status.message)

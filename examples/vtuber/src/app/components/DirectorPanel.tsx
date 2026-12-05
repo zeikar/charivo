@@ -13,6 +13,7 @@ import { DIFFICULTIES, type Difficulty } from "../../game/minesweeper/board";
 import type { GameUrgency } from "../../game/protocol";
 import type { GameActivity, GameLink } from "../hooks/useGameLink";
 import type { GameClientStatus } from "../lib/game-client";
+import { GAME_IDS, GAMES, type GameLock } from "../lib/games";
 import { describeDecision, eventsByLine, type ShowLog } from "../lib/show-log";
 import { describeSegment } from "../lib/show-plan";
 import { FOCUS_RING } from "./focus-ring";
@@ -211,6 +212,12 @@ const GAME_DIFFICULTIES: ReadonlyArray<{ value: Difficulty; label: string }> = (
   return { value, label: `${name} (${cols}x${rows}, ${mines} mines)` };
 });
 
+const GAME_LOCK_REASONS: Record<GameLock, string> = {
+  task: "locked while a task is live",
+  starting: "locked while the show starts",
+  show: "locked while the show is on this game",
+};
+
 function describeTask(task: A2ATask): string {
   const state = task.status.state.replace("TASK_STATE_", "").toLowerCase();
   const progress = task.status.message
@@ -281,9 +288,17 @@ function describeGameActivity(activity: GameActivity): EntryView {
   }
 }
 
-function GameSection({ game }: { game: GameLink }) {
+function GameSection({
+  game,
+  gameLock,
+}: {
+  game: GameLink;
+  gameLock: GameLock | null;
+}) {
+  const lockHintId = useId();
   const status = GAME_STATUS_STYLES[game.status];
   const { task } = game;
+  const picked = GAMES[game.game];
 
   return (
     <div className="space-y-3 border-t border-white/10 pt-3">
@@ -311,31 +326,58 @@ function GameSection({ game }: { game: GameLink }) {
 
       <div className="flex flex-wrap items-center gap-2">
         <select
-          aria-label="Difficulty"
-          value={game.difficulty}
+          aria-label="Game"
+          value={game.game}
+          disabled={gameLock !== null}
+          aria-describedby={gameLock !== null ? lockHintId : undefined}
           onChange={(event) => {
-            const picked = GAME_DIFFICULTIES.find(
-              (item) => item.value === event.target.value,
-            );
-            if (picked) game.setDifficulty(picked.value);
+            const next = GAME_IDS.find((id) => id === event.target.value);
+            if (next) game.setGame(next);
           }}
-          className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
+          className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${DARK_FOCUS_RING}`}
         >
-          {GAME_DIFFICULTIES.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
+          {GAME_IDS.map((id) => (
+            <option key={id} value={id}>
+              {GAMES[id].label}
             </option>
           ))}
         </select>
+        {gameLock !== null && (
+          <span id={lockHintId} className="text-slate-500">
+            {GAME_LOCK_REASONS[gameLock]}
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {game.game === "minesweeper" && (
+          <select
+            aria-label="Difficulty"
+            value={game.difficulty}
+            onChange={(event) => {
+              const picked = GAME_DIFFICULTIES.find(
+                (item) => item.value === event.target.value,
+              );
+              if (picked) game.setDifficulty(picked.value);
+            }}
+            className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
+          >
+            {GAME_DIFFICULTIES.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           aria-disabled={!task.canStart}
           onClick={() => {
-            if (task.canStart) game.startBoard();
+            if (task.canStart) game.start();
           }}
           className={`cursor-pointer rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:from-blue-600 hover:to-blue-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
         >
-          Start board
+          Start {picked.taskNoun}
         </button>
         <button
           type="button"
@@ -406,6 +448,8 @@ type DirectorPanelProps = {
   onScriptedViewersChange(enabled: boolean): void;
   onScriptedGameEventsChange(enabled: boolean): void;
   game: GameLink;
+  /** Why the Game select is locked; null when it is not. */
+  gameLock: GameLock | null;
 };
 
 export function DirectorPanel({
@@ -417,6 +461,7 @@ export function DirectorPanel({
   onScriptedViewersChange,
   onScriptedGameEventsChange,
   game,
+  gameLock,
 }: DirectorPanelProps) {
   const pausedHintId = useId();
   const events = useMemo(() => eventsByLine(log), [log]);
@@ -545,7 +590,7 @@ export function DirectorPanel({
           ))}
         </dl>
 
-        <GameSection game={game} />
+        <GameSection game={game} gameLock={gameLock} />
 
         <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3">
           <Toggle

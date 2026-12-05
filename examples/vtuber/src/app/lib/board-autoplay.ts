@@ -1,11 +1,11 @@
-// Starts boards on the live game while the show is in its Minesweeper segment,
-// and cancels the running one when the show leaves it. A pure step function:
+// Starts tasks on the live game while the show is in a game's segment, and
+// cancels the running one when the show leaves it. A pure step function:
 // the hook feeds it the show and the task controller and carries out what it
 // returns.
 import type { DirectorSnapshot, ShowPlan } from "../../director";
 import { isTerminalTaskState } from "../../game/a2a";
 import type { GameTaskControllerState } from "./game-task-controller";
-import { MINESWEEPER_SEGMENT } from "./show-plan";
+import { gameOfSegment } from "./games";
 
 /**
  * The wait after a board ends, and between Start attempts. The end line goes
@@ -34,7 +34,7 @@ export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
 };
 
 export interface AutoplayInput {
-  /** The show is running inside `MINESWEEPER_SEGMENT`. */
+  /** The show is running inside a game's segment. */
   active: boolean;
   task: GameTaskControllerState;
   now: number;
@@ -47,7 +47,7 @@ export interface AutoplayStep {
   action: AutoplayAction;
 }
 
-/** True while a running show is in `MINESWEEPER_SEGMENT` of `plan`. */
+/** True while a running show is in either game's segment of `plan`. */
 export function inBoardSegment(
   snapshot: DirectorSnapshot | null,
   plan: ShowPlan,
@@ -55,7 +55,7 @@ export function inBoardSegment(
   return (
     snapshot?.status === "running" &&
     snapshot.segmentIndex !== null &&
-    plan.segments[snapshot.segmentIndex] === MINESWEEPER_SEGMENT
+    gameOfSegment(plan.segments[snapshot.segmentIndex]) !== null
   );
 }
 

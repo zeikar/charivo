@@ -45,16 +45,14 @@ import { createLineHints, type LineHints } from "../lib/line-hints";
 import { createLineReaction, reactionForHint } from "../lib/line-reaction";
 import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
-import {
-  DEFAULT_SHOW_PLAN,
-  MINESWEEPER_SHOW_PLAN,
-  SHOW_DIRECTOR_CONFIG,
-} from "../lib/show-plan";
+import { GAMES, type ShowLifecycle } from "../lib/games";
+import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../lib/show-plan";
 import { loadTTSPlayer } from "../lib/tts-player";
 import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
 
-export type ShowLifecycle = "idle" | "starting" | "running" | "stopping";
+// Defined beside the game lock, which reads it; re-exported for the components.
+export type { ShowLifecycle } from "../lib/games";
 
 export type CharacterStatus = "speaking" | "thinking" | "idle" | "failed";
 
@@ -73,7 +71,7 @@ export interface VtuberShow {
   /** True once the port's audio could not be stopped; only a reload recovers. */
   needsReload: boolean;
   snapshot: DirectorSnapshot | null;
-  /** The plan the latest Start chose: the Minesweeper plan when the live game was connected. */
+  /** The plan the latest Start chose: a game's plan when the live game was connected. */
   plan: ShowPlan;
   /** The current show's log; emptied when a new show starts. */
   log: ShowLog;
@@ -367,6 +365,8 @@ export function useVtuberShow({
     }
     setLifecycle("starting");
     setError(null);
+    // The pick as Start is pressed; the select stays locked from here.
+    const pick = game.picked();
 
     try {
       await session.tts.prepareAudio();
@@ -388,9 +388,10 @@ export function useVtuberShow({
     const chatSource = createPushSource();
     chatSourceRef.current = chatSource;
     // Chosen once per show: a game that connects or drops later does not
-    // change the running plan.
+    // change the running plan. A frame still in play decides the game over
+    // the pick, and becomes the pick.
     const showPlan = game.isConnected()
-      ? MINESWEEPER_SHOW_PLAN
+      ? GAMES[game.adopt(pick)].plan
       : DEFAULT_SHOW_PLAN;
     setPlan(showPlan);
     const director = createDirector({
@@ -404,7 +405,7 @@ export function useVtuberShow({
           () => scriptedViewersRef.current,
         ),
         // The offline fallback: paused while the live game is connected, and
-        // never run under the Minesweeper plan, whose segment it would contradict.
+        // never run under a game plan, whose segment it would contradict.
         createScriptedSource(
           FAKE_GAME_EVENT_SCRIPT,
           () =>
