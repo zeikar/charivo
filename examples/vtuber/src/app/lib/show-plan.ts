@@ -82,12 +82,16 @@ export const SHOW_DIRECTOR_CONFIG: DirectorConfig = {
   ...DEFAULT_DIRECTOR_CONFIG,
   // Show pacing. A line makes two chat requests, the talker's reply and then
   // its classification, which the line waits for; a line about a game event
-  // makes only the first. The next line starts 3 s after
-  // the last one ends, but never sooner than 9 s after the last one started
+  // makes only the first. With chat quiet, idle talk starts 8 s after the
+  // last line ends, but never sooner than 9 s after the last one started
   // (14 s after a failed line), so short lines and back-to-back chat answers
-  // leave room. These values space lines; they do not count or limit
-  // requests, and they make no claim about the provider's quota.
-  idleAfterMs: 3_000,
+  // leave room. The 8 s outlasts High-Low's silent cards, which turn about
+  // 2.2 s apart: a shorter wait filled them with idle talk, so a style that
+  // talks about fewer cards spoke no less. The cost is a pause of about 8 s
+  // in a talk segment with chat quiet. These values space lines; they do not
+  // count or limit requests, and they make no claim about the provider's
+  // quota.
+  idleAfterMs: 8_000,
   minLineIntervalMs: 9_000,
   failedLineBackoffMs: 14_000,
   // Both games pace their own lines (Minesweeper by the outbox's spoken gap,

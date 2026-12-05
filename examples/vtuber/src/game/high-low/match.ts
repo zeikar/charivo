@@ -8,7 +8,9 @@
 // only once the last line sent is over or was never started, and one game
 // line is outstanding at a time. A decisive call's card also waits for its
 // announcement, and every call's card waits for a quiet floor, whoever holds
-// it, as the last thing before it turns. A routine card (a routine turn's
+// it, as the last thing before it turns. A decisive turn's announcement and a
+// cash-out wait for a quiet floor too, since their lines are `high` and would
+// cut a line in flight. A routine card (a routine turn's
 // right call or push) gets its line only every `style.talkEvery` routine
 // cards since the deck's last line; every other line is always sent. The
 // opening waits for the last game's end line, and for a line a canceled deck
@@ -304,9 +306,10 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
       }
 
       // A decisive turn: the face reacts, and once the decision is in, either
-      // the pending call and its announcement go out and the card turns after
-      // the hold, the announcement's end and a quiet floor, or the cash-out
-      // shows after the hold, turning no card. On the deck's first turn the
+      // the pending call goes out, its announcement once the floor is quiet,
+      // and the card turns after the hold, the announcement's end and a quiet
+      // floor, or the cash-out shows after the hold and a quiet floor, turning
+      // no card. On the deck's first turn the
       // opening frame already shows this turn, and a repeat could re-animate
       // the panel.
       const open = turnFrame(view, "playing");
@@ -318,12 +321,15 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
       const { action } = decision;
       if (action === "cash-out") {
         await outbox.wait(turnStart + holdMs - now(), signal);
+        await outbox.free(signal);
         if (!live(token, revision)) return;
         id = play(decision, view, kind);
         continue;
       }
       const decidedAt = now();
       outbox.view(turnFrame(view, "playing", action));
+      await outbox.free(signal);
+      if (!live(token, revision)) return;
       const intent = outbox.offer([
         callIntent(view, { ...decision, action }, kind),
       ]);

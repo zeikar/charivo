@@ -98,6 +98,15 @@ describe("the spoken length", () => {
     expect(long.startsWith(text)).toBe(true);
   });
 
+  it("cuts on a short first sentence when no later one ends within the cap", async () => {
+    const burst =
+      "Oh no, a bust! I really thought that next card was going to come up " +
+      "low because the last three were all high in a row and I was honestly " +
+      "feeling really lucky about it";
+    expect(burst.length).toBeGreaterThan(SPOKEN_REPLY_MAX_CHARS);
+    expect(await review(burst, [])).toEqual({ text: "Oh no, a bust!" });
+  });
+
   it("asks for the reaction of the cut text", async () => {
     const { text } = await review(long, []);
     expect(react).toHaveBeenCalledWith(text);

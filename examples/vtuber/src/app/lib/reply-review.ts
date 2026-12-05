@@ -1,5 +1,5 @@
 import type { CascadeReply, CascadeReviewInput } from "@charivo/llm";
-import { boundReply } from "../api/reply-budget";
+import { boundReply, SENTENCE_END } from "../api/reply-budget";
 import type { LineReaction } from "./line-reaction";
 
 export const STAGE_DIRECTION_REPLY_MESSAGE =
@@ -7,13 +7,28 @@ export const STAGE_DIRECTION_REPLY_MESSAGE =
 
 // Applied here, not in the chat route: the route also carries the avatar
 // classifier's JSON reply, which a cap this low could cut open, so the route
-// and its 1,190-character history budget stay as they are. 160 leaves room
-// for one short sentence and a second, so boundReply still ends on a sentence.
+// and its 1,190-character history budget stay as they are. A long reply ends
+// on its last sentence end within 160 characters, however early that falls,
+// since the persona's quick bursts often open with a few words; only a reply
+// with none there is cut on a word.
 export const SPOKEN_REPLY_MAX_CHARS = 160;
 
 // A cue shorter than this must appear whole; a longer one is matched by any
 // run of this many characters, so a partial quote is caught too.
 const CUE_MATCH_CHARS = 30;
+
+function cutSpoken(text: string): string {
+  if (text.length <= SPOKEN_REPLY_MAX_CHARS) return text;
+  let end = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const at = match.index + match[0].length;
+    if (at > SPOKEN_REPLY_MAX_CHARS) break;
+    end = at;
+  }
+  return end > 0
+    ? text.slice(0, end)
+    : boundReply(text, SPOKEN_REPLY_MAX_CHARS);
+}
 
 function normalize(text: string): string {
   return text
@@ -57,7 +72,7 @@ export function createReplyReview(
     if (repeatsCue(reply.text, cues)) {
       throw new Error(STAGE_DIRECTION_REPLY_MESSAGE);
     }
-    const text = boundReply(reply.text, SPOKEN_REPLY_MAX_CHARS);
+    const text = cutSpoken(reply.text);
     return { ...reply, text, ...(await react(text)) };
   };
 }

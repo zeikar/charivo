@@ -5,7 +5,8 @@
 // show's own pieces on a virtual clock. Lines are short ones, as the persona
 // now asks for. Every card waits for the last game line and for a quiet
 // floor, no game line is cut by a game line or removed while it could still
-// be spoken, and a deck fits its segment.
+// be spoken, and a deck fits its segment. Talking about every third routine
+// card, as Haru does, also speaks less than talking about every one.
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createHighLowGame } from "../../game/high-low/game";
@@ -147,12 +148,13 @@ function playDeck(
   seed: number,
   seat: SeatName,
   lineDurationMs: (index: number, classified: boolean) => number,
+  style: HighLowStyle,
 ) {
   return runGame([seed], {
     plan: HIGH_LOW_SHOW_PLAN,
     segment: SEGMENT,
     games: () => [createHighLowGame({ createSeat: SEATS[seat] })],
-    start: { text: "start high-low", data: HARU_HIGH_LOW_STYLE },
+    start: { text: "start high-low", data: style },
     ends: (view) => view.type === "hilo" && view.status === "over",
     lineKind,
     lineDurationMs,
@@ -171,8 +173,9 @@ async function playShow(
   seed: number,
   seat: SeatName,
   lineDurationMs: (index: number, classified: boolean) => number,
+  style: HighLowStyle = HARU_HIGH_LOW_STYLE,
 ): Promise<Show> {
-  const run = playDeck(seed, seat, lineDurationMs);
+  const run = playDeck(seed, seat, lineDurationMs, style);
   await run.play();
   return { seed, seat, run, fates: run.fates() };
 }
@@ -417,6 +420,55 @@ describe("High-Low's turn-by-turn play against the show's Director", () => {
   });
 });
 
+/** Haru's own lines during the deck, game and idle: the idle ones started, and the share of the deck she spent speaking. */
+function ownSpeech({ run }: Show) {
+  const from = run.sent.find((record) => "view" in record)!.at;
+  const to = run.ends[0].at;
+  const ends = new Map<string, number>();
+  for (const entry of run.log) {
+    if (entry.kind === "line-end") ends.set(entry.line.id, entry.at);
+  }
+  let idle = 0;
+  let speakingMs = 0;
+  for (const entry of run.log) {
+    if (entry.kind !== "line-start") continue;
+    const { source, id } = entry.line;
+    if (source !== "agent" && source !== "idle") continue;
+    if (source === "idle" && entry.at >= from && entry.at < to) idle++;
+    const end = Math.min(ends.get(id) ?? to, to);
+    speakingMs += Math.max(0, end - Math.max(entry.at, from));
+  }
+  return { idle, share: speakingMs / (to - from) };
+}
+
+describe("how much Haru talks through a deck", () => {
+  it("talks less about every third routine card than about every one, with no idle talk filling the silent cards", async () => {
+    const measure = async (talkEvery: number) => {
+      const style = { ...HARU_HIGH_LOW_STYLE, talkEvery };
+      let idle = 0;
+      let share = 0;
+      await virtually(async () => {
+        for (const seed of SEEDS) {
+          const speech = ownSpeech(
+            await playShow(seed, "rule", shortLineMs, style),
+          );
+          idle += speech.idle;
+          share += speech.share;
+        }
+      });
+      return { idle: idle / SEEDS.length, share: share / SEEDS.length };
+    };
+    const everyCard = await measure(1);
+    const haru = await measure(HARU_HIGH_LOW_STYLE.talkEvery);
+    expect(HARU_HIGH_LOW_STYLE.talkEvery).toBe(3);
+    // Measured: she speaks 72% of a deck on every card and 55% on every
+    // third, with 0.6 idle lines a deck. With idle talk 3 s after a line,
+    // the silent cards filled with it: 8.6 idle lines a deck, and 69%.
+    expect(haru.idle).toBeLessThan(2);
+    expect(haru.share).toBeLessThan(everyCard.share * 0.9);
+  }, 120_000);
+});
+
 // The first of seeds 1 to 8 with such a pair; seed 1 has none.
 const SHORTEST_GAP_SEED = 3;
 
@@ -473,6 +525,6 @@ describe("a High-Low deck in its segment", () => {
       }
     });
     // The longest deck, which the README quotes beside the segment's 540 s.
-    expect(longest).toEqual({ ms: 477_400, seed: 135 });
+    expect(longest).toEqual({ ms: 471_900, seed: 135 });
   }, 300_000);
 });

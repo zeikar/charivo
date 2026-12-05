@@ -134,7 +134,7 @@ const fairOdds = (higher: number, lower: number, side: number) =>
  * deck over seeds 1 to 200 ends a minute before its segment does. A style
  * that talks more can overrun the segment, which cancels the deck.
  */
-export const HIGH_LOW_CALLS = 20;
+export const HIGH_LOW_CALLS = 24;
 
 export function createHighLow({
   seed,

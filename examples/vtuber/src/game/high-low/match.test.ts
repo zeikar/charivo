@@ -1001,6 +1001,46 @@ describe("routine cards between lines", () => {
       await done;
     });
 
+    it("holds a decisive call's announcement while the floor is busy, its pending call showing, then sends it at once", async () => {
+      const { match, frames, t0, done, busy, reveals } = quietShow(CLOSE_FIRST);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(spokenAt(frames, DECK_START)).toBeGreaterThan(-1);
+      busy(true);
+      await vi.advanceTimersByTimeAsync(moveCadenceMs + 10_000);
+      expect(hilos(frames).at(-1)?.pending).toBe("higher");
+      expect(spokenAt(frames, ANNOUNCEMENT)).toBe(-1);
+      expect(reveals()).toHaveLength(0);
+
+      busy(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const announced = frames[spokenAt(frames, ANNOUNCEMENT)];
+      expect(announced.at - t0).toBe(moveCadenceMs + 10_100);
+
+      match.cancel();
+      await done;
+    });
+
+    it("holds a cash-out's banked frame and its line while the floor is busy, then sends them at once", async () => {
+      const { match, frames, done, busy } = quietShow(POT_CASH_OUT);
+      await advanceUntil(() => frames.some(isReflex));
+      busy(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(hilos(frames).some((h) => h.outcome === "banked")).toBe(false);
+      expect(spokenAt(frames, CASH_OUT_LINE)).toBe(-1);
+
+      busy(false);
+      const freedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(0);
+      const banked = frames.find(
+        (f) => f.kind === "hilo" && f.hilo.outcome === "banked",
+      );
+      expect(banked?.at).toBe(freedAt);
+      expect(frames[spokenAt(frames, CASH_OUT_LINE)].at).toBe(freedAt);
+
+      match.cancel();
+      await done;
+    });
+
     it("with no show, holds no reveal for a busy report", async () => {
       const t0 = Date.now();
       const { match, frames, outbox } = setup({ seed: LONG_ROUTINE });

@@ -305,7 +305,7 @@ task's seed. Aces are high; suits never matter.
   the run's points, and the next run starts on the same face-up card.
 - A wrong call busts the run: its points are lost, and the next run starts on
   the card that busted it.
-- A deck plays `HIGH_LOW_CALLS` (20) calls from the 52-card shuffle. The cards
+- A deck plays `HIGH_LOW_CALLS` (24) calls from the 52-card shuffle. The cards
   past the last call stay face down, and still count in the odds, so a late
   call faces the whole deck's remaining mix. The last call ends the deck, and a
   run with a right call is then banked as it stands.
@@ -358,23 +358,23 @@ announcement is spoken before the card turns, and a reason such as "the next
 card will beat this one" passes any word filter while predicting the outcome.
 
 Measured with the rule player in Haru's style on seeds 1 to 1,000
-(`high-low/player.test.ts`), at 20 calls a deck, the mean per deck:
+(`high-low/player.test.ts`), at 24 calls a deck, the mean per deck:
 
 | Per deck                                    | Mean    |
 | ------------------------------------------- | ------- |
-| Close calls                                 | 1.822   |
-| Big pots                                    | 1.257   |
-| Decisive turns                              | 3.079   |
-| Decks with more decisive turns than the 8-call cap | 0.6% |
-| Cash-outs                                   | 1.257   |
-| Busts after a right call in the run         | 3.049   |
-| Busts before any right call                 | 1.188   |
-| Routine calls                               | 18.178  |
-| Banked points | 645.504 |
+| Close calls                                 | 2.169   |
+| Big pots                                    | 1.551   |
+| Decisive turns                              | 3.72    |
+| Decks with more decisive turns than the 8-call cap | 1.4% |
+| Cash-outs                                   | 1.551   |
+| Busts after a right call in the run         | 3.668   |
+| Busts before any right call                 | 1.42    |
+| Routine calls                               | 21.831  |
+| Banked points | 759.406 |
 
 The rule player cashes out every big pot, so those two rows match. Over the
 cap, the per-task cap of 8 calls sends the later decisive turns to the rule
-pick; at 20 calls that is 6 decks in 1,000, where a 51-card deck was over it in
+pick; at 24 calls that is 14 decks in 1,000, where a 51-card deck was over it in
 41.4% of them. These figures follow the rule player's choices: an LLM that lets
 a big pot ride changes which later turns are decisive, so a deck with the LLM
 can differ.
@@ -434,8 +434,9 @@ about; with 1, every card has a line. A style that omits the field gets 3, so a
 `start high-low` request written to the documented schema still starts. The
 deck's last call always has its end line.
 
-*Which lines are urgent.* Four are also `high`, so they cut idle filler and go
-ahead of a viewer's chat in the Director's queue: the announcement, a cash-out,
+*Which lines are urgent.* Four are also `high`, so they go ahead of a viewer's
+chat in the Director's queue, and each is offered on a quiet floor, so none cuts
+a line in flight: the announcement, a cash-out,
 the bust of a run with a right call, and the deck's end. The rest keep `low`
 (a routine right call, a push, a bust before any right call, the deck's first
 line) or `normal` (a decisive call that came up right, `relieved`), so a viewer's
@@ -444,23 +445,30 @@ a line on most turns ahead of chat for the whole deck. Every High-Low line has
 `GATED_TTL_MS`, and the outbox sends it at once, whatever the spoken gap says.
 
 *A card turns only on a quiet floor.* The game process sees only its own lines,
-and idle talk can start 3 s after a line ends, before a second silent card would
-turn. So the show reports whether any line holds the floor, and the match waits
-for a free floor as the last thing before every call's reveal, after the pending
-highlight, so a line that starts during the highlight still holds the card. Idle
-talk and viewers' answers fill the gaps between her game lines. With no show,
+and a viewer's answer can start between two silent cards. So the show reports
+whether any line holds the floor, and the match waits for a free floor as the
+last thing before every call's reveal, after the pending highlight, so a line
+that starts during the highlight still holds the card. A decisive call's
+announcement and a cash-out wait for a quiet floor too, since their `high`
+lines would cut the line in flight. Viewers' answers fill the gaps between her
+game lines. Idle talk waits 8 s after a line ends (`idleAfterMs`), longer than
+a silent card's 2.2 s, so the silent cards are silent: in the simulation below
+she speaks 55% of a deck at `talkEvery` 3 against 72% at 1. With idle talk at
+3 s it filled them, 8.6 idle lines a deck, and she spoke 69%. With no show,
 nothing waits. Minesweeper does not read the floor.
 
 | Moment | Waits on | A silent show | Longest |
 | --- | --- | --- | --- |
 | The deck's first line, before it is offered | a quiet floor: the deck opens behind the segment's cue, often behind a viewer's answer, and its line would run out its TTL in the queue | 0 | until the floor frees |
 | Every turn, before the move cadence | the last game line sent, of any kind | 12 s | until the show reports it over |
+| A decisive call's announcement, before it is offered | a quiet floor | 0 | until the floor frees |
 | A decisive call's card | the announcement, then a quiet floor | 12 s | until the line is over |
+| A cash-out, before its frame and line | a quiet floor | 0 | until the floor frees |
 | Every call's card | a quiet floor, whoever holds it | 0 | until the floor frees |
 | The next task's first frame | the last end line, and a line a canceled deck left being spoken | 12 s from the end | until over |
 
-A cash-out turns no card, so it waits for neither the announcement nor the
-floor; its line holds the next turn. A cash-out and a bust of a right call end a
+A cash-out turns no card, so it has no announcement to wait for; it waits for a
+quiet floor after the hold, and its line holds the next turn. A cash-out and a bust of a right call end a
 run, and the next run's first frame would otherwise replace the banked or bust
 picture under the line, which the next turn's wait for it prevents.
 
@@ -545,8 +553,9 @@ with it. A decisive turn's frame has no call yet; then the face-only reflex and
 the decision; then either the pending frame and the announcement, with the
 reveal after the later of the hold (the style's `hesitationMs` inside the 2 to 3
 s bounds) and the decision plus the pending minimum, then the announcement's
-end, then a quiet floor; or, for a cash-out, the banked frame and its line
-after the hold. A turn with a show takes the later of the Director's 9 s line
+end, then a quiet floor, the announcement itself going out once the floor is
+quiet; or, for a cash-out, the banked frame and its line after the hold and a
+quiet floor. A turn with a show takes the later of the Director's 9 s line
 interval and the line plus 2.2 s (the cadence and the pending minimum) when it
 is spoken, and 2.2 s on a quiet floor when it is silent, else until the floor
 frees. With no show each line goes out with its reveal and nothing waits.
@@ -607,16 +616,19 @@ its card turns, a cash-out's and a bust's line each holding the next run's
 first turn frame, a routine card's line over before the next turn, a routine
 card turned with no line, a card held past its pending minimum by a line that
 was not the game's, and a game line that went unspoken behind another with the
-deck going on. A shortest-gap test plays seed 3 (seeds 1 and 2 have no such
+deck going on. A speech test plays the rule seat on the same seeds at
+`talkEvery` 1 and at Haru's 3: at 3 she starts fewer than 2 idle lines a deck
+and speaks under 0.9 times the share of the deck she speaks at 1 (measured: 0.6
+idle lines, 55% against 72%). A shortest-gap test plays seed 3 (seeds 1 and 2 have no such
 pair) with every line 1.5 s long: a `low` or `normal` result follows its
 announcement within 2 s, and nothing is refused.
 
 The deck's length is measured, not pinned, on the first model: over seeds 1 to
-8 the rule seat's decks took 234.9 s on average (the longest 249.7 s, seed 2)
-and the late riding seat's 264.7 s (298.5 s, seed 5), so 240 to 290 s of the
-540 s segment is left to talk. Over seeds 1 to 200 they averaged 242.3 s (longest
-303.8 s, seed 77) and 266.2 s (longest 378.3 s, seed 135). On the slow model the
-first turn lands about 40 s after the deck shows (about 22 s on the first),
+8 the rule seat's decks took 228.2 s on average (the longest 248.3 s, seed 8)
+and the late riding seat's 272.8 s (348.4 s, seed 5), so 270 to 310 s of the
+540 s segment is left to talk. Over seeds 1 to 200 they averaged 232.2 s (longest
+312.2 s, seed 77) and 276.1 s (longest 390.7 s, seed 135). On the slow model the
+first turn lands about 33 s after the deck shows (about 22 s on the first),
 because the deck's first line waits for a quiet floor behind the segment's cue;
 it was spoken in 200 of 200 decks.
 
@@ -628,20 +640,21 @@ for about 10 s. The longest deck per seat, rule and late riding:
 
 | Calls | Longest, rule | Longest, late riding | Fits |
 | --- | --- | --- | --- |
-| 22 | 408.4 s (seed 77) | 503.7 s (seed 135) | no |
-| 21 | 392.7 s | 489.7 s | no |
-| **20** | 377.6 s (seed 77) | 477.4 s (seed 135) | yes |
-| 19 | 365.2 s | 461.0 s | yes |
+| 26 | 412.6 s (seed 77) | 504.8 s (seed 135) | no |
+| 25 | 410.4 s (seed 77) | 487.2 s (seed 135) | no |
+| **24** | 393.9 s (seed 77) | 471.9 s (seed 135) | yes |
+| 22 | 389.5 s (seed 77) | 460.4 s (seed 143) | yes |
+| 20 | 344.4 s (seed 77) | 444.1 s (seed 143) | yes |
 
-So `HIGH_LOW_CALLS` is 20, the largest that fits, and the test pins the longest
-deck, 477.4 s (seed 135, late riding) as a literal. On the slow model the mean
-deck is 315.1 s on the rule seat and 344.0 s on the late riding one. The deck is
+So `HIGH_LOW_CALLS` is 24, the largest that fits, and the test pins the longest
+deck, 471.9 s (seed 135, late riding) as a literal. On the slow model the mean
+deck is 292.2 s on the rule seat and 344.0 s on the late riding one. The deck is
 sized for Haru's `talkEvery` of 3; a deck that still overruns is canceled as the
 segment ends, and the rest of the segment is talk.
 
-Over seeds 1 to 8 on the first model, the lines left unspoken were 4 of the rule
-seat's 96 game lines (2 routine right calls, a bust and a cash-out) and 3 of the
-late riding seat's 114 (a right call, a push and a bust). All were dropped as
+Over seeds 1 to 8 on the first model, the lines left unspoken were 1 of the rule
+seat's 113 game lines (a bust) and 1 of the late riding seat's 132 (a right
+call). All were dropped as
 `stale`, none as `superseded`, and none was refused. A sent line can still lose
 the floor to another line and expire, even a bust, which is always sent.
 
@@ -965,8 +978,10 @@ on that key. A paid key or another TTS provider would also do.
 
 The Director's pacing, set in `src/app/lib/show-plan.ts`:
 
-- `idleAfterMs` (3,000 ms): how long the Director waits, with nothing to say,
-  before it asks for an idle line
+- `idleAfterMs` (8,000 ms, the Director's default): how long the Director
+  waits, with nothing to say, before it asks for an idle line. It outlasts
+  High-Low's silent cards, about 2.2 s apart, so idle talk does not fill them;
+  the cost is a pause of about 8 s in a talk segment with chat quiet
 - `minLineIntervalMs` (9,000 ms): the least time between the starts of two lines
 - `failedLineBackoffMs` (14,000 ms): the least time from a failed line's start to
   the next line
@@ -1014,7 +1029,7 @@ can emit only `chat` and `agent` events: the chat box (`createPushSource()`) and
 the scripted viewers emit chat, and the scripted game events and the live game
 source (`createCharivoGameSource`, see [Game Brain](#game-brain)) emit
 agent events. Two are created
-by the Director itself and emit internal events: the idle timer (`idle`, 3 s after
+by the Director itself and emit internal events: the idle timer (`idle`, 8 s after
 a drain finds nothing to say) and the segment scheduler (`segment`, at each
 segment start). The Director starts every source on `start()` and stops each one
 once when the show ends.
