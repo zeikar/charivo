@@ -153,7 +153,11 @@ brain that speaks.
 solver opens every cell it can prove at the play style's skill, and a language
 model is asked only to pick among near-tied forced guesses. The **Character Brain** (Haru, in the browser)
 narrates the play as her own, from second-person game events such as "You opened
-D4". She never decides a move and the talker issues no commands.
+D4". She never decides a move and the talker issues no commands. The two are
+coupled at a few decisive moments: the show tells the game when the line about
+a game event has started and when it is over, and the Player Brain waits for
+that before a guess's click, after a big cascade and before the next board (see
+**Floor-gated play** below).
 
 **Modules under `src/game/`:**
 
@@ -165,11 +169,11 @@ D4". She never decides a move and the talker issues no commands.
 | `llm-player.ts`         | The one file that holds the network call and the key                                                                                                  |
 | `play-style.ts`         | How the persona plays; the show sends it with each board. Imports nothing                                                                             |
 | `match.ts`              | Plays one board: observe, analyze once per revision, ask the player, check, apply, publish                                                            |
-| `salience.ts`           | A pure ranking of what a move is worth saying, and the second-person texts                                                                            |
-| `outbox.ts`             | Every frame the game sends, and all of its timing                                                                                                     |
+| `salience.ts`           | A pure ranking of what a move is worth saying, the second-person texts, and which lines the game waits for (`gate`)                                   |
+| `outbox.ts`             | Every frame the game sends and all of its timing, including the waits for Haru's lines, followed through the show's reports                           |
 | `brain.ts`              | The A2A task lifecycle: one board per task                                                                                                            |
 | `server.ts`, `main.ts`  | The HTTP and WebSocket listener; `main.ts` reads the key and builds the player                                                                        |
-| `protocol.ts`, `a2a.ts` | The wire shapes; both import nothing the browser cannot load                                                                                          |
+| `protocol.ts`, `a2a.ts` | The wire shapes, the show's frames back to the game included; both import nothing the browser cannot load                                             |
 
 **The players.** `PlayerBrain<V, A>` has one method, `decide(observation,
 { signal, deadlineAt })`, and answers `{ action, reason, by }` where `by` is
@@ -232,58 +236,144 @@ is the share of guess turns that reach the LLM: about 2.8 per novice
 intermediate board. 6.5% of those boards have more than 8 such turns, and the
 per-board cap sends the rest to the rule pick.
 
-**The guess flow.** A forced guess does not get a spoken "about to click" line.
-The Director spaces lines 9 s apart and holds a 10 s per-source cooldown, so a
-pending line followed by a fixed-time reveal loses most reveals: a virtual-time
-run against the real Director spoke 5 of 60 safe results that way. Instead:
+**The guess flow.** A forced guess is announced before its click:
 
-1. The player starts deciding and a face-only reflex notify (`speak: false`)
-   goes out at once.
-2. The pending cell is sent in a `board` frame when the decision resolves, so an
-   LLM call fits inside the hold and the highlight is always seen.
-3. The reveal happens at the later of the guess start plus the play style's
-   hold (2 to 3 s) and the decision plus 1 s.
-4. The result is one self-contained second-person `notify`; a boom or a win is
-   `high`, so it cuts her talk about the board it ends. It names the cell and the outcome so the talker needs nothing
-   else.
+1. The turn waits for the game line she is speaking, if any, to end.
+2. The player starts deciding and a face-only reflex notify (`speak: false`,
+   `nervous`) goes out at once.
+3. When the decision resolves, the pending cell is sent in a `board` frame and
+   the announcement goes out: a gated line such as "You see no safe cell and
+   will take D4", with affect `nervous`. An LLM call fits inside the hold, so
+   the highlight is always seen.
+4. The reveal waits for the later of the guess start plus the play style's hold
+   (2 to 3 s) and the decision plus 1 s, then for the announcement's line to
+   end.
+5. The result is one self-contained second-person `notify` that names the cell
+   and the outcome, so the talker needs nothing else. A safe result is routine
+   commentary (`relieved`), gated only when it opened 15 cells or more; a boom
+   or a win is the board's end line, which is gated.
 
-**Timing.** All of it sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) beside the
-Director's own pacing, so the game never sends a result the Director would
-refuse:
+How long steps 1 and 4 can wait is in the table under **Floor-gated play**.
 
-| Constant          | Value             | Why                                          |
-| ----------------- | ----------------- | -------------------------------------------- |
-| Move cadence      | 1,200 ms          | Between certain moves                        |
-| Cascade pause     | +2,000 ms         | After a cascade of 15 cells or more          |
-| Guess hold        | 2,000 to 3,000 ms | The play style's hesitation                  |
-| Pending highlight | at least 1,000 ms | Always seen before the reveal                |
-| Spoken gap        | 11,000 ms         | Above the Director's 10 s agent cooldown     |
-| `high` gap        | 16,000 ms         | Above the Director's 15 s interrupt cooldown |
-| Reflex gap        | 4,000 ms          | Between face-only notifies                   |
-| `state` gap       | 3,000 ms          | Latest state wins                            |
-| Spoken `ttlMs`    | 20,000 ms         | A late result is dropped, not spoken stale   |
-| Next board        | 17,000 ms         | The show's wait after a board ends           |
+**Floor-gated play.** The floor is the right to speak, held by the line Haru is
+saying; a gated line is a game line the game waits for, holding play until the
+show reports that line over. Certain moves never wait,
+so routine play goes on while she talks. The show reports each line's start and
+end (see the data plane below).
 
-The next-board wait (`NEXT_BOARD_DELAY_MS`, in the app) is above the 16 s `high`
-gap, so a held win or boom has been sent by the time the next board starts. One
-outbox serves the whole process, so its gaps carry across boards, and a held end
-result that has not been sent when the next board starts is dropped.
+Three kinds of line are gated, marked with `gate` by `salience.ts`: the guess
+announcement, the line naming a cascade of 15 cells or more, and a board's end
+line (boom or win). One line per move names a cascade: a guess's result already
+does, and a certain move or an opening that also crosses the near-win threshold
+gets one line saying both. All three follow one rule:
+
+- They are `high`, so they cut idle filler. A `high` game line also cuts the
+  game's own line in flight, which is why a guess first waits for the line she
+  is speaking.
+- Their `ttlMs` is `GATED_TTL_MS`, so one starts while the game still waits for
+  it, or never.
+- The outbox sends one at once, whatever the spoken gap says, and drops a held
+  routine line as old news, so no wait includes gap time. A gated line still
+  counts toward the spoken gap, which keeps the routine line after it clear of
+  the Director's 10 s agent cooldown.
+
+| Moment                                            | Waits on                                                                        | A silent show     | Longest                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------- | -------------------------------------- |
+| Guess, before the reflex                          | the game line she is speaking when the turn begins, routine commentary included | 0                 | 17 s from that line's `started` report |
+| Guess, before the click                           | the announcement                                                                | 12 s              | 29 s                                   |
+| Cascade of 15 cells or more, before the next move | the line naming the cascade                                                     | 12 s              | 29 s                                   |
+| Next board, before its opening click              | the last finished board's end line                                              | 12 s from the end | 29 s from the end                      |
+
+The cascade pause follows the cascade's wait. The end line's wait is the only
+one that outlives a board: a cancel ends the canceled board's other waits and
+keeps it, so the next board's opening still waits for it.
+
+A wait ends when the show reports `over`, or at one of two bounds in
+`OutboxTiming` (values under Timing): the line start wait (`lineStartMs`) until
+`started` arrives, then the line speak wait (`lineSpeakMs`), taken once, since a
+second `started` does not extend it. The table's 29 s is the two added. The
+start wait is what a silent show costs each decisive moment, and it sits 2 s
+above the gated TTL, so a line the show can still start is always waited for.
+The speak wait is above the longest line the simulation models (16.6 s). Both
+are an escape hatch, not pacing: when one fires the game moves on, and she may
+still be speaking. With no show (no socket, or only pages with no running show)
+the game follows no line and every wait ends at once, so moves and board frames
+keep the timing below.
+
+Edge cases:
+
+- **Skipped.** A gated line that cannot start within its TTL, because a
+  viewer's answer, a cue or the 15 s interrupt cooldown holds the floor, is
+  dropped as stale (or refused as `expired` when the Director can tell on
+  arrival), and its wait ends then. It is never spoken after play has moved on.
+- **A wait ended early**, by a cancel or by the owner's socket closing: a line
+  the show already has can still start until its TTL is up.
+- **Routine lines.** For the guess's first wait, the outbox also follows each
+  routine line it sends on the current board, with no timer until it starts. A
+  `started` report marks it as being spoken until its `over`, or for the speak
+  wait. A routine line that starts after the turn begins does not hold it: it
+  is older news, which the announcement overtakes like any `high` game line.
+- **A hung line.** `started` is the Director's `line-start`, which comes before
+  the reply, so a line whose reply or audio hangs holds the game for the whole
+  speak wait from that report. A failure the Director sees (a provider error, a
+  failed voice, a withheld reply) reports `over` at once.
+
+**Timing.** The pacing sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) and the
+TTLs in `salience.ts`, beside the Director's own pacing, so the game never sends
+a result the Director would refuse:
+
+| Constant          | Value             | Why                                                |
+| ----------------- | ----------------- | -------------------------------------------------- |
+| Move cadence      | 1,200 ms          | Between certain moves                              |
+| Cascade pause     | +2,000 ms         | After a cascade of 15 cells or more                |
+| Guess hold        | 2,000 to 3,000 ms | The play style's hesitation                        |
+| Pending highlight | at least 1,000 ms | Always seen before the reveal                      |
+| Spoken gap        | 11,000 ms         | Above the Director's 10 s agent cooldown           |
+| Line start wait   | up to 12,000 ms   | A gated line's wait until `started`                |
+| Line speak wait   | up to 17,000 ms   | After `started`, until `over`                      |
+| Reflex gap        | 4,000 ms          | Between face-only notifies                         |
+| `state` gap       | 3,000 ms          | Latest state wins                                  |
+| Spoken `ttlMs`    | 20,000 ms         | A late routine result is dropped, not spoken stale |
+| Gated `ttlMs`     | 10,000 ms         | Below the line start wait                          |
+| Next board        | 17,000 ms         | The show's wait after a board ends                 |
+
+A board's end line is never held: it goes out with the final move, and the next
+board's opening waits for it. The next-board wait (`NEXT_BOARD_DELAY_MS`, in the
+app) is above the spoken gap, so the next board's own opening line is not held
+behind the end line. One outbox serves the whole process, so its gaps carry
+across boards, and a routine line still held when the next board starts is
+dropped. A board's `durationMs` counts from its task's start, so it includes the
+waits, the previous board's end line among them.
 
 Because the spoken gap is longer than the move cadence, the game itself drops
-most safe results while the gap is closed. A simulation against the real
-Director (`src/app/lib/guess-timing.simulation.test.ts`) found that at a normal
-pace every result is spoken, and with guesses 6 s apart all booms are spoken but
-only 30 of 60 safe results: 29 are never sent and one is dropped for the boom
-after it. In the simulation, which has no chat, every boom's line starts the
-moment the Director takes it; live, a boom still waits behind a viewer's answer
-or a cue, or inside the 15 s interrupt cooldown. The
-simulation allows 2.7 s for the reply and the first audio, then 9 to 14 s of
-speech, as a live show measured.
+routine lines while the gap is closed, and keeps only the best one to send when
+it opens. A simulation (`src/app/lib/guess-timing.simulation.test.ts`) plays
+seeded intermediate boards in Haru's style through the real game brain, game
+source, line reports and Director, with the show's config, on a virtual clock.
+It pins that:
 
-**Data plane, game to show.** The browser opens `ws://127.0.0.1:3003/events`
-directly (loopback, not relayed: Next's App Router cannot accept a WebSocket
-upgrade without a custom server, which would replace `next dev` / `next start`).
-One JSON object per text frame; frames from the show are ignored.
+- a gated line never starts after the frame it gates (the reveal, the next move,
+  or the next board's first frame), and a started one is over before that frame
+  lands
+- no guess begins while a game line she started earlier is still being spoken,
+  and a held guess goes on because she finished the line, not because it was
+  cut or hit the bound
+- no game line is refused or expired
+- a gated line starts when the floor frees exactly at its expiry, and its start
+  extends the wait; 1 ms later it is dropped as stale, and the wait ends then
+
+It also checks that the run reaches a boom, a win, an announcement spoken to its
+end before its click, a big cascade's line holding the next move, and a guess
+held for a routine line. It allows 2.7 s for the reply and the first audio, then
+9 to 14 s of speech, as a live show measured. It has no chat: live, a gated line
+can still lose the floor to a viewer's answer, a cue or the interrupt cooldown,
+and be skipped.
+
+**Data plane, both directions.** The browser opens
+`ws://127.0.0.1:3003/events` directly (loopback, not relayed: Next's App Router
+cannot accept a WebSocket upgrade without a custom server, which would replace
+`next dev` / `next start`). One JSON object per text frame. The game sends
+three messages:
 
 | Message   | Fields                                                                      | Limits                                                                                                                                                                                                                                                                                                                         |
 | --------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -302,6 +392,30 @@ characters, invalid JSON, an unknown `type`, or a field out of range is rejected
 on the show's side and shown in the panel. The game sends only to sockets
 connected at that moment. A cancel sends one more `state` saying no board is
 running.
+
+The show answers on the same socket with two frames, the only ones the game
+takes from it, so the game can wait for a line it asked for:
+
+| Message | Fields                | Limits                                                                                                                                                                                          |
+| ------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `show`  | `type`, `running`     | `running` is a boolean: this page is running a show, or stopped. Sent when the page's Director starts or leaves `running`, and again on every reconnect while it runs                           |
+| `line`  | `type`, `id`, `state` | `id` is the id of the notify the line was made for, in the same form; `state` is `started` or `over`. Sent only while connected: a report over a dead socket has no one to tell, and is dropped |
+
+A show frame is at most 128 characters (`SHOW_MAX_FRAME_CHARS`). The owner
+rules:
+
+- The first socket that declared a running show is the owner.
+- The game records the owner with each spoken notify it sends and takes `line`
+  reports for that notify from that socket only. A notify sent with no owner is
+  not followed.
+- When the owner reports `running: false` or its socket closes, its waits end at
+  once and its lines are forgotten. The next socket that declared a show owns
+  the lines sent from then on.
+- A page with no running show sends neither frame, so it neither creates nor
+  ends a wait.
+- A binary frame, a frame the parser rejects, or a report for an id the game is
+  not following is ignored without a log line, so no page can fill the game's
+  log.
 
 The board view sits beside the stage from the `xl` breakpoint up and below it on
 narrower screens.
@@ -325,6 +439,21 @@ narrower screens.
   is offline, so later lines are not prompted with a board that is no longer
   reported.
 
+A line's start and end go back to the game through `src/app/lib/line-reports.ts`.
+Just before it emits an event, the adapter hands it over with the notify's id
+(the `onEvent` option). The Director logs that same object in its `decision`
+entry, so the reports find the line it became and follow it by its id. They
+read only what the Director already logs through its `subscribe`, so the
+Director decides every line exactly as it did before.
+
+| Director log                                                       | Report sent to the game                              |
+| ------------------------------------------------------------------ | ---------------------------------------------------- |
+| `line-start`                                                       | `line` `started`                                     |
+| `line-end`, any status: spoken, cut or failed                      | `line` `over`                                        |
+| `line-dropped` in the queue, `stale` or `superseded`               | `line` `over`                                        |
+| `decision` with `ignore`, any reason                               | `line` `over`                                        |
+| the snapshot status leaves `running` (the show ends or is stopped) | `show` `running: false`, which ends the page's waits |
+
 **The deadline.** A notification expires at `sentAt + ttlMs`, never later than
 `now + ttlMs`. Past it, the adapter drops the message: no reflex, no line. The
 reflex hold is limited to the time left. The event carries the deadline as
@@ -337,8 +466,10 @@ so `sentAt` and the browser's clock are the same clock.
 **The affect map.** The game sends a semantic label (`happy`, `sad`, `nervous`,
 `relieved`) and `HARU_AFFECT_MAP` in `src/app/lib/character.ts` maps it to a
 face, and a big moment to a motion too (a win's laugh bounces, a boom droops),
-through `charivo.setAffectMap()`. The guess's face-only reflex is `nervous`, and
-a guess that comes up safe is `relieved`. The map also names `surprised` and
+through `charivo.setAffectMap()`. The guess's face-only reflex and its
+announcement are `nervous`, and a guess that comes up safe is `relieved`. A big
+cascade from a certain move is `happy`, and now that its line is gated it is
+`high` too, so it shows the laugh and its bounce rather than the smile. The map also names `surprised` and
 `angry`, which the current game does not send. The game never names an
 expression id and never sends `avatar:*`. An unmapped label resolves to nothing
 and only the line is queued.
@@ -394,6 +525,10 @@ capped at 8 per board and 60 per process. The key and provider error bodies
 never reach a frame, a task's text or a log: a failed call logs a fixed message
 and the numeric HTTP status, and the chat route turns the OpenAI
 SDK's own logging off (`OPENAI_LOG`). Without the key the game runs rule-only.
+The same `Origin` rule admits a local process to `/events`, so one that
+declares a show before the page does becomes the owner under the data plane's
+owner rules: it can end the game's waits early or stall each one up to the
+timeouts, and nothing more.
 
 **Budget.** The player's token usage is logged and summed into the artifact's
 `playerTokens`; one live call on 2026-12-02 measured 297 tokens (272 prompt and
@@ -405,16 +540,18 @@ the provider's dashboard stays the authority. The daily allowance on the key is
 unconfirmed.
 
 **Status.** Automated tests cover the rules, the solver, the players (with the
-network faked), the match, the outbox timing, the wire parsers, the A2A task
-lifecycle, the server, the show-side client and autoplay, and the guess-timing
-simulation above. Two things were measured live. A narration probe on
-2026-12-02 against `gpt-5.6-terra` (the talker told, in second person, what the
-game did) got 5 of 5 replies in the first person, and none named a cell the event
-did not name. The LLM player made one live call (the figures under Budget). Both
-predate the skill: the guess line then read "You had no safe cell", and the LLM
-player's prompt said a solver had proven it. A full live show on OpenAI, and a
-full show with the game running against a real browser and voice, have not been
-measured.
+network faked), the match and its decisive-moment waits, the outbox timing, the
+gated lines and the line waits, the wire parsers in both directions, the A2A
+task lifecycle, the server and its show owner, the show-side client and its
+reports, the line reports, autoplay, and the floor-gated play simulation above.
+Two things were measured live. A narration probe on 2026-12-02 against
+`gpt-5.6-terra` (the talker told, in second person, what the game did) got 5 of
+5 replies in the first person, and none named a cell the event did not name. The
+LLM player made one live call (the figures under Budget). Both predate the
+skill: the guess line then read "You had no safe cell", and the LLM player's
+prompt said a solver had proven it. A full live show on OpenAI, a full show with
+the game running against a real browser and voice, and floor-gated play in any
+live show have not been measured.
 
 ## The chat route
 
