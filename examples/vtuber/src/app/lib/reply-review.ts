@@ -1,8 +1,15 @@
 import type { CascadeReply, CascadeReviewInput } from "@charivo/llm";
+import { boundReply } from "../api/reply-budget";
 import type { LineReaction } from "./line-reaction";
 
 export const STAGE_DIRECTION_REPLY_MESSAGE =
   "Reply withheld: it repeated a stage direction";
+
+// Applied here, not in the chat route: the route also carries the avatar
+// classifier's JSON reply, which a cap this low could cut open, so the route
+// and its 1,190-character history budget stay as they are. 160 leaves room
+// for one short sentence and a second, so boundReply still ends on a sentence.
+export const SPOKEN_REPLY_MAX_CHARS = 160;
 
 // A cue shorter than this must appear whole; a longer one is matched by any
 // run of this many characters, so a partial quote is caught too.
@@ -32,8 +39,10 @@ function repeatsCue(reply: string, cues: string[]): boolean {
  * paraphrase still gets through. The brain hands over `direction` entries
  * only, so a reply reacting to a viewer or an event can reuse their words.
  *
- * Any other reply goes out with what `react` answers for it, so its face is
- * there before its voice, which has the style to match.
+ * Any other reply is cut to `SPOKEN_REPLY_MAX_CHARS` on a sentence end, after
+ * the cue check so a cue repeated past the cut is still caught, and goes out
+ * with what `react` answers for the cut text, so its face is there before its
+ * voice, which has the style to match.
  */
 export function createReplyReview(
   react: (text: string) => Promise<LineReaction>,
@@ -48,6 +57,7 @@ export function createReplyReview(
     if (repeatsCue(reply.text, cues)) {
       throw new Error(STAGE_DIRECTION_REPLY_MESSAGE);
     }
-    return { ...reply, ...(await react(reply.text)) };
+    const text = boundReply(reply.text, SPOKEN_REPLY_MAX_CHARS);
+    return { ...reply, text, ...(await react(text)) };
   };
 }

@@ -8,6 +8,7 @@ import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createReplyReview,
+  SPOKEN_REPLY_MAX_CHARS,
   STAGE_DIRECTION_REPLY_MESSAGE,
 } from "./reply-review";
 import type { LineReaction } from "./line-reaction";
@@ -80,6 +81,41 @@ describe("the reply's reaction", () => {
   it("is not asked for when the reply is withheld", async () => {
     await expect(review("Say hi.", [direction("Say hi.")])).rejects.toThrow();
     expect(react).not.toHaveBeenCalled();
+  });
+});
+
+describe("the spoken length", () => {
+  const long =
+    "That was a really close call and my heart is still racing from it. " +
+    "I honestly thought the next card would be a low one for sure. " +
+    "Anyway, let us keep going and see what the deck has in store for us.";
+
+  it("cuts a long reply on a sentence end within the cap", async () => {
+    expect(long.length).toBeGreaterThan(SPOKEN_REPLY_MAX_CHARS);
+    const { text } = await review(long, []);
+    expect(text.length).toBeLessThanOrEqual(SPOKEN_REPLY_MAX_CHARS);
+    expect(text).toMatch(/[.!?]$/);
+    expect(long.startsWith(text)).toBe(true);
+  });
+
+  it("asks for the reaction of the cut text", async () => {
+    const { text } = await review(long, []);
+    expect(react).toHaveBeenCalledWith(text);
+    expect(react).not.toHaveBeenCalledWith(long);
+  });
+
+  it("returns a reply at the cap as it is", async () => {
+    const exact = "a".repeat(SPOKEN_REPLY_MAX_CHARS);
+    expect(await review(exact, [])).toEqual({ text: exact });
+  });
+
+  it("still withholds a reply that repeats a cue only past the cap", async () => {
+    const cue = "Thank the viewers for hanging out and say a warm goodbye.";
+    const reply = `${"Well, ".repeat(30)}${cue}`;
+    expect(reply.indexOf("Thank")).toBeGreaterThan(SPOKEN_REPLY_MAX_CHARS);
+    await expect(review(reply, [direction(cue)])).rejects.toThrow(
+      STAGE_DIRECTION_REPLY_MESSAGE,
+    );
   });
 });
 
