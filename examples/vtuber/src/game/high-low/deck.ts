@@ -36,6 +36,8 @@ export interface HighLowView {
   run: number;
   /** Cards still in the deck, 0-51. */
   left: number;
+  /** Calls still to make, this turn's included; 0 once the deck is over. */
+  calls: number;
   /** The face-up card. */
   card: Card;
   /** Cards left above and below `card`; the rest of `left` would push. */
@@ -125,8 +127,18 @@ const pointsFor = (multiplier: number) =>
 const fairOdds = (higher: number, lower: number, side: number) =>
   (higher + lower) / side;
 
-export function createHighLow({ seed }: { seed: number }): HighLow {
+/** The calls a deck allows by default: every card but the face-up one. */
+export const HIGH_LOW_CALLS = 51;
+
+export function createHighLow({
+  seed,
+  calls = HIGH_LOW_CALLS,
+}: {
+  seed: number;
+  calls?: number;
+}): HighLow {
   const deck = shuffledDeck(seed);
+  let callsLeft = calls;
   let next = 1;
   let card = deck[0];
   let run = 1;
@@ -166,6 +178,7 @@ export function createHighLow({ seed }: { seed: number }): HighLow {
     return {
       run,
       left: deck.length - next,
+      calls: callsLeft,
       card,
       higher,
       lower,
@@ -213,7 +226,8 @@ export function createHighLow({ seed }: { seed: number }): HighLow {
       startRun(drawn);
     }
     revision++;
-    if (next === deck.length) {
+    callsLeft--;
+    if (callsLeft === 0) {
       status = "over";
       if (rungs.length > 0) bank();
     }

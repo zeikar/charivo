@@ -31,6 +31,7 @@ function turn(patch: Partial<HighLowView> = {}): HighLowView {
   return {
     run: 3,
     left: 27,
+    calls: 27,
     card: "8S",
     higher: 12,
     lower: 13,

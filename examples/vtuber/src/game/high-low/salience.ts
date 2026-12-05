@@ -89,8 +89,8 @@ export function rankTurn({
   }
 
   const drawn = cardName(settlement.drawn);
-  // A call on the last card ends the deck; a cash-out turns no card.
-  if (view.left === 1) {
+  // The last call ends the deck; a cash-out uses no call.
+  if (view.calls === 1) {
     let result: string;
     if (settlement.outcome === "bust") {
       result =
@@ -138,12 +138,15 @@ export function rankTurn({
   return [gated(spoken(SCORE_BUST, "high", text, "sad"), "move")];
 }
 
+const callsLeft = (calls: number) =>
+  calls === 1 ? "1 call" : `${calls} calls`;
+
 /** The routine line on a deck's first face-up card. */
 export function deckStartLine(view: HighLowView): SalienceCandidate {
   return spoken(
     SCORE_START,
     "low",
-    `You started a new deck on ${cardName(view.card)}, with ${view.left} cards to call.`,
+    `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`,
   );
 }
 
@@ -164,12 +167,12 @@ export function decisivePendingDraft(kind: DecisiveKind): NotifyDraft {
 /** The one `state` context line, at most `GAME_MAX_TEXT_LENGTH` code points. */
 export function deckStateText(view: HighLowView): string {
   if (view.status === "over") {
-    return `Your deck is over: every card is turned, and you banked ${points(view.banked)}.`;
+    return `Your deck is over: you banked ${points(view.banked)}.`;
   }
   const run =
     view.rungs.length > 0
       ? `a streak of ${view.rungs.length} for ${won(view.rungs)}`
       : NOTHING_WON;
   // The line has no free text; the bounds test pins the longest case.
-  return `You are on run ${view.run} with ${view.left} cards left: ${cardName(view.card)} is face up, ${run}, and ${points(view.banked)} banked.`;
+  return `You are on run ${view.run} with ${callsLeft(view.calls)} left: ${cardName(view.card)} is face up, ${run}, and ${points(view.banked)} banked.`;
 }

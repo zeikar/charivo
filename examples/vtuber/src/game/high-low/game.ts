@@ -30,7 +30,7 @@ export function createHighLowGame(options: HighLowGameOptions): GameModule {
     skill: {
       id: "play-high-low",
       name: "Play a High-Low deck",
-      description: `Plays one 52-card High-Low deck to its last card, calling higher or lower and cashing out runs. ${START_HINT}`,
+      description: `Plays one 52-card High-Low deck for a fixed number of calls, calling higher or lower and cashing out runs. ${START_HINT}`,
       tags: ["game"],
     },
     command(text, data) {

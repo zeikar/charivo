@@ -4,13 +4,14 @@ import { describe, expect, it } from "vitest";
 import { HILO_MAX_POINTS, type GameHiLoFrame } from "../../game/protocol";
 import { HighLowTable, HighLowView } from "./HighLowView";
 
-/** Run 3, two right calls in: the nine of clubs is up with 41 cards left. */
+/** Run 3, two right calls in: the nine of clubs is up with 41 calls left. */
 const TURN: GameHiLoFrame = {
   type: "hilo",
   rev: 12,
   status: "playing",
   run: 3,
   left: 41,
+  calls: 41,
   card: "9C",
   higher: 20,
   lower: 18,
@@ -63,9 +64,9 @@ function expectNothingOffered(text: string) {
 }
 
 describe("HighLowView on a turn", () => {
-  it("names the run, the cards left and the face-up card", () => {
+  it("names the run, the calls left and the face-up card", () => {
     const { status, labels } = render(TURN);
-    expect(status).toBe("Run 3 · 41 cards left · Playing");
+    expect(status).toBe("Run 3 · 41 calls left · Playing");
     expect(labels[0]).toBe("nine of clubs");
   });
 
@@ -138,7 +139,7 @@ describe("HighLowView on a settled frame", () => {
     expect(text).toContain("Called higher: bust, 320 pts lost");
     expect(text).toContain("Odds the call faced");
     expect(odds.map(([, share]) => share)).toEqual([49, 7, 44]);
-    expect(status).toBe("Run 3 · 40 cards left · Playing");
+    expect(status).toBe("Run 3 · 40 calls left · Playing");
     expect(text).toContain("lost ×3.2 320");
     expect(html).toContain('data-tag="lost"');
     expect(text).toContain("Streak 2 Run points ×3.2 = 320 pts lost");
@@ -176,7 +177,7 @@ describe("HighLowView on a settled frame", () => {
     expect(text).not.toContain("pts lost");
     expect(text).toContain("Called lower: right, now 676 pts");
     expect(text).toContain("Odds the call faced");
-    expect(status).toBe("Run 3 · 40 cards left · Playing");
+    expect(status).toBe("Run 3 · 40 calls left · Playing");
     expectNothingOffered(text);
   });
 
@@ -190,7 +191,7 @@ describe("HighLowView on a settled frame", () => {
     expect(labels[1]).toBe("nine of hearts");
     expect(text).toContain("= Push Called higher: push, still 320 pts");
     expect(text).toContain("Odds the call faced");
-    expect(status).toBe("Run 3 · 40 cards left · Playing");
+    expect(status).toBe("Run 3 · 40 calls left · Playing");
     expectNothingOffered(text);
   });
 
@@ -203,15 +204,16 @@ describe("HighLowView on a settled frame", () => {
     expect(text).toContain("Cashed out: 320 pts banked");
     expect(text).toContain("Banked 1,500");
     expect(text).toContain("banked ×3.2 320");
-    expect(status).toBe("Run 3 · 41 cards left · Playing");
+    expect(status).toBe("Run 3 · 41 calls left · Playing");
     expectNothingOffered(text);
   });
 
-  it("reads the deck's last reveal as no cards left", () => {
+  it("reads the deck's last reveal as no calls left", () => {
     const { text, status } = render({
       ...TURN,
       status: "over",
       left: 1,
+      calls: 1,
       higher: 1,
       lower: 0,
       ifHigher: 320,
@@ -222,13 +224,29 @@ describe("HighLowView on a settled frame", () => {
       rungs: [150, 320, 320],
       banked: 1_500,
     });
-    expect(status).toBe("Run 3 · no cards left · Deck over");
+    expect(status).toBe("Run 3 · no calls left · Deck over");
+    expectNothingOffered(text);
+  });
+
+  it("reads a deck over with cards still unseen as no calls left", () => {
+    const { text, status } = render({
+      ...TURN,
+      status: "over",
+      calls: 1,
+      pending: "higher",
+      drawn: "KD",
+      outcome: "correct",
+      rungs: [150, 320, 320],
+      banked: 1_500,
+    });
+    expect(status).toBe("Run 3 · no calls left · Deck over");
+    expect(text).toContain("Deck over");
     expectNothingOffered(text);
   });
 
   it("offers nothing on a canceled deck", () => {
     const { text, status } = render({ ...TURN, status: "canceled" });
-    expect(status).toBe("Run 3 · 41 cards left · Canceled");
+    expect(status).toBe("Run 3 · 41 calls left · Canceled");
     expect(text).toContain("Deck canceled");
     expectNothingOffered(text);
   });
@@ -258,7 +276,7 @@ describe("HighLowView at the edges", () => {
       { length: 51 },
       (_, i) => `${ranks[i % 13]}${"SHDC"[Math.floor(i / 13)]}`,
     );
-    const { text, labels } = render({ ...TURN, left: 0, trail });
+    const { text, labels } = render({ ...TURN, left: 0, calls: 0, trail });
     expect(labels.slice(1)).toEqual([
       "eight of clubs",
       "nine of clubs",

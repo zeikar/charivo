@@ -15,7 +15,7 @@
 import type { Outbox } from "../outbox.ts";
 import type { PlayerDecision } from "../player.ts";
 import type { GameHiLoFrame } from "../protocol.ts";
-import { createHighLow } from "./deck.ts";
+import { createHighLow, HIGH_LOW_CALLS } from "./deck.ts";
 import type { Call, HighLowAction, HighLowView, Settlement } from "./deck.ts";
 import { createHighLowRulePlayer, decisive, legalActions } from "./player.ts";
 import type { DecisiveKind, HighLowPlayer } from "./player.ts";
@@ -83,6 +83,7 @@ export function turnFrame(
     status,
     run: view.run,
     left: view.left,
+    calls: view.calls,
     card: view.card,
     higher: view.higher,
     lower: view.lower,
@@ -107,7 +108,7 @@ export function revealFrame(
   settlement: CallSettlement,
 ): GameHiLoFrame {
   return {
-    ...turnFrame(view, view.left === 1 ? "over" : "playing", call),
+    ...turnFrame(view, view.calls === 1 ? "over" : "playing", call),
     rev: view.revision + 1,
     rungs: settlement.rungs,
     banked: settlement.banked,
@@ -132,7 +133,7 @@ export function bankedFrame(
 
 function progressLine(view: HighLowView): string {
   const status = view.status === "over" ? "Over" : "Playing";
-  return `${status}: ${51 - view.left} of 51 cards turned, run ${view.run}, ${view.banked} points banked`;
+  return `${status}: ${HIGH_LOW_CALLS - view.calls} of ${HIGH_LOW_CALLS} calls made, run ${view.run}, ${view.banked} points banked`;
 }
 
 export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {

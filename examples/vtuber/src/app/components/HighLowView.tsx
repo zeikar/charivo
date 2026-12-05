@@ -38,11 +38,11 @@ function isReveal(frame: Frame): boolean {
   return frame.outcome !== undefined && frame.outcome !== "banked";
 }
 
-/** A reveal frame's `left` still counts the card it turned. */
-export function describeCardsLeft(frame: Frame): string {
-  const left = isReveal(frame) ? frame.left - 1 : frame.left;
-  if (left === 0) return "no cards left";
-  return left === 1 ? "1 card left" : `${left} cards left`;
+/** A reveal frame's `calls` still counts the call it made. */
+export function describeCallsLeft(frame: Frame): string {
+  const calls = isReveal(frame) ? frame.calls - 1 : frame.calls;
+  if (calls === 0) return "no calls left";
+  return calls === 1 ? "1 call left" : `${calls} calls left`;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -80,7 +80,7 @@ function callLine(frame: Frame): string {
   }
   if (frame.status === "canceled") return "Deck canceled";
   if (frame.pending) return called;
-  if (frame.status === "over" || frame.left === 0) return "Deck over";
+  if (frame.status === "over" || frame.calls === 0) return "Deck over";
   return won ? "Higher, lower, or cash out?" : "Higher or lower?";
 }
 
@@ -154,8 +154,8 @@ function NextCard({ frame }: { frame: Frame }) {
         </>
       ) : frame.outcome === "banked" ? (
         <span className={styles.backNote}>Cashed out</span>
-      ) : frame.left === 0 ? (
-        <span className={styles.backNote}>No cards left</span>
+      ) : frame.calls === 0 ? (
+        <span className={styles.backNote}>No calls left</span>
       ) : (
         <>
           <span aria-hidden className={styles.backMark}>
@@ -319,7 +319,7 @@ function Ladder({ frame }: { frame: Frame }) {
     .slice(-LADDER_SHOWN)
     .reverse();
   const next: Side[] =
-    !isLive(frame) || frame.left === 0
+    !isLive(frame) || frame.calls === 0
       ? []
       : frame.pending
         ? [frame.pending]
@@ -465,7 +465,7 @@ export function HighLowView({ frame }: { frame: Frame }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-200 px-4 py-3">
         {/* Always mounted, so a change of status is announced. */}
         <p role="status" className="text-base font-semibold text-gray-900">
-          Run {frame.run} · {describeCardsLeft(frame)} ·{" "}
+          Run {frame.run} · {describeCallsLeft(frame)} ·{" "}
           <span className={STATUS_TONES[frame.status]}>
             {HILO_STATUS_LABELS[frame.status]}
           </span>

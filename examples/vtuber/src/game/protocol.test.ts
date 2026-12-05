@@ -372,6 +372,7 @@ describe("parseGameFrame: hilo frames", () => {
     status: "playing",
     run: 2,
     left: 40,
+    calls: 30,
     card: "7H",
     higher: 20,
     lower: 14,
@@ -464,6 +465,11 @@ describe("parseGameFrame: hilo frames", () => {
     );
   });
 
+  it("rejects a frame with no calls", () => {
+    const { calls: _calls, ...bare } = turn;
+    expect(rejected(bare)).toContain("calls");
+  });
+
   it("rejects a left over 51", () => {
     expect(rejected({ ...turn, left: 52 })).toContain("left");
   });
@@ -481,6 +487,9 @@ describe("parseGameFrame: hilo frames", () => {
   it.each([
     ["left", -1],
     ["left", 1.5],
+    ["calls", -1],
+    ["calls", 1.5],
+    ["calls", 41],
     ["higher", -1],
     ["higher", 2.5],
     ["lower", -1],
@@ -562,6 +571,7 @@ describe("parseGameFrame: hilo frames", () => {
       run: Number.MAX_SAFE_INTEGER,
       rev: Number.MAX_SAFE_INTEGER,
       left: 51,
+      calls: 51,
       higher: 26,
       lower: 25,
       ifHigher: HILO_MAX_POINTS,

@@ -93,6 +93,8 @@ export interface GameHiLoFrame {
   run: number;
   /** Cards still in the deck, 0-51. */
   left: number;
+  /** Calls still to make, this turn's included; 0 once over. At most `left`. */
+  calls: number;
   /** The face-up card: a rank of `23456789TJQKA` and a suit of `SHDC`. */
   card: string;
   /** Cards left above and below `card`; the rest of `left` would push. */
@@ -373,6 +375,9 @@ function parseHiLoFrame(frame: Record<string, unknown>): GameFrameResult {
   if (!isCount(frame.lower, frame.left - frame.higher)) {
     return fail("higher and lower must not add up to more than left");
   }
+  if (!isCount(frame.calls, frame.left)) {
+    return fail(`calls must be an integer 0-${frame.left}`);
+  }
   if (!isHiLoCard(frame.card)) {
     return fail("card must be a rank of 23456789TJQKA and a suit of SHDC");
   }
@@ -409,6 +414,7 @@ function parseHiLoFrame(frame: Record<string, unknown>): GameFrameResult {
     status: frame.status as GameHiLoFrame["status"],
     run: frame.run as number,
     left: frame.left,
+    calls: frame.calls,
     card: frame.card,
     higher: frame.higher,
     lower: frame.lower,

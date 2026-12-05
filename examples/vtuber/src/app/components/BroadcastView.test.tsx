@@ -28,6 +28,7 @@ const DECK: GameHiLoFrame = {
   status: "playing",
   run: 2,
   left: 41,
+  calls: 41,
   card: "9C",
   higher: 20,
   lower: 18,
@@ -82,9 +83,23 @@ describe("BroadcastView", () => {
     const html = render({ view: DECK, plan: HIGH_LOW_SHOW_PLAN });
     expect(html).toContain(HIGH_LOW_SEGMENT.title);
     expect(html).toContain('aria-label="High-Low deck"');
-    expect(html).toContain("Run 2, 41 cards left");
+    expect(html).toContain("Run 2, 41 calls left");
     expect(html).toContain("Higher?");
     expect(html).not.toContain("Minesweeper board");
+  });
+
+  it("reads a deck that ended with cards unseen as no calls left", () => {
+    const html = render({
+      view: {
+        ...DECK,
+        status: "over",
+        calls: 1,
+        drawn: "KD",
+        outcome: "correct",
+      },
+      plan: HIGH_LOW_SHOW_PLAN,
+    });
+    expect(html).toContain("Run 2, no calls left");
   });
 
   it("falls back to the game's name with no segment to name", () => {
@@ -99,7 +114,7 @@ describe("BroadcastView", () => {
     });
     expect(html).toContain(HIGH_LOW_SEGMENT.title);
     expect(html).not.toContain("High-Low deck");
-    expect(html).not.toContain("cards left");
+    expect(html).not.toContain("calls left");
     expect(html).not.toContain('data-cell="next"');
   });
 

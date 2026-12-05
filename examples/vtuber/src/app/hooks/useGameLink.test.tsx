@@ -89,6 +89,7 @@ const DECK: GameHiLoFrame = {
   status: "playing",
   run: 1,
   left: 51,
+  calls: 51,
   card: "7H",
   higher: 28,
   lower: 20,

@@ -12,7 +12,7 @@ import {
 } from "./BoardView";
 import styles from "./BroadcastView.module.css";
 import {
-  describeCardsLeft,
+  describeCallsLeft,
   HighLowTable,
   HILO_STATUS_LABELS,
 } from "./HighLowView";
@@ -127,7 +127,7 @@ export function BroadcastView({
             <div className={styles.boardHead}>
               <h1 className={styles.title}>{title || "High-Low"}</h1>
               <p className={styles.status} data-status={view.status}>
-                Run {view.run}, {describeCardsLeft(view)}
+                Run {view.run}, {describeCallsLeft(view)}
                 {view.status !== "playing" &&
                   `, ${HILO_STATUS_LABELS[view.status].toLowerCase()}`}
               </p>

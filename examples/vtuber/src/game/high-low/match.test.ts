@@ -292,6 +292,7 @@ describe("the frame builders", () => {
       status: "playing",
       run: view.run,
       left: view.left,
+      calls: view.calls,
       card: view.card,
       higher: view.higher,
       lower: view.lower,
@@ -315,6 +316,7 @@ describe("the frame builders", () => {
       status: "playing",
       run: view.run,
       left: view.left - 1,
+      calls: view.calls - 1,
       card: settlement.drawn,
       higher: after.higher,
       lower: after.lower,
@@ -340,6 +342,7 @@ describe("the frame builders", () => {
       run: view.run,
       card: view.card,
       left: view.left,
+      calls: view.calls,
       higher: view.higher,
       lower: view.lower,
       rungs: view.rungs,
@@ -371,6 +374,7 @@ describe("the frame builders", () => {
     const reveal = revealFrame(view, action as Call, settlement);
     expect(reveal).toMatchObject({
       card: view.card,
+      calls: view.calls,
       drawn: settlement.drawn,
       rungs: [],
       outcome: "push",
@@ -379,6 +383,7 @@ describe("the frame builders", () => {
     expect(turnFrame(deck.view(), "playing")).toMatchObject({
       run: view.run,
       card: settlement.drawn,
+      calls: view.calls - 1,
       trail: [view.card],
     });
   });
@@ -407,6 +412,7 @@ describe("the frame builders", () => {
       run: view.run + 1,
       card: view.card,
       left: view.left,
+      calls: view.calls,
       rungs: [],
       trail: [],
       banked: banked.banked,
@@ -417,9 +423,9 @@ describe("the frame builders", () => {
   it("marks the deck's last reveal over, with the run banked as it stands", async () => {
     const { deck, view, action } = await turnWhere(
       RIGHT_THEN_BUST,
-      (v) => v.left === 1,
+      (v) => v.calls === 1,
     );
-    expect(view.left).toBe(1);
+    expect(view.calls).toBe(1);
     const settlement = settle(deck, action);
     if (settlement.outcome === "banked") throw new Error("not a call");
 
@@ -445,7 +451,7 @@ describe("a deck run with no show", () => {
 
     expect(ends).toHaveLength(1);
     expect(hilos(frames).at(-1)?.status).toBe("over");
-    expect(progress.at(-1)).toMatch(/^Over: 51 of 51 cards turned/);
+    expect(progress.at(-1)).toMatch(/^Over: 51 of 51 calls made/);
     expect(errors).not.toHaveBeenCalled();
     for (const frame of frames) {
       expect(parseGameFrame(frame.raw).success).toBe(true);
@@ -466,6 +472,7 @@ describe("a deck run with no show", () => {
       status: "playing",
       run: 1,
       left: 51,
+      calls: 51,
       rungs: [],
       trail: [],
       banked: 0,

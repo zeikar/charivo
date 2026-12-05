@@ -17,6 +17,7 @@ import {
 } from "./a2a";
 import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "../app/lib/character";
 import { createGameBrain, type GameModule, type GameRunContext } from "./brain";
+import { HIGH_LOW_CALLS } from "./high-low/deck";
 import { createHighLowGame } from "./high-low/game";
 import { CANCELED_DECK_STATE_TEXT, type HighLowSeat } from "./high-low/match";
 import { createHighLowRulePlayer, type HighLowPlayer } from "./high-low/player";
@@ -50,7 +51,7 @@ const WIN = 27;
 const BOOM = 24;
 
 // A seeded deck as the rule player plays it in Haru's style (see
-// high-low/match.test.ts); any deck runs to its last card.
+// high-low/match.test.ts); any deck runs to its last call.
 const DECK = 3;
 const DECK_STYLE: HighLowStyle = HARU_HIGH_LOW_STYLE;
 
@@ -653,7 +654,10 @@ describe("a High-Low deck", () => {
 
     await playDeckToEnd(frames);
     expect(boards(frames)).toEqual([]);
-    expect(hilos(frames).length).toBeGreaterThan(51);
+    // One reveal per call, whatever the deck's length.
+    expect(hilos(frames).filter((h) => h.drawn !== undefined)).toHaveLength(
+      HIGH_LOW_CALLS,
+    );
   });
 
   it("shows progress in the status message as the deck plays", async () => {
@@ -662,7 +666,9 @@ describe("a High-Low deck", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     const task = taskOf(call("GetTask", { id }));
     expect(task.status.state).toBe("TASK_STATE_WORKING");
-    expect(statusText(task)).toMatch(/^Playing: [1-9]\d* of 51 cards turned/);
+    expect(statusText(task)).toMatch(
+      new RegExp(`^Playing: [1-9]\\d* of ${HIGH_LOW_CALLS} calls made`),
+    );
   });
 
   it("rejects a missing, a second or a malformed style part with its reason", () => {
@@ -701,7 +707,7 @@ describe("a High-Low deck", () => {
     }
   });
 
-  it("completes on the last card with the result in the high-low-result artifact", async () => {
+  it("completes on the last call with the result in the high-low-result artifact", async () => {
     const { startDeck, call, frames } = setup({ seeds: [DECK] });
     const start = Date.now();
     const { id } = taskOf(startDeck());

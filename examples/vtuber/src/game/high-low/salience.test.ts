@@ -57,6 +57,7 @@ function turnView(patch: Partial<HighLowView> = {}): HighLowView {
   return {
     run: 4,
     left: 23,
+    calls: 23,
     card: "9C",
     higher: 10,
     lower: 9,
@@ -334,7 +335,7 @@ describe("rankTurn", () => {
 
   describe("on the deck's last call", () => {
     const last = (settlement: Settlement, rungs = [150, 450]) =>
-      only(rankTurn(turn(settlement, {}, { left: 1, rungs })));
+      only(rankTurn(turn(settlement, {}, { calls: 1, rungs })));
 
     it("is the one end line, telling a bust in it", () => {
       const line = last(bust([150, 450], 1200));
@@ -370,10 +371,10 @@ describe("rankTurn", () => {
       );
     });
 
-    it("leaves a cash-out on the last card a run end, not the deck's", () => {
+    it("leaves a cash-out on the last call a run end, not the deck's", () => {
       const line = only(
         rankTurn(
-          turn(cashOut(), { decision: decision("cash-out") }, { left: 1 }),
+          turn(cashOut(), { decision: decision("cash-out") }, { calls: 1 }),
         ),
       );
       expectGated(line, "move");
@@ -384,12 +385,19 @@ describe("rankTurn", () => {
 describe("deckStartLine", () => {
   it("is a routine, low line on the first face-up card", () => {
     const line = deckStartLine(
-      turnView({ run: 1, left: 51, rungs: [], trail: [], banked: 0 }),
+      turnView({
+        run: 1,
+        left: 51,
+        calls: 51,
+        rungs: [],
+        trail: [],
+        banked: 0,
+      }),
     );
     expectRoutine(line);
     expect(line.draft.urgency).toBe("low");
     expect(line.draft.text).toBe(
-      "You started a new deck on the nine of clubs, with 51 cards to call.",
+      "You started a new deck on the nine of clubs, with 51 calls to make.",
     );
   });
 });
@@ -415,21 +423,21 @@ describe("decisivePendingDraft", () => {
 });
 
 describe("deckStateText", () => {
-  it("gives the run, the cards left, the face-up card, the streak, the points and the banked total", () => {
+  it("gives the run, the calls left, the face-up card, the streak, the points and the banked total", () => {
     expect(deckStateText(turnView())).toBe(
-      "You are on run 4 with 23 cards left: the nine of clubs is face up, a streak of 2 for 450 points, and 1,200 points banked.",
+      "You are on run 4 with 23 calls left: the nine of clubs is face up, a streak of 2 for 450 points, and 1,200 points banked.",
     );
     expect(deckStateText(turnView({ rungs: [] }))).toBe(
-      "You are on run 4 with 23 cards left: the nine of clubs is face up, nothing won on this run yet, and 1,200 points banked.",
+      "You are on run 4 with 23 calls left: the nine of clubs is face up, nothing won on this run yet, and 1,200 points banked.",
     );
   });
 
   it("says when the deck is over", () => {
     expect(
-      deckStateText(turnView({ status: "over", left: 0, banked: 2100 })),
-    ).toBe(
-      "Your deck is over: every card is turned, and you banked 2,100 points.",
-    );
+      deckStateText(
+        turnView({ status: "over", left: 0, calls: 0, banked: 2100 }),
+      ),
+    ).toBe("Your deck is over: you banked 2,100 points.");
   });
 });
 
@@ -443,6 +451,7 @@ describe("text bounds", () => {
     turnView({
       run: 52,
       left: 51,
+      calls: 51,
       card,
       rungs: MAX_RUNGS,
       banked: MAX_BANKED,
@@ -486,14 +495,14 @@ describe("text bounds", () => {
       const call = "higher";
       for (const drawn of ALL_CARDS) {
         const name = spelled(drawn);
-        for (const left of [51, 1]) {
+        for (const calls of [51, 1]) {
           // The end line names the card turned, not the one called against,
           // and the total without its unit.
-          const tail = left === 1 ? [maxTotal] : [face];
+          const tail = calls === 1 ? [maxTotal] : [face];
           const at = (settlement: Settlement) =>
             only(
               rankTurn({
-                view: big(card, { left }),
+                view: big(card, { calls }),
                 decision: decision(call),
                 kind: "close",
                 settlement: { ...settlement, drawn } as Settlement,
@@ -535,15 +544,15 @@ describe("text bounds", () => {
       expect(notifyFrame(banked).success).toBe(true);
 
       const start = deckStartLine(big(card)).draft;
-      fits(start.text, [face, "51 cards"]);
+      fits(start.text, [face, "51 calls"]);
       expect(notifyFrame(start).success).toBe(true);
 
       const states: [string, string[]][] = [
         [
           deckStateText(big(card)),
-          ["run 52", "51 cards", face, "streak of 51", maxPoints, maxBanked],
+          ["run 52", "51 calls", face, "streak of 51", maxPoints, maxBanked],
         ],
-        [deckStateText(fresh), ["run 52", "51 cards", face, maxBanked]],
+        [deckStateText(fresh), ["run 52", "51 calls", face, maxBanked]],
         [deckStateText(big(card, { status: "over" })), [maxBanked]],
       ];
       for (const [state, clauses] of states) {

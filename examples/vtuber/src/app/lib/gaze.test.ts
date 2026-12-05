@@ -178,6 +178,7 @@ const TURN: GameHiLoFrame = {
   status: "playing",
   run: 1,
   left: 48,
+  calls: 48,
   card: "9C",
   higher: 20,
   lower: 25,
