@@ -546,6 +546,8 @@ High-Low segment begins. It pins that:
 
 - every deck ends before the segment's 540 s are up, when the show would cancel
   it, and the longest deck's length, 483.5 s (seed 3), as a literal
+- over seeds 1 to 200, exactly 3 decks (seeds 40, 73 and 135, 1.5 %) are still
+  running when the segment ends, a known limit
 - a gated line never starts after the frame it gates (the reveal, or the next
   run's first turn frame), and a started one is over before that frame lands
 - no decisive turn begins while a game line she started earlier is still being
@@ -752,9 +754,13 @@ the task's artifact reaches the panel.
 
 The operator can start and cancel a task of the picked game from the panel.
 During a show on a game's plan, the show also starts the next task of that game
-itself, 17 s after the last one ends, while it is in the game's segment. When
+itself, 17 s after the last one ends, while it is in the game's segment; High-Low
+starts one deck per segment, since a second could not finish in the 540 s. When
 the show leaves that segment, by its end or by Stop, it cancels the task
-running then. A task started from the panel outside the segment is not
+running then. A deck cut off that way is a known limit: of seeds 1 to 200 played
+in Haru's style, 3 (seeds 40, 73 and 135, 1.5 %) do not finish within the
+segment.
+A task started from the panel outside the segment is not
 canceled: it keeps running after Stop until it ends or you press **Cancel**.
 
 **A2A-shaped, not conformant.** The game follows the v1.0 shape for what it

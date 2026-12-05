@@ -15,7 +15,7 @@ import { useGaze } from "./hooks/useGaze";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
 import { broadcastScene } from "./lib/broadcast-scene";
-import { gameLocked } from "./lib/games";
+import { gameLocked, visibleView } from "./lib/games";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -28,8 +28,9 @@ export default function Home() {
   const canStop = show.lifecycle === "running";
   const gameLock = gameLocked(game.task, show.lifecycle, show.plan);
   const { broadcast, enter, exit } = useBroadcastView();
+  const view = visibleView(game.view, game.game);
   const scene = broadcast
-    ? broadcastScene(game.view !== null, show.snapshot, show.plan)
+    ? broadcastScene(view !== null, show.snapshot, show.plan)
     : null;
 
   // Everything but the stage goes inert in the broadcast view, which covers it.
@@ -43,7 +44,7 @@ export default function Home() {
       {scene && (
         <BroadcastView
           scene={scene}
-          view={game.view}
+          view={view}
           snapshot={show.snapshot}
           plan={show.plan}
           log={show.log}
@@ -82,10 +83,10 @@ export default function Home() {
             broadcastScene={scene}
           />
           <div inert={broadcast} className="contents">
-            {game.view?.type === "hilo" ? (
-              <HighLowView frame={game.view} />
+            {view?.type === "hilo" ? (
+              <HighLowView frame={view} />
             ) : (
-              <BoardView board={game.view} />
+              <BoardView board={view} />
             )}
           </div>
         </div>

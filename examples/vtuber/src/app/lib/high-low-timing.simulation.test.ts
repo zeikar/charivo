@@ -296,3 +296,31 @@ describe("High-Low's floor-gated play against the show's Director", () => {
     }
   });
 });
+
+// A known limit, not a guarantee: a deck still running when the segment ends
+// is canceled, as a board is. Seeds 1 to 8 above fit; over a wider range a few
+// decks do not.
+describe("High-Low decks that do not fit the segment", () => {
+  const WIDE = 200;
+
+  it("leaves 3 of the first 200 seeds unfinished when the segment ends", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-05T12:00:00Z"));
+    const cut: number[] = [];
+    try {
+      for (let seed = 1; seed <= WIDE; seed++) {
+        try {
+          await playDeck(seed).play();
+        } catch (error) {
+          // The harness throws when the segment ends with the deck unfinished.
+          if (!/left the game segment/.test(String(error))) throw error;
+          cut.push(seed);
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    // 1.5 %.
+    expect(cut).toEqual([40, 73, 135]);
+  }, 300_000);
+});

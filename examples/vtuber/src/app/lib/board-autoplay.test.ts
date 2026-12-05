@@ -15,7 +15,9 @@ import {
   inBoardSegment,
   nextStartAt,
   stepAutoplay,
+  autoplayRules,
   type AutoplayAction,
+  type AutoplayRules,
   type AutoplayState,
 } from "./board-autoplay";
 import {
@@ -65,8 +67,18 @@ function stepper() {
   return {
     actions,
     state: () => state,
-    step(active: boolean, controller: GameTaskControllerState, now: number) {
-      const result = stepAutoplay(state, { active, task: controller, now });
+    step(
+      active: boolean,
+      controller: GameTaskControllerState,
+      now: number,
+      rules?: AutoplayRules | null,
+    ) {
+      const result = stepAutoplay(state, {
+        active,
+        task: controller,
+        now,
+        rules,
+      });
       state = result.state;
       if (result.action !== "none")
         actions.push({ at: now, action: result.action });
@@ -190,6 +202,72 @@ describe("stepAutoplay", () => {
     expect(NEXT_BOARD_DELAY_MS).toBeGreaterThan(
       DEFAULT_OUTBOX_TIMING.spokenGapMs,
     );
+  });
+});
+
+describe("stepAutoplay with one task per segment", () => {
+  const rules = autoplayRules(HIGH_LOW_SHOW_PLAN);
+
+  it("reads the rule from the game: one deck, repeated boards, none by default", () => {
+    expect(rules).toEqual({ oneTaskPerSegment: true });
+    expect(autoplayRules(MINESWEEPER_SHOW_PLAN)).toEqual({
+      oneTaskPerSegment: false,
+    });
+    expect(autoplayRules(DEFAULT_SHOW_PLAN)).toBeNull();
+  });
+
+  it("starts the first deck however late the game is ready", () => {
+    const s = stepper();
+    expect(s.step(true, controllerState({ canStart: false }), 0, rules)).toBe(
+      "none",
+    );
+    expect(s.step(true, controllerState(), 41_000, rules)).toBe("start");
+  });
+
+  it("starts no second deck after the first ends", () => {
+    const s = stepper();
+    s.step(true, controllerState(), 0, rules);
+    s.step(true, working("d1"), 100, rules);
+    const done = ended("d1", "TASK_STATE_COMPLETED");
+    for (const now of [200_000, 217_000, 300_000, 539_000]) {
+      expect(s.step(true, done, now, rules)).toBe("none");
+    }
+    expect(s.actions.map(({ action }) => action)).toEqual(["start"]);
+    // A board repeats on the same steps.
+    const b = stepper();
+    const sweep = autoplayRules(MINESWEEPER_SHOW_PLAN);
+    b.step(true, controllerState(), 0, sweep);
+    b.step(true, working("b1"), 100, sweep);
+    b.step(true, done, 200_000, sweep);
+    expect(b.step(true, done, 217_000, sweep)).toBe("start");
+  });
+
+  it("retries a rejected start after the delay", () => {
+    const s = stepper();
+    const rejected = ended("r1", "TASK_STATE_REJECTED");
+    expect(s.step(true, controllerState(), 0, rules)).toBe("start");
+    s.step(true, PENDING, 0, rules);
+    expect(s.step(true, rejected, 100, rules)).toBe("none");
+    expect(s.step(true, rejected, NEXT_BOARD_DELAY_MS, rules)).toBe("start");
+  });
+
+  it("does not count a task that ended before the segment", () => {
+    const s = stepper();
+    s.step(false, ended("old", "TASK_STATE_COMPLETED"), 0, rules);
+    expect(
+      s.step(true, ended("old", "TASK_STATE_COMPLETED"), 60_000, rules),
+    ).toBe("start");
+  });
+
+  it("plays one deck again when the show re-enters the segment", () => {
+    const s = stepper();
+    s.step(true, controllerState(), 0, rules);
+    s.step(true, working("d1"), 100, rules);
+    s.step(true, ended("d1", "TASK_STATE_COMPLETED"), 10_000, rules);
+    s.step(false, ended("d1", "TASK_STATE_COMPLETED"), 20_000, rules);
+    expect(
+      s.step(true, ended("d1", "TASK_STATE_COMPLETED"), 100_000, rules),
+    ).toBe("start");
   });
 });
 

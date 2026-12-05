@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   INITIAL_AUTOPLAY_STATE,
+  autoplayRules,
   inBoardSegment,
   nextStartAt,
   stepAutoplay,
@@ -25,6 +26,7 @@ export function useBoardAutoplay({
   // `stopping` already counts as off, so Stop cancels before the Director settles.
   const active =
     show.lifecycle === "running" && inBoardSegment(show.snapshot, show.plan);
+  const rules = useMemo(() => autoplayRules(show.plan), [show.plan]);
   const { task, start, cancelTask } = game;
 
   // Re-runs on every task change; the controller emits one when a Start
@@ -35,6 +37,7 @@ export function useBoardAutoplay({
       active,
       task,
       now,
+      rules,
     });
     stateRef.current = state;
     if (action === "start") start();
@@ -44,5 +47,5 @@ export function useBoardAutoplay({
     if (!active || due === null || due <= now) return;
     const timer = setTimeout(() => setWake((n) => n + 1), due - now);
     return () => clearTimeout(timer);
-  }, [active, task, start, cancelTask, wake]);
+  }, [active, task, start, cancelTask, wake, rules]);
 }

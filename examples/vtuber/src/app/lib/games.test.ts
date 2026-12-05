@@ -11,9 +11,13 @@ import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "./character";
 import type { GameTaskControllerState } from "./game-task-controller";
 import {
   GAMES,
+  defaultGameSettings,
+  startRequestOf,
   gameLocked,
+  gameOfPlan,
   gameOfSegment,
   showGame,
+  visibleView,
   type ShowLifecycle,
 } from "./games";
 import {
@@ -72,18 +76,30 @@ const IDLE = controller(null);
 
 describe("GAMES", () => {
   it("starts Minesweeper as today: the board command and Haru's play style", () => {
-    expect(GAMES.minesweeper.startRequest("beginner")).toEqual({
+    expect(GAMES.minesweeper.startRequest({ difficulty: "beginner" })).toEqual({
       text: "start board beginner",
       data: HARU_PLAY_STYLE,
     });
-    expect(GAMES.minesweeper.startRequest("intermediate")).toEqual({
+    expect(
+      GAMES.minesweeper.startRequest({ difficulty: "intermediate" }),
+    ).toEqual({
       text: "start board intermediate",
       data: HARU_PLAY_STYLE,
     });
   });
 
+  it("gives each game its own default settings, and builds the picked game's request from its slice", () => {
+    const settings = defaultGameSettings();
+    expect(settings.minesweeper).toEqual({ difficulty: "intermediate" });
+    expect(settings["high-low"]).toEqual({});
+    expect(startRequestOf("minesweeper", settings).text).toBe(
+      "start board intermediate",
+    );
+    expect(startRequestOf("high-low", settings).text).toBe("start high-low");
+  });
+
   it("starts High-Low with Haru's style, which the game accepts", () => {
-    const request = GAMES["high-low"].startRequest("intermediate");
+    const request = GAMES["high-low"].startRequest({});
     expect(request).toEqual({
       text: "start high-low",
       data: HARU_HIGH_LOW_STYLE,
@@ -92,6 +108,17 @@ describe("GAMES", () => {
       success: true,
       style: HARU_HIGH_LOW_STYLE,
     });
+  });
+
+  it("repeats Minesweeper's boards but plays one deck per segment", () => {
+    expect(GAMES.minesweeper.oneTaskPerSegment).toBe(false);
+    expect(GAMES["high-low"].oneTaskPerSegment).toBe(true);
+  });
+
+  it("finds the game a plan runs", () => {
+    expect(gameOfPlan(MINESWEEPER_SHOW_PLAN)).toBe("minesweeper");
+    expect(gameOfPlan(HIGH_LOW_SHOW_PLAN)).toBe("high-low");
+    expect(gameOfPlan(DEFAULT_SHOW_PLAN)).toBeNull();
   });
 
   it("maps each game to its plan, segment and view frame type", () => {
@@ -116,6 +143,33 @@ describe("gameOfSegment", () => {
       expect(gameOfSegment(segment)).toBeNull();
     }
     expect(gameOfSegment(undefined)).toBeNull();
+  });
+});
+
+describe("visibleView", () => {
+  const lostBoard: GameViewFrame = { ...BOARD, status: "lost" };
+  const overDeck: GameViewFrame = { ...DECK, status: "over" };
+
+  it("shows nothing before a frame", () => {
+    expect(visibleView(null, "minesweeper")).toBeNull();
+  });
+
+  it("keeps a finished game's frame while that game is picked", () => {
+    expect(visibleView(lostBoard, "minesweeper")).toBe(lostBoard);
+    expect(visibleView(overDeck, "high-low")).toBe(overDeck);
+  });
+
+  it("hides a finished game's frame once the other game is picked", () => {
+    expect(visibleView(lostBoard, "high-low")).toBeNull();
+    expect(visibleView(overDeck, "minesweeper")).toBeNull();
+    expect(
+      visibleView({ ...BOARD, status: "canceled" }, "high-low"),
+    ).toBeNull();
+  });
+
+  it("shows a game in play whichever is picked", () => {
+    expect(visibleView(BOARD, "high-low")).toBe(BOARD);
+    expect(visibleView(DECK, "minesweeper")).toBe(DECK);
   });
 });
 

@@ -209,6 +209,16 @@ export function runGame<K extends string>(
   setTimeout(startTask, segmentStartsAt);
 
   async function play() {
+    try {
+      await runToEnd();
+    } finally {
+      // Also when the run throws, so a cut run leaves no timers behind.
+      await director.stop();
+      game.close();
+    }
+  }
+
+  async function runToEnd() {
     // Until the last task's end line has had every chance to be spoken; that
     // tail runs on whatever segment the show is in by then.
     const settleMs = GATED_TTL_MS + LONGEST_LINE_MS;
@@ -226,8 +236,6 @@ export function runGame<K extends string>(
       }
       await vi.advanceTimersByTimeAsync(5_000);
     }
-    await director.stop();
-    game.close();
   }
 
   /** What became of every spoken notify, in send order. */

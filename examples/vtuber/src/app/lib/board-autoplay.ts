@@ -5,7 +5,7 @@
 import type { DirectorSnapshot, ShowPlan } from "../../director";
 import { isTerminalTaskState } from "../../game/a2a";
 import type { GameTaskControllerState } from "./game-task-controller";
-import { gameOfSegment } from "./games";
+import { GAMES, gameOfPlan, gameOfSegment } from "./games";
 
 /**
  * The wait after a board ends, and between Start attempts. The end line goes
@@ -23,6 +23,10 @@ export interface AutoplayState {
   lastStartAt: number | null;
   /** The show left the segment while a task was live or a Start was pending. */
   cancelOwed: boolean;
+  /** The task last seen live inside the segment, so an older one's end is not counted. */
+  playedTaskId: string | null;
+  /** A task played in this segment visit has ended; a one-task game starts no more. */
+  endedInSegment: boolean;
 }
 
 export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
@@ -31,13 +35,29 @@ export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
   lastEndAt: null,
   lastStartAt: null,
   cancelOwed: false,
+  playedTaskId: null,
+  endedInSegment: false,
 };
+
+/** What the game on the show's plan asks of autoplay; see `GameEntry`. */
+export interface AutoplayRules {
+  oneTaskPerSegment: boolean;
+}
+
+/** The rules of the game a show on `plan` runs; null on a plan with no game. */
+export function autoplayRules(plan: ShowPlan): AutoplayRules | null {
+  const id = gameOfPlan(plan);
+  return id === null
+    ? null
+    : { oneTaskPerSegment: GAMES[id].oneTaskPerSegment };
+}
 
 export interface AutoplayInput {
   /** The show is running inside a game's segment. */
   active: boolean;
   task: GameTaskControllerState;
   now: number;
+  rules?: AutoplayRules | null;
 }
 
 export type AutoplayAction = "start" | "cancel" | "none";
@@ -70,11 +90,13 @@ export function nextStartAt(state: AutoplayState): number | null {
 
 export function stepAutoplay(
   previous: AutoplayState,
-  { active, task: controller, now }: AutoplayInput,
+  { active, task: controller, now, rules = null }: AutoplayInput,
 ): AutoplayStep {
   const { task } = controller;
   const live = task !== null && !isTerminalTaskState(task.status.state);
   const state: AutoplayState = { ...previous, wasActive: active };
+  if (active && !previous.wasActive) state.endedInSegment = false;
+  if (active && live) state.playedTaskId = task.id;
 
   // A rejected Start ran no board; the attempt's own stamp spaces the retry.
   if (
@@ -85,6 +107,7 @@ export function stepAutoplay(
   ) {
     state.endedTaskId = task.id;
     state.lastEndAt = now;
+    if (task.id === state.playedTaskId) state.endedInSegment = true;
   }
 
   if (active) {
@@ -105,7 +128,15 @@ export function stepAutoplay(
   }
 
   const due = nextStartAt(state);
-  if (active && controller.canStart && !live && (due === null || now >= due)) {
+  // A deck that ended counts; a rejected or failed Start ran none and retries.
+  const spent = rules?.oneTaskPerSegment === true && state.endedInSegment;
+  if (
+    active &&
+    controller.canStart &&
+    !live &&
+    !spent &&
+    (due === null || now >= due)
+  ) {
     state.lastStartAt = now;
     return { state, action: "start" };
   }

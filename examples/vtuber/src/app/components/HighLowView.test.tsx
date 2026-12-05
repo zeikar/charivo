@@ -140,6 +140,7 @@ describe("HighLowView on a settled frame", () => {
     expect(odds.map(([, share]) => share)).toEqual([49, 7, 44]);
     expect(status).toBe("Run 3 · 40 cards left · Playing");
     expect(text).toContain("lost ×3.2 320");
+    expect(html).toContain('data-tag="lost"');
     expect(text).toContain("Streak 2 Run points ×3.2 = 320 pts lost");
     expect(html).toMatch(/<s [^>]*>×3.2 = 320 pts<\/s>/);
     expect(text).not.toMatch(/(Higher|Lower)\?/);
@@ -147,10 +148,13 @@ describe("HighLowView on a settled frame", () => {
   });
 
   it("marks nothing lost on a bust before any right call", () => {
-    const { text } = render({ ...BUST, rungs: [] });
+    const { text, html } = render({ ...BUST, rungs: [] });
     expect(text).toContain("Called higher: bust, nothing lost");
     expect(text).toContain("×1.0 = 100 pts");
     expect(text).not.toContain("pts lost");
+    // The base rung carries no lost tag, which strikes the rung out.
+    expect(html).not.toContain('data-tag="lost"');
+    expect(html).toContain('data-tag="bust"');
   });
 
   it("names the odds by their caption", () => {

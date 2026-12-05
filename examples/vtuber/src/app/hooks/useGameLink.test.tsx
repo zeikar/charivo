@@ -149,10 +149,10 @@ afterEach(() => {
 
 it("starts on Minesweeper and the intermediate board", () => {
   function Static() {
-    const { game, difficulty } = useGameLink();
+    const { game, settings } = useGameLink();
     return (
       <p>
-        {game} {difficulty}
+        {game} {settings.minesweeper.difficulty}
       </p>
     );
   }
@@ -164,7 +164,7 @@ it("starts on Minesweeper and the intermediate board", () => {
 describe("the pick", () => {
   it("starts the picked game with Haru's style for it", async () => {
     await mountConnected();
-    act(() => link.setDifficulty("beginner"));
+    act(() => link.setSettings("minesweeper", { difficulty: "beginner" }));
     act(() => link.start());
     expect(fake.starts[0].request).toEqual({
       text: "start board beginner",
@@ -187,10 +187,10 @@ describe("the pick", () => {
 
   it("keeps the difficulty while High-Low is picked", async () => {
     await mountConnected();
-    act(() => link.setDifficulty("beginner"));
+    act(() => link.setSettings("minesweeper", { difficulty: "beginner" }));
     act(() => link.setGame("high-low"));
     act(() => link.setGame("minesweeper"));
-    expect(link.difficulty).toBe("beginner");
+    expect(link.settings.minesweeper.difficulty).toBe("beginner");
   });
 
   it("refuses a change while a Start is pending or its task is live", async () => {

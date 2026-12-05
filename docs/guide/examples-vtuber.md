@@ -205,7 +205,8 @@ pnpm --filter ./examples/vtuber game
 Then turn on Live game in the Director panel, pick Minesweeper or High-Low, and
 press Start board or Start deck there. With it on, the show plans its game segment
 around the pick, or around the game already in play when it starts, and that
-segment also starts the game's tasks by itself. The pick is locked while a task
+segment also starts the game's tasks by itself (one deck per High-Low
+segment). The pick is locked while a task
 the page started is live, while a show is starting, and while a show runs on a
 game's plan. Node 22.13 or newer is required; the script uses
 `--experimental-strip-types`.

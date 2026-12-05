@@ -7,7 +7,6 @@ import type {
   GameFeedEvent,
   GameSourceReport,
 } from "../../adapters/charivo-game-source";
-import type { Difficulty } from "../../game/minesweeper/board";
 import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
 import type { GameMessage, GameViewFrame } from "../../game/protocol";
 import {
@@ -22,7 +21,14 @@ import {
   type GameTaskController,
   type GameTaskControllerState,
 } from "../lib/game-task-controller";
-import { GAMES, showGame, taskBusy, type GameId } from "../lib/games";
+import {
+  defaultGameSettings,
+  showGame,
+  startRequestOf,
+  taskBusy,
+  type GameId,
+  type GameSettings,
+} from "../lib/games";
 
 // 127.0.0.1, not localhost: the task client checks the card's interface URL
 // against this origin exactly.
@@ -81,9 +87,9 @@ export interface GameLink {
   game: GameId;
   /** Refused while a Start or Cancel is pending or the task is live. */
   setGame(game: GameId): void;
-  /** The difficulty the next Minesweeper board uses; kept while High-Low is picked. */
-  difficulty: Difficulty;
-  setDifficulty(difficulty: Difficulty): void;
+  /** Each game's settings; one game's survive picking another. */
+  settings: GameSettings;
+  setSettings<K extends GameId>(game: K, settings: GameSettings[K]): void;
   /** Starts the picked game with Haru's style for it. */
   start(): void;
   cancelTask(): void;
@@ -96,7 +102,7 @@ export function useGameLink(): GameLink {
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
   const [view, setView] = useState<GameViewFrame | null>(null);
   const [game, setGameState] = useState<GameId>("minesweeper");
-  const [difficulty, setDifficulty] = useState<Difficulty>("intermediate");
+  const [settings, setSettingsState] = useState(defaultGameSettings);
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
   const enabledRef = useRef(false);
@@ -224,10 +230,15 @@ export function useGameLink(): GameLink {
   // pick is read from its ref, so a Start right after the show adopts a game
   // sends that game.
   const start = useCallback(() => {
-    controllerRef.current?.start(
-      GAMES[gameRef.current].startRequest(difficulty),
-    );
-  }, [difficulty]);
+    controllerRef.current?.start(startRequestOf(gameRef.current, settings));
+  }, [settings]);
+
+  const setSettings = useCallback(
+    <K extends GameId>(id: K, next: GameSettings[K]) => {
+      setSettingsState((current) => ({ ...current, [id]: next }));
+    },
+    [],
+  );
 
   const cancelTask = useCallback(() => {
     controllerRef.current?.cancel();
@@ -242,8 +253,8 @@ export function useGameLink(): GameLink {
     activity,
     game,
     setGame: setPick,
-    difficulty,
-    setDifficulty,
+    settings,
+    setSettings,
     start,
     cancelTask,
     bridge,

@@ -353,12 +353,14 @@ function GameSection({
         {game.game === "minesweeper" && (
           <select
             aria-label="Difficulty"
-            value={game.difficulty}
+            value={game.settings.minesweeper.difficulty}
             onChange={(event) => {
               const picked = GAME_DIFFICULTIES.find(
                 (item) => item.value === event.target.value,
               );
-              if (picked) game.setDifficulty(picked.value);
+              if (picked) {
+                game.setSettings("minesweeper", { difficulty: picked.value });
+              }
             }}
             className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
           >

@@ -310,8 +310,6 @@ function NextRung({ side, points }: { side: Side; points: number }) {
   );
 }
 
-const CURRENT_TAGS = { bust: "lost", banked: "banked" } as const;
-
 /**
  * The run's last rungs, newest on top, with the current one marked; on a live
  * turn, what the call to come would make sits above it.
@@ -326,10 +324,16 @@ function Ladder({ frame }: { frame: Frame }) {
       : frame.pending
         ? [frame.pending]
         : ["higher", "lower"];
+  // A bust before any right call settled nothing: the base rung is not struck
+  // out, matching the "nothing lost" line.
   const tag =
-    frame.outcome === "bust" || frame.outcome === "banked"
-      ? CURRENT_TAGS[frame.outcome]
-      : "now";
+    frame.outcome === "bust"
+      ? frame.rungs.length > 0
+        ? "lost"
+        : "bust"
+      : frame.outcome === "banked"
+        ? "banked"
+        : "now";
   return (
     <ul aria-label="Run ladder" className={styles.ladder}>
       {next.map((side) => (
