@@ -169,23 +169,23 @@ High-Low a rule takes the likelier call on exact odds, and the model is asked
 only on close calls and big pots (see **High-Low** below). The **Character
 Brain** (Haru, in the browser) narrates the play as her own, from second-person
 game events such as "You opened D4". She never decides a move and the talker
-issues no commands. The two are coupled at a few decisive moments: the show
-tells the game when the line about a game event has started and when it is
-over, and the Player Brain waits for that before a guess's click, after a big
-cascade, before a decisive High-Low call's card turns, after a cash-out or a
-bust that loses a right call, and before the next task (see **Floor-gated
-play** below).
+issues no commands. The two are coupled: the show tells the game when the line
+about a game event has started and when it is over, and the Player Brain waits
+for that. High-Low waits for every line it sends, so no turn begins until the
+line about the last one is over, and no card turns while anyone is speaking;
+Minesweeper waits only at its decisive moments, before a guess's click, after a
+big cascade, and before the next task (see **Floor-gated play** below).
 
 **Modules under `src/game/`:**
 
 | File                    | Role                                                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `brain.ts` | The A2A task lifecycle: hosts the game modules, one game per task and one task at a time; the first module that claims a start command runs it |
-| `lines.ts` | The game-neutral line both games offer: the draft, the candidate with its `gate`, the spoken and gated TTLs, and the helpers that build them |
+| `lines.ts` | The game-neutral line both games offer: the draft, the candidate with its `gate` and `toEnd`, the spoken and gated TTLs, and the helpers that build them (`gated` for a `high` line the game waits for, `waited` for one that keeps its urgency and is waited for until it is over) |
 | `rng.ts` | The seeded PRNG both games use, for the mines and the shuffle. Imports nothing |
 | `player.ts` | The `PlayerBrain` interface and the hybrid player, shared by both games; Minesweeper's `certainMove` and rule player |
 | `llm-choice.ts` | One model call that picks among numbered options, for both games' LLM players: the request, its timeout, the per-task and per-process caps, and the usage log. The only game file with the key and the network call |
-| `outbox.ts` | Every frame the game sends and all of its timing, including the waits for Haru's lines, followed through the show's reports; one outbox for the process, whichever game runs |
+| `outbox.ts` | Every frame the game sends and all of its timing, including the waits for Haru's lines and for a quiet floor, followed through the show's reports; one outbox for the process, whichever game runs |
 | `minesweeper/game.ts` | Minesweeper as a module: the `start board` command, its play-style part, and the `board-result` artifact |
 | `minesweeper/board.ts` | The rules: seeded board, first-click safety, cascade, flags, win and loss. Beginner is 9x9 with 10 mines, intermediate 16x16 with 40. Imports only `rng.ts` |
 | `minesweeper/solver.ts` | Analysis of the public view, as deep as the skill allows: proven safe cells, proven mines, and the mine chance of every other hidden cell |
@@ -194,12 +194,12 @@ play** below).
 | `match.ts` | Plays one board: observe, analyze once per revision, ask the player, check, apply, publish |
 | `salience.ts` | Minesweeper's lines: a pure ranking of what a move is worth saying, the second-person texts, and which lines the game waits for (`gate`) |
 | `high-low/game.ts` | High-Low as a module: the `start high-low` command, its style part, and the `high-low-result` artifact |
-| `high-low/deck.ts` | The rules: a seeded 52-card deck, runs, pushes, busts, cash-outs and scoring, and the exact odds in every view. Imports only `protocol.ts` and `rng.ts` |
+| `high-low/deck.ts` | The rules: a seeded 52-card deck of which `HIGH_LOW_CALLS` calls are played, runs, pushes, busts, cash-outs and scoring, and the exact odds in every view. Imports only `protocol.ts` and `rng.ts` |
 | `high-low/style.ts` | How the persona plays High-Low; the show sends it with each deck. Imports nothing |
 | `high-low/player.ts` | What makes a turn decisive, the legal actions, and the rule player |
 | `high-low/llm-player.ts` | High-Low's LLM player on `llm-choice.ts`: asked on decisive turns only, and its reply is the choice alone |
-| `high-low/match.ts` | Plays one deck: decide, check, apply, publish, and the turn, reveal and banked frames |
-| `high-low/salience.ts` | High-Low's lines: the second-person texts, and which lines the game waits for (`gate`) |
+| `high-low/match.ts` | Plays one deck turn by turn: decide, check, apply, publish, the turn, reveal and banked frames, the `talkEvery` count of routine cards, and the waits for every line and for a quiet floor |
+| `high-low/salience.ts` | High-Low's lines: the second-person texts and their urgencies. Every line is one the game waits for until it is over |
 | `server.ts`, `main.ts` | The HTTP and WebSocket listener; `main.ts` reads the key and builds each game's player |
 | `protocol.ts`, `a2a.ts` | The wire shapes, the show's frames back to the game included; both import nothing the browser cannot load |
 
@@ -305,8 +305,10 @@ task's seed. Aces are high; suits never matter.
   the run's points, and the next run starts on the same face-up card.
 - A wrong call busts the run: its points are lost, and the next run starts on
   the card that busted it.
-- The deck ends when its last card is turned, after 51 calls. A run with a
-  right call is then banked as it stands.
+- A deck plays `HIGH_LOW_CALLS` (20) calls from the 52-card shuffle. The cards
+  past the last call stay face down, and still count in the odds, so a late
+  call faces the whole deck's remaining mix. The last call ends the deck, and a
+  run with a right call is then banked as it stands.
 
 A single call that can win pays its odds, so that call is break-even on
 average, before rounding and below the cap. A call on a side with no card
@@ -319,8 +321,12 @@ break-even.
 card turned is public, so each turn's view carries how many cards left are
 higher and lower than the face-up card, and the player needs no analysis. The
 show sends a High-Low style with each deck: `digest`, `hesitationMs`,
-`closeMargin` and `bigPot`. Haru's (`HARU_HIGH_LOW_STYLE`) has a 0.1 close
-margin, a 300-point big pot and a 2.5 s hold. The match derives whether a turn
+`closeMargin`, `bigPot` and `talkEvery`. Haru's (`HARU_HIGH_LOW_STYLE`) has a
+0.1 close margin, a 300-point big pot, a 2.5 s hold and a `talkEvery` of 3.
+`talkEvery` is how often a routine card gets a line (see **Floor-gated play**):
+an integer of at least 1, 3 when the style omits it, and 1 is a line on every
+card. The call count is sized for Haru's value, so a style that talks more can
+overrun the segment, which cancels the deck. The match derives whether a turn
 is decisive from the odds and the pot, never from the player, checked in this
 order:
 
@@ -352,38 +358,42 @@ announcement is spoken before the card turns, and a reason such as "the next
 card will beat this one" passes any word filter while predicting the outcome.
 
 Measured with the rule player in Haru's style on seeds 1 to 1,000
-(`high-low/player.test.ts`), the mean per deck:
+(`high-low/player.test.ts`), at 20 calls a deck, the mean per deck:
 
 | Per deck                                    | Mean    |
 | ------------------------------------------- | ------- |
-| Close calls                                 | 4.697   |
-| Big pots                                    | 3.317   |
-| Decisive turns                              | 8.014   |
-| Decks with more decisive turns than the 8-call cap | 41.4% |
-| Cash-outs                                   | 3.317   |
-| Busts after a right call in the run         | 7.598   |
-| Busts before any right call                 | 2.596   |
-| Routine calls                               | 46.303  |
-| Banked points | 1,476.715 |
+| Close calls                                 | 1.822   |
+| Big pots                                    | 1.257   |
+| Decisive turns                              | 3.079   |
+| Decks with more decisive turns than the 8-call cap | 0.6% |
+| Cash-outs                                   | 1.257   |
+| Busts after a right call in the run         | 3.049   |
+| Busts before any right call                 | 1.188   |
+| Routine calls                               | 18.178  |
+| Banked points | 645.504 |
 
-The rule player cashes out every big pot, so those two rows match. In the
-decks over the cap, the per-task cap of 8 calls sends the later decisive turns
-to the rule pick. These figures follow the rule player's choices: an LLM that
-lets a big pot ride changes which later turns are decisive, so a deck with the
-LLM can differ.
+The rule player cashes out every big pot, so those two rows match. Over the
+cap, the per-task cap of 8 calls sends the later decisive turns to the rule
+pick; at 20 calls that is 6 decks in 1,000, where a 51-card deck was over it in
+41.4% of them. These figures follow the rule player's choices: an LLM that lets
+a big pot ride changes which later turns are decisive, so a deck with the LLM
+can differ.
 
 **Floor-gated play.** The floor is the right to speak, held by the line Haru is
-saying; a gated line is a game line the game waits for, holding play until the
-show reports that line over. Minesweeper's certain moves and High-Low's routine
-calls never wait, so routine play goes on while she talks. The show reports
-each line's start and end (see the data plane below).
+saying, whoever asked for it: a game line, a viewer's answer, idle talk. A
+waited line is a game line the game waits for, holding play until the show
+reports that line over. The show reports each line's start and end, and, for
+High-Low, whether any line holds the floor (see the data plane below). The two
+games wait differently: Minesweeper at a few decisive moments, High-Low for
+every line.
 
 In Minesweeper, three kinds of line are gated, marked with `gate` by
 `salience.ts`: the guess announcement, the line naming a cascade of 15 cells or
 more, and a board's end line (boom or win). One line per move names a cascade:
 a guess's result already does, and a certain move or an opening that also
-crosses the near-win threshold gets one line saying both. Every gated line, in
-either game, follows one rule:
+crosses the near-win threshold gets one line saying both. Minesweeper's certain
+moves never wait, so routine play goes on while she talks. Its gated lines
+follow one rule:
 
 - They are `high`, so they cut idle filler. A `high` game line also cuts the
   game's own line in flight, which is why a guess first waits for the line she
@@ -393,7 +403,7 @@ either game, follows one rule:
 - The outbox sends one at once, whatever the spoken gap says, and drops a held
   routine line as old news, so no wait includes gap time. A gated line still
   counts toward the spoken gap, which keeps the routine line after it clear of
-  the Director's 10 s agent cooldown.
+  the previous one.
 
 | Moment                                            | Waits on                                                                        | A silent show     | Longest                                |
 | ------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------- | -------------------------------------- |
@@ -402,83 +412,106 @@ either game, follows one rule:
 | Cascade of 15 cells or more, before the next move | the line naming the cascade                                                     | 12 s              | 29 s                                   |
 | Next board or deck, before its first frame | the last finished task's end line, of either game | 12 s from the end | 29 s from the end |
 
-The cascade pause follows the cascade's wait. The end line's wait is the only
-one that outlives a task: a cancel ends the canceled task's other waits and
-keeps it, so the next task's opening still waits for it, whichever game it is.
+The cascade pause follows the cascade's wait. An end line's wait is one of two
+that outlive a task: a cancel ends the canceled task's other waits and keeps it,
+so the next task's opening still waits for it, whichever game it is. The other
+is a High-Low line still being spoken (see below).
 
-In High-Low the game holds only where the picture must not move under her words.
-A line takes 12 to 17 s in a show (2.7 s to the first audio, then 9 to 14 s).
-Waiting on all 51 calls would make a deck about 12 minutes of back-to-back
-`high` lines: longer than the 9-minute game segment, with no room for routine or
-idle talk, and every viewer's answer would cost the announcement behind it (a
-gated line that cannot start within 10 s is skipped). Four kinds of line are
-gated, marked with `gate` by `high-low/salience.ts`:
+**High-Low waits for every line.** A deck turns one card a turn, and the next
+turn begins only once the line about the last one is over (or was never
+started, or can no longer be). One game line is outstanding at a time, so no
+game line cuts another, and no card turns while anyone is speaking. How much
+she says is a knob of the style, `talkEvery`, and which lines are urgent is
+separate from which are waited for.
 
-| Moment | Line | Waits on | A silent show | Longest |
-| --- | --- | --- | --- | --- |
-| Decisive turn, before the reflex | none | the game line she is speaking when the turn begins | 0 | 17 s from that line's `started` report |
-| Decisive call, before the card turns | the announcement: `gate: "move"`, `nervous`, states no outcome | the announcement | 12 s | 29 s |
-| Cash-out, before the next run's first turn frame | the cash-out line: `gate: "move"`, `happy` | that line | 12 s | 29 s |
-| Bust of a run with a right call, before the next run's first turn frame | the bust line: `gate: "move"`, `sad` | that line | 12 s | 29 s |
-| Deck end, before the next task's first frame | the end line: `gate: "end"` | that line | 12 s from the end | 29 s from the end |
+*Which cards get a line.* Always spoken, and waited for: the deck's first line,
+a decisive call's announcement and its result, a cash-out, every bust (one
+before any right call keeps its `low` priority), and the deck's end. A routine
+card, a routine turn that comes up right or pushes, gets its line only when it
+is the `talkEvery`-th routine card since the deck's last line of any kind. Haru's
+`talkEvery` is 3, so two cards in a row turn silently and the third is spoken
+about; with 1, every card has a line. A style that omits the field gets 3, so a
+`start high-low` request written to the documented schema still starts. The
+deck's last call always has its end line.
 
-Routine lines, never waited for, are paced by the spoken gap with the 20 s TTL:
-the deck's first card, a routine call that came up right (with the streak and
-the points), a decisive call that came up right (`relieved`), a push, and a
-bust before any right call in the run, whether on its first call or after
-pushes.
+*Which lines are urgent.* Four are also `high`, so they cut idle filler and go
+ahead of a viewer's chat in the Director's queue: the announcement, a cash-out,
+the bust of a run with a right call, and the deck's end. The rest keep `low`
+(a routine right call, a push, a bust before any right call, the deck's first
+line) or `normal` (a decisive call that came up right, `relieved`), so a viewer's
+answer queued first still goes first. Making the routine lines `high` would put
+a line on most turns ahead of chat for the whole deck. Every High-Low line has
+`GATED_TTL_MS`, and the outbox sends it at once, whatever the spoken gap says.
 
-- **The announcement** is the game: the card must not turn while she is still
-  saying which way she goes. It is `high`, so the turn first waits out the line
-  she is speaking, as a guess does.
-- **A cash-out and a bust** end a run, and the next run's first frame would
-  otherwise replace the banked or bust picture under the line. A cash-out is
-  decided on a decisive turn, so it has already waited for quiet. A bust on a
-  routine call cannot wait first, so its line may cut a routine line she is
-  speaking, as a big cascade's line does.
-- **A bust before any right call** loses nothing, and the next run can bust the
-  same way: gated, these would chain lines about nothing.
-- **The deck end** is one line that also tells the last call's outcome, with no
-  separate bust line, and it outlives the task as a board's end line does.
-- Gated lines can follow each other (an announcement, then its bust; a
-  cash-out, then a close call on the same card). Each is sent only once the one
-  before is over, so neither cuts the other.
+*A card turns only on a quiet floor.* The game process sees only its own lines,
+and idle talk can start 3 s after a line ends, before a second silent card would
+turn. So the show reports whether any line holds the floor, and the match waits
+for a free floor as the last thing before every call's reveal, after the pending
+highlight, so a line that starts during the highlight still holds the card. Idle
+talk and viewers' answers fill the gaps between her game lines. With no show,
+nothing waits. Minesweeper does not read the floor.
 
-A wait ends when the show reports `over`, or at one of two bounds in
-`OutboxTiming` (values under Timing): the line start wait (`lineStartMs`) until
-`started` arrives, then the line speak wait (`lineSpeakMs`), taken once, since a
-second `started` does not extend it. The table's 29 s is the two added. The
-start wait is what a silent show costs each decisive moment, and it sits 2 s
+| Moment | Waits on | A silent show | Longest |
+| --- | --- | --- | --- |
+| The deck's first line, before it is offered | a quiet floor: the deck opens behind the segment's cue, often behind a viewer's answer, and its line would run out its TTL in the queue | 0 | until the floor frees |
+| Every turn, before the move cadence | the last game line sent, of any kind | 12 s | until the show reports it over |
+| A decisive call's card | the announcement, then a quiet floor | 12 s | until the line is over |
+| Every call's card | a quiet floor, whoever holds it | 0 | until the floor frees |
+| The next task's first frame | the last end line, and a line a canceled deck left being spoken | 12 s from the end | until over |
+
+A cash-out turns no card, so it waits for neither the announcement nor the
+floor; its line holds the next turn. A cash-out and a bust of a right call end a
+run, and the next run's first frame would otherwise replace the banked or bust
+picture under the line, which the next turn's wait for it prevents.
+
+A wait ends when the show reports `over`, or at the bounds in `OutboxTiming`
+(values under Timing): the line start wait (`lineStartMs`) until `started`
+arrives, then, for Minesweeper's lines, the line speak wait (`lineSpeakMs`),
+taken once, since a second `started` does not extend it. The table's 29 s is the
+two added. The start wait is what a silent show costs each wait, and it sits 2 s
 above the gated TTL, so a line the show can still start is always waited for.
-The speak wait is above the longest line the simulation models (16.6 s). Both
-are an escape hatch, not pacing: when one fires the game moves on, and she may
-still be speaking. With no show (no socket, or only pages with no running show)
-the game follows no line and every wait ends at once, so moves and view frames
-keep the timing below.
+The speak wait is above the longest line Minesweeper's simulation models
+(16.6 s). Both are an escape hatch, not pacing: when one fires the game moves
+on, and she may still be speaking. With no show (no socket, or only pages with
+no running show) the game follows no line and every wait ends at once, so moves
+and view frames keep the timing below.
+
+High-Low keeps the start wait and has no speak wait. The speak wait runs from
+the Director's `line-start`, which comes before the reply, the classification
+and the audio, so a slow but healthy line could outlast it and be cut by the
+next `high` line. A line that never reports over, then, holds the deck until the
+show stops, its socket closes or the task is canceled, which the segment's end
+does; the cost is a deck that stalls until then, not a line cut.
 
 Edge cases:
 
-- **Skipped.** A gated line that cannot start within its TTL, because a
+- **Skipped.** A waited line that cannot start within its TTL, because a
   viewer's answer, a cue or the 15 s interrupt cooldown holds the floor, is
   dropped as stale (or refused as `expired` when the Director can tell on
   arrival), and its wait ends then. It is never spoken after play has moved on.
-  In High-Low the card turns without it.
+  In High-Low the card turns without it. An expired line still in the
+  Director's queue can also be logged `superseded` when the game's next `high`
+  line arrives, though it could no longer be spoken.
 - **A wait ended early**, by a cancel or by the owner's socket closing: a line
-  the show already has can still start until its TTL is up.
-- **Routine lines.** For the first wait of a guess or a decisive High-Low turn,
-  the outbox also follows each routine line it sends on the current task, with
-  no timer until it starts. A
-  `started` report marks it as being spoken until its `over`, or for the speak
-  wait. A routine line that starts after the turn begins does not hold it: it
-  is older news, which the announcement overtakes like any `high` game line.
+  the show already has can still start until its TTL is up. A canceled deck's
+  line still outstanding keeps holding: the next task's opening waits for it as
+  it waits for an end line, since the Director may still be speaking it.
+- **Routine lines (Minesweeper).** For the first wait of a guess, the outbox
+  also follows each routine line it sends on the current task, with no timer
+  until it starts. A `started` report marks it as being spoken until its `over`,
+  or for the speak wait. A routine line that starts after the turn begins does
+  not hold it: it is older news, which the announcement overtakes like any
+  `high` game line. High-Low has no such lines: each of its lines is waited for.
 - **A hung line.** `started` is the Director's `line-start`, which comes before
-  the reply, so a line whose reply or audio hangs holds the game for the whole
-  speak wait from that report. A failure the Director sees (a provider error, a
-  failed voice, a withheld reply) reports `over` at once.
+  the reply, so a Minesweeper line whose reply or audio hangs holds the game for
+  the whole speak wait from that report, and a High-Low line holds the deck
+  until the show stops, as above. A failure the Director sees (a provider
+  error, a failed voice, a withheld reply) reports `over` at once.
 
 **Timing.** The pacing sits in `outbox.ts` (`DEFAULT_OUTBOX_TIMING`) and the
-TTLs in `lines.ts`, beside the Director's own pacing, so no routine line is
-refused for arriving too soon (`source-cooldown`). A gated line that cannot get
+TTLs in `lines.ts`, beside the Director's own pacing. The show's agent cooldown
+is 750 ms, so it only stops a burst; each game paces itself (Minesweeper by the
+spoken gap, High-Low by waiting for each line). A gated line that cannot get
 the floor in time still expires, as **Floor-gated play** describes:
 
 | Constant          | Value             | Why                                                |
@@ -487,13 +520,13 @@ the floor in time still expires, as **Floor-gated play** describes:
 | Cascade pause | +2,000 ms | After a cascade of 15 cells or more; High-Low turns one card a turn and never uses it |
 | Guess hold | 2,000 to 3,000 ms | The style's hesitation, before a guess's click or a decisive call's card turns |
 | Pending highlight | at least 1,000 ms | Always seen before the reveal                      |
-| Spoken gap        | 11,000 ms         | Above the Director's 10 s agent cooldown           |
-| Line start wait   | up to 12,000 ms   | A gated line's wait until `started`                |
-| Line speak wait   | up to 17,000 ms   | After `started`, until `over`                      |
+| Spoken gap        | 11,000 ms         | Minesweeper's routine pacing: its routine line waits this long after the last spoken notify. High-Low does not use it, and it is no longer tied to the Director's cooldown |
+| Line start wait   | up to 12,000 ms   | A waited line's wait until `started`, in both games |
+| Line speak wait   | up to 17,000 ms   | After `started`, until `over`; Minesweeper only    |
 | Reflex gap        | 4,000 ms          | Between face-only notifies                         |
 | `state` gap       | 3,000 ms          | Latest state wins                                  |
-| Spoken `ttlMs`    | 20,000 ms         | A late routine result is dropped, not spoken stale |
-| Gated `ttlMs`     | 10,000 ms         | Below the line start wait                          |
+| Spoken `ttlMs`    | 20,000 ms         | A late Minesweeper routine result is dropped, not spoken stale |
+| Gated `ttlMs`     | 10,000 ms         | A line the game waits for, below the line start wait |
 | Next task | 17,000 ms | The show's wait after a board or a deck ends |
 
 A task's end line is never held: it goes out with the final move, and the next
@@ -504,18 +537,26 @@ across tasks and games, and a routine line still held when the next task starts
 is dropped. A task's `durationMs` counts from its start, so it includes the
 waits, the previous task's end line among them.
 
-**A High-Low turn.** The move cadence after the last frame (and after a
-run-end line's wait), the turn frame goes out: the face-up card and its odds.
-A routine turn's frame already carries the pending call, and the reveal frame
-follows the pending minimum (1,000 ms) later. A decisive turn's frame has no
-call yet; then the wait for quiet, the face-only reflex and the decision; then
-either the pending frame and the announcement, with the reveal after the later
-of the hold (the style's `hesitationMs` inside the 2 to 3 s bounds) and the
-decision plus the pending minimum, then after the announcement's wait; or, for
-a cash-out, the banked frame and its line after the hold. With no show every
-wait ends at once.
+**A High-Low turn.** The last line sent is over (or dead, or none was sent),
+then the move cadence, and the turn begins. A routine turn's frame already
+carries the pending call; the pending minimum (1,000 ms) later, once the floor
+is quiet, the reveal frame follows, and the card's line, if it has one, goes out
+with it. A decisive turn's frame has no call yet; then the face-only reflex and
+the decision; then either the pending frame and the announcement, with the
+reveal after the later of the hold (the style's `hesitationMs` inside the 2 to 3
+s bounds) and the decision plus the pending minimum, then the announcement's
+end, then a quiet floor; or, for a cash-out, the banked frame and its line
+after the hold. A turn with a show takes the later of the Director's 9 s line
+interval and the line plus 2.2 s (the cadence and the pending minimum) when it
+is spoken, and 2.2 s on a quiet floor when it is silent, else until the floor
+frees. With no show each line goes out with its reveal and nothing waits.
 
-Because the spoken gap is longer than the move cadence, the game itself drops
+A known limit: the floor report takes the socket's one-way delay to reach the
+game, about a millisecond on loopback, so a line that starts just as the card
+turns does not hold it, and a card can rarely turn just as a viewer's answer
+begins. No per-reveal handshake closes that.
+
+Minesweeper's routine lines are paced by the spoken gap: the game itself drops
 routine lines while the gap is closed, and keeps only the best one to send when
 it opens. A simulation (`src/app/lib/guess-timing.simulation.test.ts`) plays
 seeded intermediate boards in Haru's style through the real game brain, game
@@ -535,41 +576,74 @@ It pins that:
 It also checks that the run reaches a boom, a win, an announcement spoken to its
 end before its click, a big cascade's line holding the next move, and a guess
 held for a routine line. It allows 2.7 s for the reply and the first audio, then
-9 to 14 s of speech, as a live show measured. It has no chat: live, a gated line
-can still lose the floor to a viewer's answer, a cue or the interrupt cooldown,
-and be skipped.
+9 to 14 s of speech, as a live show measured, and that 9 to 14 s was measured
+before the lines were shortened: Minesweeper's simulation keeps it. It has no
+chat: live, a gated line can still lose the floor to a viewer's answer, a cue
+or the interrupt cooldown, and be skipped.
 
 A second simulation (`src/app/lib/high-low-timing.simulation.test.ts`), on the
 same harness (`floor-gating.harness.ts`), plays one deck per seed (1 to 8) in
 Haru's style, each in its own show on `HIGH_LOW_SHOW_PLAN`, started as the
-High-Low segment begins. It pins that:
+High-Low segment begins, with the scripted viewers on. Its model of a line is an
+estimate, since the short lines have not been heard live: 2.7 s to the first
+audio, 2 s more for a line with no affect hint, which waits for the classifier
+(the top of the 1.2 to 2.0 s measured on `gpt-5.6-terra`), then 3 to 8 s of
+speech. A second, slow model adds 3 s of speech to every line (6 to 11 s, about
+what the 160-character cap allows), and is the one the deck is sized on. Each
+seed plays with two seats: the rule player, and a stand-in for the LLM player at
+its slowest, the late riding seat, whose first 8 decisive turns answer at the
+LLM's 6 s timeout and let a big pot ride on the likelier call where the rule
+would cash out, with the rule answering at once past the cap, as the hybrid does.
+On the first model it pins, for both seats:
 
-- every deck ends before the segment's 540 s are up, when the show would cancel
-  it, and the longest deck's length, 483.5 s (seed 3), as a literal
-- over seeds 1 to 200, exactly 3 decks (seeds 40, 73 and 135, 1.5 %) are still
-  running when the segment ends, a known limit
-- a gated line never starts after the frame it gates (the reveal, or the next
-  run's first turn frame), and a started one is over before that frame lands
-- no decisive turn begins while a game line she started earlier is still being
-  spoken, and a held turn goes on because she finished the line
-- a gated line is lost only by being skipped as `stale`, and no game line is
-  refused as `source-cooldown`
+- (a) no card turns before the last game line is over or dead, and no reveal
+  lands inside any line the Director is speaking, the game's or not
+- (b) every game line the Director started ends completed
+- (c) no game line is dropped while it could still be spoken, and none is
+  refused
 
 It also checks that the seeds reach an announcement spoken to its end before
 its card turns, a cash-out's and a bust's line each holding the next run's
-first turn frame, a decisive turn held for a routine line, and a routine call
-turned while a routine line was being spoken.
+first turn frame, a routine card's line over before the next turn, a routine
+card turned with no line, a card held past its pending minimum by a line that
+was not the game's, and a game line that went unspoken behind another with the
+deck going on. A shortest-gap test plays seed 3 (seeds 1 and 2 have no such
+pair) with every line 1.5 s long: a `low` or `normal` result follows its
+announcement within 2 s, and nothing is refused.
 
-Measured over the same eight seeds, and not pinned: the decks took from 311 s
-up to that longest one, and 6 of their 122 gated lines (end lines counted, none
-of them among the 6) were skipped. The deck opens as the segment begins, while
-Haru is still speaking the segment's cue, so in 5 of the 8 decks the deck's
-first gated line, sent 1 to 9 s in, cannot start within its 10 s TTL and is
-dropped as `stale`; the card turns without it. The Minesweeper run's opening
-line ("You started a new intermediate board…"), sent as its segment begins, is
-dropped the same way, though it is a routine line. The sixth was a bust line
-queued behind an announcement's interrupt: the Director's 15 s interrupt
-cooldown held it until it went stale.
+The deck's length is measured, not pinned, on the first model: over seeds 1 to
+8 the rule seat's decks took 234.9 s on average (the longest 249.7 s, seed 2)
+and the late riding seat's 264.7 s (298.5 s, seed 5), so 240 to 290 s of the
+540 s segment is left to talk. Over seeds 1 to 200 they averaged 242.3 s (longest
+303.8 s, seed 77) and 266.2 s (longest 378.3 s, seed 135). On the slow model the
+first turn lands about 40 s after the deck shows (about 22 s on the first),
+because the deck's first line waits for a quiet floor behind the segment's cue;
+it was spoken in 200 of 200 decks.
+
+**The call count is sized on that slow model.** A fit test plays seeds 1 to 200
+on the late riding seat and requires every deck to end a 60 s margin before the
+segment does, that is within 480 s of the 540. The margin stands for what the
+simulation leaves out: viewers typing live, whose answers each hold the floor
+for about 10 s. The longest deck per seat, rule and late riding:
+
+| Calls | Longest, rule | Longest, late riding | Fits |
+| --- | --- | --- | --- |
+| 22 | 408.4 s (seed 77) | 503.7 s (seed 135) | no |
+| 21 | 392.7 s | 489.7 s | no |
+| **20** | 377.6 s (seed 77) | 477.4 s (seed 135) | yes |
+| 19 | 365.2 s | 461.0 s | yes |
+
+So `HIGH_LOW_CALLS` is 20, the largest that fits, and the test pins the longest
+deck, 477.4 s (seed 135, late riding) as a literal. On the slow model the mean
+deck is 315.1 s on the rule seat and 344.0 s on the late riding one. The deck is
+sized for Haru's `talkEvery` of 3; a deck that still overruns is canceled as the
+segment ends, and the rest of the segment is talk.
+
+Over seeds 1 to 8 on the first model, the lines left unspoken were 4 of the rule
+seat's 96 game lines (2 routine right calls, a bust and a cash-out) and 3 of the
+late riding seat's 114 (a right call, a push and a bust). All were dropped as
+`stale`, none as `superseded`, and none was refused. A sent line can still lose
+the floor to another line and expire, even a bust, which is always sent.
 
 **Data plane, both directions.** The browser opens
 `ws://127.0.0.1:3003/events` directly (loopback, not relayed: Next's App Router
@@ -582,7 +656,7 @@ two messages and one view frame type per game:
 | `context` | `type`, `key`, `text`                                                       | `key` is `state`, the one key the game has; sent after a move and coalesced to one per 3 s                                                                                                                                                                                                                                     |
 | `notify`  | `type`, `id`, `sentAt`, `urgency`, `ttlMs`, `text`, `affectHint?`, `speak?` | `id` 1 to 64 of `[A-Za-z0-9._:-]`, for correlation only; `sentAt` is the game's clock at emission (epoch ms); `urgency` is `low` / `normal` / `high`; `ttlMs` is an integer from 1,000 to 60,000; `affectHint` matches `^[a-z][a-z-]{0,23}$`; `speak`, when present, is `false` (face only, no line) and needs an `affectHint` |
 | `board`   | `type`, `rev`, `cols`, `rows`, `mines`, `cells`, `status`, `pending?`       | `cols` and `rows` 1 to 30; `cells` is `cols` x `rows` characters of `.` `F` `*` `0`-`8`, with every mine `F` on a won board; `status` is `playing`, `won`, `lost` or `canceled`; `pending` is a cell label on the board such as `D4`                                                                                           |
-| `hilo` | `type`, `rev`, `status`, `run`, `left`, `card`, `higher`, `lower`, `ifHigher`, `ifLower`, `rungs`, `banked`, `trail`, `pending?`, `drawn?`, `outcome?` | `rev` is a non-negative integer, the deck's revision (the game never lets it go down within a deck, though the parser does not check that); `status` is `playing`, `over` or `canceled`; `run` counts from 1; `left` is 0 to 51, and `higher` and `lower` (cards left above and below `card`) add up to at most `left`, the rest being pushes; `card`, `drawn` and each `trail` card are a rank of `23456789TJQKA` and a suit of `SHDC`; `ifHigher` and `ifLower` are 0 to 999,999,999, 0 when that side has no card; `rungs` holds at most 51 integers 0 to 999,999,999; `banked` is at most 51 x 999,999,999; `trail` holds at most 51 cards; `pending` is `higher` or `lower`; `outcome` is `correct`, `push`, `bust` or `banked`; `drawn` needs `pending` and an `outcome`, a call's outcome needs `drawn`, and `banked` has neither `pending` nor `drawn` |
+| `hilo` | `type`, `rev`, `status`, `run`, `left`, `calls`, `card`, `higher`, `lower`, `ifHigher`, `ifLower`, `rungs`, `banked`, `trail`, `pending?`, `drawn?`, `outcome?` | `rev` is a non-negative integer, the deck's revision (the game never lets it go down within a deck, though the parser does not check that); `status` is `playing`, `over` or `canceled`; `run` counts from 1; `left` is 0 to 51, and `higher` and `lower` (cards left above and below `card`) add up to at most `left`, the rest being pushes; `calls` is the calls still to make, 0 to `left`, since the deck plays 20 of its 52 cards; `card`, `drawn` and each `trail` card are a rank of `23456789TJQKA` and a suit of `SHDC`; `ifHigher` and `ifLower` are 0 to 999,999,999, 0 when that side has no card; `rungs` holds at most 51 integers 0 to 999,999,999; `banked` is at most 51 x 999,999,999; `trail` holds at most 51 cards; `pending` is `higher` or `lower`; `outcome` is `correct`, `push`, `bust` or `banked`; `drawn` needs `pending` and an `outcome`, a call's outcome needs `drawn`, and `banked` has neither `pending` nor `drawn` |
 
 A view frame (`board` or `hilo`) is not a `GameMessage`: it is sent on every
 change, and the last one again to a socket that connects mid-game, and the app
@@ -602,36 +676,39 @@ last task's end line, sends nothing.
 High-Low sends three kinds of `hilo` frame, and each can be drawn from itself
 alone:
 
-- **A turn frame** has no `outcome`: the face-up card, its odds, and the live
-  run's `rungs` and `trail`, with `pending` once the call is made.
+- **A turn frame** has no `outcome`: the face-up card, its odds, the calls left,
+  and the live run's `rungs` and `trail`, with `pending` once the call is made.
 - **A reveal frame** (`correct`, `push` or `bust`) is the call as it was made,
   plus what it settled. `card` is the card called against, never the one
-  turned, and `drawn` is the card turned. `run`, `trail`, `left`, `higher`,
-  `lower`, `ifHigher` and `ifLower` are what the call faced, and `pending` is
+  turned, and `drawn` is the card turned. `run`, `trail`, `left`, `calls`,
+  `higher`, `lower`, `ifHigher` and `ifLower` are what the call faced, and `pending` is
   the call. `rungs` is the settled run: with its new rung after a right call,
   unchanged after a push, and the lost run's rungs after a bust. `banked` is
   the total after it, which on the deck's last call includes a run banked as
   it stands; that frame's `status` is `over`.
-- **A banked frame** repeats the turn frame it follows, with
+- **A banked frame** repeats the turn frame it follows (its `calls` too), with
   `outcome: "banked"`, the banked run's `rungs` and the new `banked` total.
 
 After a reveal, the next turn frame shows the turned card as `card` with its own
 odds; after a cash-out it shows the same face-up card. After a bust or a
 cash-out it is the next `run` with no `rungs` and no `trail`. The panel reads
-each kind for what it is. Only a turn frame with `status: "playing"` is live:
+each kind for what it is, and shows the calls left ("14 calls left") beside the
+cards. Only a turn frame with `status: "playing"` is live:
 only there is a cash-out value offered (once the run has a rung), and `ifHigher`
 and `ifLower` shown as the next rung. On a reveal frame the odds are labelled as
-the ones the call faced, the cards left are `left - 1`, and `rungs` say what the
-run made or lost. A reveal, banked, `over` or `canceled` frame offers no
+the ones the call faced, the cards left are `left - 1` and the calls left
+`calls - 1`, and `rungs` say what the run made or lost. A reveal, banked, `over` or `canceled` frame offers no
 cash-out and shows no next rung.
 
-The show answers on the same socket with two frames, the only ones the game
-takes from it, so the game can wait for a line it asked for:
+The show answers on the same socket with three frames, the only ones the game
+takes from it, so the game can wait for a line it asked for and for a quiet
+floor:
 
 | Message | Fields                | Limits                                                                                                                                                                                          |
 | ------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `show`  | `type`, `running`     | `running` is a boolean: this page is running a show, or stopped. Sent when the page's Director starts or leaves `running`, and again on every reconnect while it runs                           |
 | `line`  | `type`, `id`, `state` | `id` is the id of the notify the line was made for, in the same form; `state` is `started` or `over`. Sent only while connected: a report over a dead socket has no one to tell, and is dropped |
+| `floor` | `type`, `busy`        | `busy` is a boolean: any line of the show, the game's or not, is in flight. Sent when the Director's line in flight appears or goes, and on a reconnect while busy; a show starts with a free floor |
 
 A show frame is at most 128 characters (`SHOW_MAX_FRAME_CHARS`). The owner
 rules:
@@ -639,9 +716,10 @@ rules:
 - The first socket that declared a running show is the owner.
 - The game records the owner with each spoken notify it sends and takes `line`
   reports for that notify from that socket only. A notify sent with no owner is
-  not followed.
+  not followed. Only the owner's `floor` reports count, and a game that waits
+  for a quiet floor reads the owner's last one.
 - When the owner reports `running: false` or its socket closes, its waits end at
-  once and its lines are forgotten. The next socket that declared a show owns
+  once, its lines are forgotten and its floor is free. The next socket that declared a show owns
   the lines sent from then on.
 - A page with no running show sends neither frame, so it neither creates nor
   ends a wait.
@@ -684,7 +762,8 @@ Director decides every line exactly as it did before.
 | `line-end`, any status: spoken, cut or failed                      | `line` `over`                                        |
 | `line-dropped` in the queue, `stale` or `superseded`               | `line` `over`                                        |
 | `decision` with `ignore`, any reason                               | `line` `over`                                        |
-| the snapshot status leaves `running` (the show ends or is stopped) | `show` `running: false`, which ends the page's waits |
+| the snapshot's `inFlight` appears or goes, whatever the line's source | `floor` `busy: true` or `false`, on change only |
+| the snapshot status leaves `running` (the show ends or is stopped) | `show` `running: false`, which ends the page's waits and frees its floor |
 
 **The deadline.** A notification expires at `sentAt + ttlMs`, never later than
 `now + ttlMs`. Past it, the adapter drops the message: no reflex, no line. The
@@ -731,7 +810,10 @@ game's style:
   or `expert`). Haru's is `HARU_PLAY_STYLE`.
 - `start high-low`, with a High-Low style: `digest` (at most 200 characters),
   `hesitationMs` (an integer from 2,000 to 3,000), `closeMargin` (0 to 0.3) and
-  `bigPot` (an integer of at least 100). Haru's is `HARU_HIGH_LOW_STYLE`.
+  `bigPot` (an integer of at least 100) and `talkEvery` (an integer of at least
+  1, 3 when omitted: how often a routine card gets a line, 1 being every card).
+  Haru's is `HARU_HIGH_LOW_STYLE`, with a `talkEvery` of 3; the deck's call
+  count is sized for that value.
 
 Both of Haru's styles are in `src/app/lib/character.ts`, and the game keeps no
 copy. A missing, second or malformed data part, or an unknown command, is
@@ -757,10 +839,7 @@ During a show on a game's plan, the show also starts the next task of that game
 itself, 17 s after the last one ends, while it is in the game's segment; High-Low
 starts one deck per segment, since a second could not finish in the 540 s. When
 the show leaves that segment, by its end or by Stop, it cancels the task
-running then. A deck cut off that way is a known limit: of seeds 1 to 200 played
-in Haru's style, 3 (seeds 40, 73 and 135, 1.5 %) do not finish within the
-segment.
-A task started from the panel outside the segment is not
+running then. A task started from the panel outside the segment is not
 canceled: it keeps running after Stop until it ends or you press **Cancel**.
 
 **A2A-shaped, not conformant.** The game follows the v1.0 shape for what it
@@ -811,10 +890,12 @@ game did) got 5 of 5 replies in the first person, and none named a cell the
 event did not name. The Minesweeper LLM player made one live call (the figures
 under Budget). Both predate the skill: the guess line then read "You had no
 safe cell", and the LLM player's prompt said a solver had proven it. A full
-live show on OpenAI, a full show with the game running against a real browser
-and voice, and floor-gated play in any live show have not been measured.
-High-Low has not been watched in a live show, and its LLM player has made no
-live call.
+live show on OpenAI and floor-gated play in any live show have not been
+measured. A live High-Low show (the game in a real browser, with voice) was
+watched, not measured, on 2026-12-05, before turn-taking: routine calls outran
+her lines, `high` lines cut them, the LLM player used all 8 calls and one
+warning of a negative timeout appeared. Turn-taking, the call count and the
+short lines have not been watched live.
 
 ## The chat route
 
@@ -939,7 +1020,9 @@ segment start). The Director starts every source on `start()` and stops each one
 once when the show ends.
 
 **The head and the body are split.** The talker, the cascade brain over
-Charivo's LLM manager, has no tools and writes only the line. The brain's
+Charivo's LLM manager, has no tools and writes only the line. Haru's persona
+asks for about one short spoken sentence, a dozen words or so, and a game event
+a few words up to one short sentence. The brain's
 `review` then asks `@charivo/avatar`'s classifier for the line's expression and
 motion with a second LLM call, and returns them with the voice style that goes
 with the expression: the face and the motion show as the line is sent to the
@@ -999,12 +1082,18 @@ reload.
 | Ending cue                        | -1 (lowest) | never                                                                                                                                              | no                                              |
 | Segment cue                       | 4           | never                                                                                                                                              | no                                              |
 | Super chat, or `high` agent event | 3           | empty; agent event past its own deadline or before the earliest permitted start (`expired`); queue full, not counting the agent's own lower-priority lines it drops (a repeat viewer or source is not limited) | chat never; agent at its deadline, at most 30 s |
-| Chat, or `normal` agent event     | 2           | empty; agent event past its own deadline; same viewer or source within 10 s; queue full                                                            | chat never; agent at its deadline, at most 30 s |
+| Chat, or `normal` agent event     | 2           | empty; agent event past its own deadline; same viewer within 10 s, or same source within the agent cooldown; queue full                            | chat never; agent at its deadline, at most 30 s |
 | `low` agent event                 | 1           | as `normal`                                                                                                                                        | at its deadline, at most 30 s                   |
 | Idle filler                       | 0           | anything is playing or waiting                                                                                                                     | n/a                                             |
 
 The queue holds at most five chats and three agent events. Equal priorities are
-spoken in arrival order. A super chat or `high` event interrupts idle filler, a
+spoken in arrival order. The agent cooldown is 10 s by default and 750 ms in
+the show (`SHOW_DIRECTOR_CONFIG`, set from `show-plan.ts`): each game paces its
+own lines, so the cooldown only stops a burst. It sits 250 ms under the least
+time High-Low leaves between two lines, 1 s, which is a call's result following
+a quickly finished announcement by the pending minimum alone (the Director times
+each event as its frame arrives, not as the game sends it); a routine call takes
+2.2 s. Minesweeper never sent inside 10 s, so its behavior is unchanged. A super chat or `high` event interrupts idle filler, a
 `high` agent event also a line about that agent's own earlier event (a boom or a win cuts
 the line about the guess before it), and only if 15 s have passed since the last
 interrupt; otherwise it waits in the queue, behind a viewer's chat or a cue. The
@@ -1048,7 +1137,13 @@ the request's `direction` entries before anything is shown or spoken
 verbatim (30 characters or more of it, ignoring case and spacing) makes
 `review` throw, so the turn ends `failed` at `generate`, the line is reported
 failed ("Reply withheld: it repeated a stage direction") and nothing is spoken.
-A paraphrase of a cue is still spoken and can only be counted afterwards.
+A paraphrase of a cue is still spoken and can only be counted afterwards. A
+reply that passes is then cut to 160 characters (`SPOKEN_REPLY_MAX_CHARS`), at a
+sentence end or else a word end, before it is classified, shown, spoken and
+stored, so a line stays near one short sentence even if the model runs on. The
+cap is here and not in the chat route, which also carries the classifier's JSON
+reply that a cap this low could cut open; the route keeps its own 1,190
+character cut above.
 
 **A realtime adapter** would satisfy the same port without touching the
 Director. `speak()` would send the prompt over the session and settle when the

@@ -35,7 +35,9 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   with a second call before the line is spoken, then picks the
   [speaking style](./tts.md#speaking-style) that goes with that face. A failed or
   slow classification does not stop the line, and a line about a game event
-  skips it for the game's own affect hint
+  skips it for the game's own affect hint. Her persona asks for about one short
+  sentence, and the speech review cuts a reply to 160 characters before it is
+  classified and spoken
 - A broadcast view for OBS to capture (press B): the game, chat, subtitle and
   character on one 16:9 picture without controls, over the same running show
 - Gaze by rule: `charivo.react({ gaze })` turns her to the chat she is reading,
@@ -46,9 +48,11 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   whose rule player calls on exact odds, with a model only on close calls and
   big pots. It feeds the show over a WebSocket (a reflex on the face, then a
   paced line, silent state context, and a view frame for the UI), hears back on
-  the same socket when each line about it starts and ends, and waits for her at
-  decisive moments (a guess's click, a big cascade, a decisive call's card, a
-  cash-out, a bust that loses a right call, the next task). It takes tasks
+  the same socket when each line about it starts and ends. Minesweeper waits
+  for her at decisive moments (a guess's click, a big cascade, the next task);
+  High-Low waits for each line she speaks about it, talks about a routine card
+  only every few cards (the style's `talkEvery`), turns no card while she is
+  speaking, and plays a fixed number of calls from its 52-card shuffle. It takes tasks
   over a hand-written, A2A-shaped JSON-RPC control plane, and the operator
   picks the game in the Director panel
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
