@@ -20,6 +20,11 @@ import type { GameNotifyMessage } from "./protocol.ts";
  * long line it may not cut, such as an answer to a viewer.
  */
 export const SPOKEN_TTL_MS = 20_000;
+/**
+ * The TTL of a line the game waits for. Below the 12 s the game waits for the
+ * show to start it, so a gated line starts in time or is never spoken.
+ */
+export const GATED_TTL_MS = 10_000;
 export const BIG_CASCADE_CELLS = 15;
 /** The near win fires when a move leaves this many safe cells or fewer. */
 export const NEAR_WIN_SAFE_CELLS = 3;
@@ -32,6 +37,8 @@ export type NotifyDraft = Omit<GameNotifyMessage, "type" | "id" | "sentAt">;
 
 export interface SalienceCandidate {
   score: number;
+  /** Set on a line the game waits for: before a guess's click or after a board's end. */
+  gate?: "move" | "end";
   draft: NotifyDraft;
 }
 
@@ -140,6 +147,24 @@ function spoken(
   return { score, draft };
 }
 
+/** The line that announces a guess before its click. It states no outcome. */
+export function guessIntent(cell: CellPos, move: MoveFacts): SalienceCandidate {
+  const text = guarded(
+    (withReason) =>
+      `You see no safe cell and will take ${guessPart(cell, move, withReason)}.`,
+  );
+  return {
+    score: SCORE_GUESS,
+    gate: "move",
+    draft: {
+      urgency: "high",
+      ttlMs: GATED_TTL_MS,
+      text,
+      affectHint: "nervous",
+    },
+  };
+}
+
 /** The candidate lines for one applied move, best first. Certain reveals and flags alone yield none. */
 export function rankMoments({
   events,
@@ -173,20 +198,35 @@ export function rankMoments({
       // board, which would otherwise announce the win before this line does.
       out.push(spoken(SCORE_WIN, "high", text, "happy"));
     } else if (event.type === "opened") {
+      // Fires on the one move that crosses the threshold; safe cells only
+      // ever go down, so it fires at most once a board.
+      const before = board.safeLeft + event.cascade;
+      const nearWin =
+        board.safeLeft >= 1 &&
+        board.safeLeft <= NEAR_WIN_SAFE_CELLS &&
+        before > NEAR_WIN_SAFE_CELLS;
+      const left = `only ${plural(board.safeLeft, "safe cell", "safe cells")} left`;
+      const bigCascade = event.cascade >= BIG_CASCADE_CELLS;
+      // A big cascade that also crosses the threshold is one line, so the game
+      // waits on a single announcement rather than two.
+      const merged = nearWin && bigCascade && move.kind !== "guess";
+
       if (move.kind === "opening") {
+        const start = `You started a new ${board.difficulty} board at ${label(event)}, opening ${plural(event.cascade, "cell", "cells")}`;
         out.push(
           spoken(
             SCORE_START,
             "low",
-            `You started a new ${board.difficulty} board at ${label(event)}, opening ${plural(event.cascade, "cell", "cells")}.`,
+            merged
+              ? `${start}, and you are close to winning: ${left}.`
+              : `${start}.`,
           ),
         );
       } else if (move.kind === "guess") {
         // One self-contained line per guess, so its cascade is told here.
-        const cascade =
-          event.cascade >= BIG_CASCADE_CELLS
-            ? `, and it opened ${event.cascade} cells`
-            : "";
+        const cascade = bigCascade
+          ? `, and it opened ${event.cascade} cells`
+          : "";
         // "Saw", never "had", as for the boom above.
         const text = guarded(
           (withReason) =>
@@ -200,29 +240,25 @@ export function rankMoments({
             "relieved",
           ),
         );
-      } else if (event.cascade >= BIG_CASCADE_CELLS) {
+      } else if (bigCascade) {
+        const cleared = `You opened ${label(event)} and it cleared ${event.cascade} cells at once`;
         out.push(
           spoken(
             SCORE_CASCADE + Math.min(event.cascade, 99) / 10,
             "low",
-            `You opened ${label(event)} and it cleared ${event.cascade} cells at once.`,
+            merged
+              ? `${cleared}, and you are close to winning: ${left}.`
+              : `${cleared}.`,
             "happy",
           ),
         );
       }
-      // Fires on the one move that crosses the threshold; safe cells only
-      // ever go down, so it fires at most once a board.
-      const before = board.safeLeft + event.cascade;
-      if (
-        board.safeLeft >= 1 &&
-        board.safeLeft <= NEAR_WIN_SAFE_CELLS &&
-        before > NEAR_WIN_SAFE_CELLS
-      ) {
+      if (nearWin && !merged) {
         out.push(
           spoken(
             SCORE_NEAR_WIN,
             "normal",
-            `You are close to winning: only ${plural(board.safeLeft, "safe cell", "safe cells")} left on this board.`,
+            `You are close to winning: ${left} on this board.`,
           ),
         );
       }
