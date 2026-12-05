@@ -43,8 +43,10 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   as the play style's skill, plus a model only on forced guesses) plays real
   boards while Haru narrates them. It feeds the show over a WebSocket (a reflex
   on the face, then a paced line, silent state context, and the board for the
-  UI) and takes board tasks over a hand-written, A2A-shaped JSON-RPC control
-  plane
+  UI), hears back on the same socket when each line about it starts and ends,
+  and waits for her at decisive moments (a guess's click, a big cascade, the
+  next board). It takes board tasks over a hand-written, A2A-shaped JSON-RPC
+  control plane
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,
@@ -73,12 +75,15 @@ game process --notify--> game source --> reflex on the face (body.react)
                                      \--> agent event --> Director --> line
 game process --context-> game source --> silent history (replace by key)
 game process --board---> board view in the UI (not the source, not the log)
+Director log --line start / end--> line reports --line / show--> game process
 operator (panel) or the show's Minesweeper segment
   --SendMessage / GetTask / CancelTask--> game process
 ```
 
 A `notify` shows its reflex even when the Director ignores the event, and a
-`context` never becomes a line. The control plane is A2A-shaped, not
+`context` never becomes a line. The line reports follow each notify through the
+Director's own log, and each wait they end is also bounded by a timeout. The
+control plane is A2A-shaped, not
 conformant: no streaming, and no SDK. See
 [Game Brain](https://github.com/zeikar/charivo/blob/main/examples/vtuber/README.md#game-brain)
 in the README for the protocol, the deadline rule and the reasons.

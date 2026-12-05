@@ -8,9 +8,10 @@ import type { GameTaskControllerState } from "./game-task-controller";
 import { MINESWEEPER_SEGMENT } from "./show-plan";
 
 /**
- * The wait after a board ends, and between Start attempts. Above the game
- * outbox's spoken gap (11 s) and its `high` gap (16 s), so a held win or boom
- * has been sent before the next board drops it.
+ * The wait after a board ends, and between Start attempts. The end line goes
+ * out with the final move, and the game holds the next board's opening for
+ * it; above the game outbox's spoken gap (11 s), so the next board's own
+ * opening line is not held behind it.
  */
 export const NEXT_BOARD_DELAY_MS = 17_000;
 

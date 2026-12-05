@@ -34,7 +34,7 @@ import type { Difficulty } from "./minesweeper/board.ts";
 import { createMatch } from "./match.ts";
 import type { Match, MatchResult, MatchSeat } from "./match.ts";
 import { createOutbox } from "./outbox.ts";
-import type { OutboxTiming } from "./outbox.ts";
+import type { LineState, OutboxTiming } from "./outbox.ts";
 import { parsePlayStyle } from "./play-style.ts";
 import type { PlayStyle } from "./play-style.ts";
 
@@ -53,6 +53,8 @@ export interface GameBrainOptions {
   /** Receives every serialized frame the outbox sends. */
   send: (raw: string) => void;
   timing?: Partial<OutboxTiming>;
+  /** The show that owns the line waits now, or null with no show; see the outbox's `listener`. */
+  listener?: () => unknown;
 }
 
 export interface GameBrain {
@@ -60,6 +62,10 @@ export interface GameBrain {
   agentCard(baseUrl: string): AgentCard;
   /** The last board frame sent, serialized, for a socket that connects later. */
   lastBoard(): string | null;
+  /** A show's report on one of the game's lines; see the outbox's `line`. */
+  line(id: string, state: LineState, from: unknown): void;
+  /** Ends every wait the owner holds, as when its show stops or its socket closes. */
+  release(owner: unknown): void;
   /** Stops the running board and every outbox timer. */
   close(): void;
 }
@@ -86,6 +92,7 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     now: options.now,
     newId: () => `${boardTaskId}:${++notifyCounter}`,
     timing: options.timing,
+    listener: options.listener,
   });
 
   function agentMessage(task: A2ATask, text: string): A2AMessage {
@@ -320,11 +327,19 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
       return outbox.lastBoard();
     },
 
+    line(id, state, from) {
+      outbox.line(id, state, from);
+    },
+
+    release(owner) {
+      outbox.release(owner);
+    },
+
     close() {
       running?.match.cancel();
       running = undefined;
-      // Also drops a held end-of-board line and its timer.
-      outbox.reset();
+      // Also ends the last end line's wait and clears every outbox timer.
+      outbox.close();
     },
   };
 }

@@ -182,12 +182,9 @@ describe("stepAutoplay", () => {
     expect(s.actions).toEqual([]);
   });
 
-  it("waits above both of the game outbox's notify gaps", () => {
+  it("waits above the game outbox's spoken gap", () => {
     expect(NEXT_BOARD_DELAY_MS).toBeGreaterThan(
       DEFAULT_OUTBOX_TIMING.spokenGapMs,
-    );
-    expect(NEXT_BOARD_DELAY_MS).toBeGreaterThan(
-      DEFAULT_OUTBOX_TIMING.highGapMs,
     );
   });
 });

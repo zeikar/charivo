@@ -20,7 +20,12 @@ import type { PlayStyle } from "./play-style";
 import { createRulePlayer, type MinesweeperPlayer } from "./player";
 import type { OutboxTiming } from "./outbox";
 import { parseGameFrame } from "./protocol";
-import type { GameBoardFrame, GameMessage } from "./protocol";
+import type {
+  GameBoardFrame,
+  GameMessage,
+  GameNotifyMessage,
+} from "./protocol";
+import { GATED_TTL_MS } from "./salience";
 
 const STYLE: PlayStyle = {
   digest: "Careful.",
@@ -32,11 +37,18 @@ const STYLE: PlayStyle = {
 };
 
 // Seeded beginner boards as the rule player plays them with STYLE (see
-// match.test.ts): a win whose line is still held at the end, and a boom.
+// match.test.ts): a win after three guesses, and a boom.
 const WIN = 27;
 const BOOM = 24;
 
 const WIN_LINE = /^That board is over: you won/;
+const END_LINE = /^That board is over: /;
+const ANNOUNCEMENT = /^You see no safe cell and will take /;
+
+// A show that has declared itself and owns the waits; it reports nothing
+// unless a test answers for it.
+const SHOW = { show: "running" };
+const OTHER = { show: "another" };
 
 /** Never decides; rejects once the match aborts it. */
 function stuckSeat(signals: AbortSignal[] = []): MatchSeat {
@@ -59,6 +71,7 @@ function setup(
     seeds?: number[];
     seats?: Array<(style: PlayStyle) => MatchSeat>;
     timing?: Partial<OutboxTiming>;
+    listener?: () => unknown;
   } = {},
 ) {
   let counter = 0;
@@ -68,6 +81,7 @@ function setup(
   const frames: Frame[] = [];
   const brain = createGameBrain({
     timing: options.timing,
+    listener: options.listener,
     now: () => Date.now(),
     newTaskId: () => `task-${++counter}`,
     newSeed: () => seeds.shift() ?? WIN,
@@ -148,7 +162,38 @@ const spokenTexts = (frames: Frame[]) =>
       : [],
   );
 
-/** Steps timer by timer until the board's final frame has been sent. */
+/** The gated notifies sent, in order: the lines the game waits for. */
+const gated = (frames: Frame[]): GameNotifyMessage[] =>
+  frames.flatMap((f) =>
+    f.kind === "message" &&
+    f.message.type === "notify" &&
+    f.message.speak !== false &&
+    f.message.ttlMs === GATED_TTL_MS
+      ? [f.message]
+      : [],
+  );
+/** The board frames sent after the notify with `id`. */
+const boardsAfter = (frames: Frame[], id: string) =>
+  boards(
+    frames.slice(
+      frames.findIndex(
+        (f) =>
+          f.kind === "message" &&
+          f.message.type === "notify" &&
+          f.message.id === id,
+      ) + 1,
+    ),
+  );
+
+/** Steps timer by timer until `check` holds. */
+async function stepUntil(check: () => boolean) {
+  for (let step = 0; step < 10_000; step += 1) {
+    if (check()) return;
+    await vi.advanceTimersToNextTimerAsync();
+  }
+  throw new Error("never reached");
+}
+
 /** Plays until a board after `frames[from]` ends. */
 async function playToEnd(frames: Frame[], from = 0) {
   for (let step = 0; step < 10_000; step += 1) {
@@ -325,36 +370,33 @@ describe("the end of a board", () => {
     expect(frames).toHaveLength(sent);
   });
 
-  it("drops the previous board's held end result when the next board starts", async () => {
-    // A win is urgent and sent at once unless another urgent line went out
-    // inside the urgent gap; a gap longer than the test holds it.
-    const rule = (style: PlayStyle): MatchSeat => ({
-      player: createRulePlayer(style),
-      usage: () => ({ llmCalls: 0, tokens: 0 }),
-    });
-    const { send, frames } = setup({
-      seeds: [BOOM, WIN, BOOM],
-      timing: { highGapMs: 3_600_000 },
-      seats: [rule, rule, () => stuckSeat()],
-    });
-    // The boom's urgent line closes the gap for the win on the next board.
+  it("sends each board's end line on its final move, whatever went out before it", async () => {
+    const { send, frames } = setup({ seeds: [BOOM, WIN] });
     send("start board beginner");
     await playToEnd(frames);
     const first = frames.length;
+    // The win follows the boom's line, and other lines, within every gap.
     send("start board beginner");
     await playToEnd(frames, first);
-    expect(boards(frames.slice(first)).at(-1)?.status).toBe("won");
-    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
 
-    expect(taskOf(send("start board beginner")).status.state).toBe(
-      "TASK_STATE_WORKING",
-    );
-    // Past every gap: without the drop, the held win would be sent here.
-    await vi.advanceTimersByTimeAsync(30_000);
-    const spoken = spokenTexts(frames);
-    expect(spoken.some((t) => WIN_LINE.test(t))).toBe(false);
-    // The new board's own opening line was held in its place and sent.
-    expect(spoken.at(-1)).toMatch(/^You started a new beginner board/);
+    for (const [from, to, line] of [
+      [0, first, /^That board is over: .*hit a mine\./],
+      [first, frames.length, WIN_LINE],
+    ] as const) {
+      // The final board frame, its state, then its end line, all in one tick.
+      const board = frames.slice(from, to);
+      const last = board.at(-1)!;
+      expect(last.kind === "message" && last.message.type === "notify").toBe(
+        true,
+      );
+      expect(spokenTexts([last])[0]).toMatch(line);
+      const ended = board.findLastIndex((f) => f.kind === "board");
+      expect(boards([board[ended]])[0].status).toMatch(/^(won|lost)$/);
+      expect(board.slice(ended + 1).map((f) => f.kind)).toEqual([
+        "message",
+        "message",
+      ]);
+    }
   });
 
   it("allows a new board after the previous one ended", async () => {
@@ -461,6 +503,136 @@ describe("cancel", () => {
         "TASK_STATE_CANCELED",
       ]),
     );
+  });
+});
+
+describe("the show's line reports", () => {
+  const ruleSeat = (style: PlayStyle): MatchSeat => ({
+    player: createRulePlayer(style),
+    usage: () => ({ llmCalls: 0, tokens: 0 }),
+  });
+
+  it("stops a board at its first wait while the listener is silent, and moves on with its report or its release", async () => {
+    const { brain, send, frames } = setup({
+      listener: () => SHOW,
+      timing: { lineStartMs: 60_000 },
+    });
+    send("start board beginner");
+    await stepUntil(() => gated(frames).length > 0);
+    const [first] = gated(frames);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(gated(frames)).toEqual([first]);
+    expect(boardsAfter(frames, first.id)).toEqual([]);
+
+    // Only the listener the line was sent under can end its wait.
+    brain.line(first.id, "over", OTHER);
+    brain.release(OTHER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boardsAfter(frames, first.id)).toEqual([]);
+
+    brain.line(first.id, "over", SHOW);
+    await stepUntil(() => gated(frames).length > 1);
+    const second = gated(frames)[1];
+    expect(boardsAfter(frames, first.id).length).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(boardsAfter(frames, second.id)).toEqual([]);
+
+    brain.release(SHOW);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boardsAfter(frames, second.id).length).toBeGreaterThan(0);
+  });
+
+  it("leaves no timer pending when closed during a wait", async () => {
+    const { brain, send, frames } = setup({
+      listener: () => SHOW,
+      timing: { lineStartMs: 60_000 },
+    });
+    send("start board beginner");
+    await stepUntil(() => gated(frames).length > 0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    brain.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("opens each next board only once the last board's end line is over, or the start bound after the end", async () => {
+    const { brain, send, frames } = setup({
+      seeds: [BOOM, WIN, WIN],
+      seats: [ruleSeat, ruleSeat, () => stuckSeat()],
+      listener: () => SHOW,
+    });
+    const lineStartMs = 12_000;
+    send("start board beginner");
+    await playToEnd(frames);
+    const boomEnd = gated(frames).at(-1)!;
+    expect(boomEnd.text).toMatch(/^That board is over: .*hit a mine\./);
+    expect(boomEnd.id).toMatch(/^task-1:/);
+    // Sent on the final move: the final board frame, its state, its end line.
+    expect(frames.slice(-3).map((f) => f.kind)).toEqual([
+      "board",
+      "message",
+      "message",
+    ]);
+    expect(frames.at(-1)).toEqual({ kind: "message", message: boomEnd });
+
+    // The show stays silent: the start bound after the end, whatever the
+    // SendMessage in between.
+    const second = frames.length;
+    const boomAt = Date.now();
+    send("start board beginner");
+    expect(boards(frames.slice(second))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(lineStartMs - 1);
+    expect(boards(frames.slice(second))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(boards(frames.slice(second))).toEqual([
+      expect.objectContaining({ status: "playing" }),
+    ]);
+    expect(Date.now() - boomAt).toBe(lineStartMs);
+
+    await playToEnd(frames, second);
+    const winEnd = gated(frames).at(-1)!;
+    expect(winEnd.text).toMatch(WIN_LINE);
+    expect(winEnd.id).toMatch(/^task-2:/);
+    expect(frames.at(-1)).toEqual({ kind: "message", message: winEnd });
+
+    // Reported over: the next board opens then, not before.
+    const third = frames.length;
+    send("start board beginner");
+    await vi.advanceTimersByTimeAsync(lineStartMs - 1);
+    expect(boards(frames.slice(third))).toEqual([]);
+    brain.line(winEnd.id, "over", SHOW);
+    expect(boards(frames.slice(third))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boards(frames.slice(third))).toEqual([
+      expect.objectContaining({ status: "playing" }),
+    ]);
+    expect(spokenTexts(frames.slice(third)).some((t) => END_LINE.test(t))).toBe(
+      false,
+    );
+  });
+
+  it("opens a new board inside its SendMessage after a cancel during the announcement's wait", async () => {
+    const { send, call, frames } = setup({
+      seeds: [WIN, WIN],
+      listener: () => SHOW,
+    });
+    const { id } = taskOf(send("start board beginner"));
+    await stepUntil(() => gated(frames).some((n) => ANNOUNCEMENT.test(n.text)));
+    const announcement = gated(frames).at(-1)!;
+    // Past the guess hold: only the announcement's wait holds the reveal.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(boardsAfter(frames, announcement.id)).toEqual([]);
+
+    call("CancelTask", { id });
+    const next = frames.length;
+    expect(taskOf(send("start board beginner")).status.state).toBe(
+      "TASK_STATE_WORKING",
+    );
+    expect(boards(frames.slice(next))[0]).toMatchObject({
+      status: "playing",
+    });
   });
 });
 

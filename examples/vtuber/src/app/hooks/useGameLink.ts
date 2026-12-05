@@ -16,6 +16,7 @@ import {
   type GameClient,
   type GameClientStatus,
 } from "../lib/game-client";
+import { createLineReports, type LineReports } from "../lib/line-reports";
 import { createGameTaskClient } from "../lib/game-task-client";
 import {
   createGameTaskController,
@@ -55,6 +56,8 @@ export interface GameActivityEntry {
 export interface GameBridge extends GameFeed {
   isConnected(): boolean;
   report(entry: GameSourceReport): void;
+  /** Tells the game how each of its notifies went, and when the show runs. */
+  lines: LineReports;
 }
 
 export interface GameLink {
@@ -104,6 +107,10 @@ export function useGameLink(): GameLink {
       };
       setActivity((current) => [next, ...current].slice(0, MAX_ACTIVITY));
     };
+    const lines = createLineReports({
+      line: (id, state) => clientRef.current?.sendLine(id, state),
+      show: (running) => clientRef.current?.setShow(running),
+    });
     const stableBridge: GameBridge = {
       subscribe(listener) {
         const listeners = listenersRef.current;
@@ -114,6 +121,7 @@ export function useGameLink(): GameLink {
       },
       isConnected: () => connectedRef.current,
       report: append,
+      lines,
     };
     return { bridge: stableBridge, appendActivity: append };
   });

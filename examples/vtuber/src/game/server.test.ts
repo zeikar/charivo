@@ -15,6 +15,7 @@ import type { PlayStyle } from "./play-style.ts";
 import { createRulePlayer } from "./player.ts";
 import type { MinesweeperPlayer } from "./player.ts";
 import { GAME_EVENTS_PATH, parseGameFrame } from "./protocol.ts";
+import { GATED_TTL_MS } from "./salience.ts";
 import { createGameServer } from "./server.ts";
 import type { GameServer } from "./server.ts";
 
@@ -39,7 +40,8 @@ const FAST: OutboxTiming = {
   guessHoldMaxMs: 1,
   pendingMinShowMs: 1,
   spokenGapMs: 1,
-  highGapMs: 1,
+  lineStartMs: 1,
+  lineSpeakMs: 1,
   reflexGapMs: 1,
   stateGapMs: 1,
 };
@@ -60,12 +62,21 @@ const stuckSeat = (): MatchSeat => {
   return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
 };
 
-async function start(createSeat: (style: PlayStyle) => MatchSeat = ruleSeat) {
+// A start bound no test outlives, so only a report ends a gated line's wait.
+const SILENT_SHOW_WAITS: Partial<OutboxTiming> = {
+  lineStartMs: 60_000,
+  lineSpeakMs: 60_000,
+};
+
+async function start(
+  createSeat: (style: PlayStyle) => MatchSeat = ruleSeat,
+  timing: Partial<OutboxTiming> = {},
+) {
   const server = createGameServer({
     port: 0,
     createSeat,
     newSeed: () => 27,
-    timing: FAST,
+    timing: { ...FAST, ...timing },
   });
   servers.push(server);
   const address = await server.listen();
@@ -132,6 +143,76 @@ function frameKind(raw: string): string {
   const parsed = parseGameFrame(raw);
   if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
   return "board" in parsed ? "board" : parsed.message.type;
+}
+
+/** The ids of the gated notifies received, in order: the lines the game waits for. */
+function gatedIds(frames: string[]): string[] {
+  return frames.flatMap((raw) => {
+    const parsed = parseGameFrame(raw);
+    if (!parsed.success || "board" in parsed) return [];
+    const message = parsed.message;
+    return message.type === "notify" &&
+      message.speak !== false &&
+      message.ttlMs === GATED_TTL_MS
+      ? [message.id]
+      : [];
+  });
+}
+
+/** How many board frames came after the notify with `id`. */
+function boardsAfter(frames: string[], id: string): number {
+  const at = frames.findIndex((raw) => raw.includes(`"id":"${id}"`));
+  return frames.slice(at + 1).filter((raw) => frameKind(raw) === "board")
+    .length;
+}
+
+const won = (frames: string[]) =>
+  frames.some((raw) => raw.includes('"status":"won"'));
+
+/** Resolves once the server has handled every frame sent before it, as it answers a ping in order. */
+function delivered(ws: WebSocket) {
+  return new Promise<void>((resolve) => {
+    ws.once("pong", () => resolve());
+    ws.ping();
+  });
+}
+
+async function report(ws: WebSocket, frame: object) {
+  ws.send(JSON.stringify(frame));
+  await delivered(ws);
+}
+
+/** A socket that declared a running show before any board. */
+async function connectShow(port: number) {
+  const client = connect(port);
+  await client.opened;
+  await report(client.ws, { type: "show", running: true });
+  return client;
+}
+
+/** The first gated notify's id, once it has arrived. */
+async function firstWait(frames: string[]): Promise<string> {
+  await until(() => gatedIds(frames).length > 0);
+  return gatedIds(frames)[0];
+}
+
+/** Whether the board is still held after the notify with `id`, given time to move. */
+async function stillHeld(frames: string[], id: string): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  return boardsAfter(frames, id) === 0;
+}
+
+/** Answers each gated notify `over` as it arrives, until the board is won. */
+async function answerUntilWon(client: ReturnType<typeof connect>) {
+  const answered = new Set<string>();
+  await until(() => {
+    for (const id of gatedIds(client.frames)) {
+      if (answered.has(id)) continue;
+      answered.add(id);
+      client.ws.send(JSON.stringify({ type: "line", id, state: "over" }));
+    }
+    return won(client.frames);
+  });
 }
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -270,6 +351,110 @@ describe("game server", () => {
     expect(client.frames.join("\n")).not.toContain(fakeKey);
     expect(JSON.stringify(task)).not.toContain(fakeKey);
     expect(logged.map(String).join("\n")).not.toContain(fakeKey);
+  });
+
+  describe("the show's line reports", () => {
+    it("holds the first announcement for a silent show until it answers, and ends once it answers each gated line", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      await startBoard(base);
+      const first = await firstWait(show.frames);
+      expect(
+        show.frames.find((raw) => raw.includes(`"id":"${first}"`)),
+      ).toContain("You see no safe cell and will take");
+      expect(await stillHeld(show.frames, first)).toBe(true);
+
+      await answerUntilWon(show);
+      expect(gatedIds(show.frames).length).toBeGreaterThan(1);
+    });
+
+    it("ignores line frames from a socket that declared no show", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      const other = connect(address.port);
+      await other.opened;
+      await startBoard(base);
+      const first = await firstWait(show.frames);
+
+      await report(other.ws, { type: "line", id: first, state: "over" });
+      expect(await stillHeld(show.frames, first)).toBe(true);
+      await report(show.ws, { type: "line", id: first, state: "over" });
+      await until(() => boardsAfter(show.frames, first) > 0);
+    });
+
+    it("lets a second show end none of the first one's waits", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      const second = await connectShow(address.port);
+      await startBoard(base);
+      const first = await firstWait(show.frames);
+
+      await report(second.ws, { type: "line", id: first, state: "over" });
+      await report(second.ws, { type: "show", running: false });
+      second.ws.close();
+      expect(await stillHeld(show.frames, first)).toBe(true);
+      await report(show.ws, { type: "line", id: first, state: "over" });
+      await until(() => boardsAfter(show.frames, first) > 0);
+    });
+
+    it("lets the board end once its owner closes", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      const watcher = connect(address.port);
+      await watcher.opened;
+      await startBoard(base);
+      const first = await firstWait(watcher.frames);
+      expect(await stillHeld(watcher.frames, first)).toBe(true);
+
+      show.ws.close();
+      await until(() => won(watcher.frames));
+    });
+
+    it("lets the board end once its owner reports the show stopped", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      // Declared twice, listed once: one stop releases it.
+      await report(show.ws, { type: "show", running: true });
+      await startBoard(base);
+      const first = await firstWait(show.frames);
+      expect(await stillHeld(show.frames, first)).toBe(true);
+
+      await report(show.ws, { type: "show", running: false });
+      await until(() => won(show.frames));
+    });
+
+    it("runs a board to its end without waiting for a socket that never declared a show", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const client = connect(address.port);
+      await client.opened;
+      await startBoard(base);
+      await until(() => won(client.frames));
+      expect(gatedIds(client.frames).length).toBeGreaterThan(1);
+    });
+
+    it("ignores an invalid frame, a binary frame and an unknown id, without logging", async () => {
+      const logged: unknown[] = [];
+      for (const method of ["log", "warn", "error"] as const) {
+        vi.spyOn(console, method).mockImplementation((...args) => {
+          logged.push(...args);
+        });
+      }
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      await startBoard(base);
+      const first = await firstWait(show.frames);
+
+      const over = { type: "line", id: first, state: "over" };
+      show.ws.send("{not json");
+      show.ws.send(JSON.stringify({ ...over, state: "done" }));
+      show.ws.send(Buffer.from(JSON.stringify(over)));
+      await report(show.ws, { ...over, id: "task:404" });
+      expect(await stillHeld(show.frames, first)).toBe(true);
+      expect(logged).toEqual([]);
+
+      await report(show.ws, over);
+      await until(() => boardsAfter(show.frames, first) > 0);
+    });
   });
 
   describe("refusals", () => {

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
-import type { WebSocket } from "ws";
+import type { RawData, WebSocket } from "ws";
 import { A2A_AGENT_CARD_PATH, A2A_RPC_PATH, A2A_VERSION } from "./a2a.ts";
 import { createGameBrain } from "./brain.ts";
 import type { MatchSeat } from "./match.ts";
@@ -15,6 +15,7 @@ import {
   GAME_ALLOWED_ORIGINS,
   GAME_EVENTS_PATH,
   GAME_HOST,
+  parseShowFrame,
 } from "./protocol.ts";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -46,13 +47,41 @@ export function createGameServer(options: GameServerOptions): GameServer {
     createSeat: options.createSeat,
     send: (raw) => broadcast(raw),
     timing: options.timing,
+    // The first show declared owns the line waits; a later one takes over
+    // only the lines sent once it is first.
+    listener: () => shows[0] ?? null,
   });
   const sockets = new Set<WebSocket>();
+  // The sockets that declared a running show, in the order they declared.
+  const shows: WebSocket[] = [];
   const wss = new WebSocketServer({
     noServer: true,
-    // Inbound frames are ignored, so a small cap is enough.
+    // The show's frames are a few dozen characters, so a small cap is enough.
     maxPayload: 1024,
   });
+
+  function stopShow(ws: WebSocket) {
+    const at = shows.indexOf(ws);
+    if (at === -1) return;
+    shows.splice(at, 1);
+    brain.release(ws);
+  }
+
+  // Anything that is not a valid show frame is dropped unlogged, so no page
+  // can fill the game's log.
+  function receive(ws: WebSocket, data: RawData, isBinary: boolean) {
+    if (isBinary) return;
+    const parsed = parseShowFrame(data.toString());
+    if (!parsed.success) return;
+    const { frame } = parsed;
+    if (frame.type === "line") {
+      brain.line(frame.id, frame.state, ws);
+    } else if (!frame.running) {
+      stopShow(ws);
+    } else if (!shows.includes(ws)) {
+      shows.push(ws);
+    }
+  }
 
   function corsHeaders(origin: string | undefined): Record<string, string> {
     const headers: Record<string, string> = { Vary: "Origin" };
@@ -187,10 +216,13 @@ export function createGameServer(options: GameServerOptions): GameServer {
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.add(ws);
-      ws.on("close", () => sockets.delete(ws));
+      ws.on("close", () => {
+        sockets.delete(ws);
+        stopShow(ws);
+      });
       ws.on("error", () => ws.terminate());
-      // Frames from the show are ignored.
-      ws.on("message", () => {});
+      // The show's declaration and its line reports.
+      ws.on("message", (data, isBinary) => receive(ws, data, isBinary));
       // The board as it stands, so a page that loads mid-board draws it.
       const board = brain.lastBoard();
       if (board !== null) ws.send(board);

@@ -13,6 +13,8 @@ import { certainMove, guessCandidates } from "./player.ts";
 import { GAME_MAX_TEXT_LENGTH, parseGameFrame } from "./protocol.ts";
 import {
   BIG_CASCADE_CELLS,
+  GATED_TTL_MS,
+  guessIntent,
   guessPendingDraft,
   rankMoments,
   SPOKEN_TTL_MS,
@@ -221,27 +223,43 @@ describe("rankMoments", () => {
     ).toHaveLength(1);
   });
 
-  it("uses high only for a boom or a win, and every spoken draft lives 20 s", () => {
-    const moments = [
-      moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
-      moment([opened(1), { type: "won" }], guess, {
-        status: "won",
-        safeLeft: 0,
-      }),
-      moment([opened(30)], guess),
-      moment([opened(1)], certain, { safeLeft: 3 }),
-      moment([opened(30)], certain),
-      moment([opened(30, 0, 0)], { ...certain, kind: "opening" }),
+  it("gates the end lines and a big cascade's line, which alone are high and live GATED_TTL_MS", () => {
+    const won = { status: "won", safeLeft: 0 } as const;
+    const cases: [Moment, (string | undefined)[]][] = [
+      [
+        moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
+        ["end"],
+      ],
+      [moment([opened(1), { type: "won" }], guess, won), ["end", undefined]],
+      // On the winning move the cascade's line is not the one waited for.
+      [moment([opened(30), { type: "won" }], guess, won), ["end", undefined]],
+      [moment([opened(30), { type: "won" }], certain, won), ["end", undefined]],
+      [moment([opened(30)], guess), ["move"]],
+      [moment([opened(30)], certain), ["move"]],
+      [moment([opened(30, 0, 0)], { ...certain, kind: "opening" }), ["move"]],
+      [moment([opened(30)], certain, { safeLeft: 2 }), ["move"]],
+      [moment([opened(30)], guess, { safeLeft: 2 }), ["move", undefined]],
+      [moment([opened(1)], guess), [undefined]],
+      [moment([opened(1)], certain, { safeLeft: 3 }), [undefined]],
+      [moment([opened(5, 0, 0)], { ...certain, kind: "opening" }), [undefined]],
     ];
-    const candidates = moments.flatMap(rankMoments);
-    expect(candidates).toHaveLength(7);
     expect(SPOKEN_TTL_MS).toBe(20_000);
-    for (const { draft } of candidates) {
-      expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
-      expect(draft.speak).toBeUndefined();
-      expect(draft.urgency === "high").toBe(
-        draft.text.startsWith("That board is over"),
-      );
+    for (const [m, gates] of cases) {
+      const candidates = rankMoments(m);
+      expect(candidates.map((c) => c.gate)).toEqual(gates);
+      for (const { gate, draft } of candidates) {
+        expect(draft.speak).toBeUndefined();
+        expect(gate === "end").toBe(
+          draft.text.startsWith("That board is over"),
+        );
+        if (gate === undefined) {
+          expect(draft.urgency).not.toBe("high");
+          expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
+        } else {
+          expect(draft.urgency).toBe("high");
+          expect(draft.ttlMs).toBe(GATED_TTL_MS);
+        }
+      }
     }
   });
 
@@ -268,8 +286,9 @@ describe("rankMoments", () => {
 
   it("tells one self-contained second-person story per guess", () => {
     const [result] = rankMoments(moment([opened(23)], guess));
+    expect(result.gate).toBe("move");
     expect(result.draft).toMatchObject({
-      urgency: "normal",
+      urgency: "high",
       affectHint: "relieved",
     });
     expect(result.draft.text).toBe(
@@ -288,6 +307,43 @@ describe("rankMoments", () => {
     expect(heuristic).toBe(
       "You saw no safe cell and took D4 over E4 (corners feel lucky): safe.",
     );
+  });
+
+  it("merges the near win into a big cascade's line, for a certain move and an opening", () => {
+    const cases: [BoardEvent, MoveFacts, string, number, string?][] = [
+      [
+        opened(30),
+        certain,
+        "You opened D4 and it cleared 30 cells at once, and you are close to winning: only 2 safe cells left.",
+        33,
+        "happy",
+      ],
+      [
+        opened(30, 0, 0),
+        { ...certain, kind: "opening" },
+        "You started a new beginner board at A1, opening 30 cells, and you are close to winning: only 2 safe cells left.",
+        10,
+      ],
+    ];
+    for (const [event, move, text, score, affectHint] of cases) {
+      const ranked = rankMoments(moment([event], move, { safeLeft: 2 }));
+      expect(ranked).toHaveLength(1);
+      expect(ranked[0].score).toBe(score);
+      expect(ranked[0].draft.text).toBe(text);
+      expect(ranked[0].gate).toBe("move");
+      expect(ranked[0].draft.urgency).toBe("high");
+      expect(ranked[0].draft.ttlMs).toBe(GATED_TTL_MS);
+      expect(ranked[0].draft.affectHint).toBe(affectHint);
+    }
+  });
+
+  it("leaves the near win alone below the cascade threshold", () => {
+    const ranked = rankMoments(
+      moment([opened(BIG_CASCADE_CELLS - 1)], certain, { safeLeft: 3 }),
+    );
+    expect(ranked.map((c) => c.draft.text)).toEqual([
+      "You are close to winning: only 3 safe cells left on this board.",
+    ]);
   });
 
   it("carries the reason only for an LLM pick", () => {
@@ -311,6 +367,47 @@ describe("guessPendingDraft", () => {
       text: "You see no safe cell and must guess.",
     });
     expect(notifyFrame(draft).success).toBe(true);
+  });
+});
+
+describe("guessIntent", () => {
+  const cell = { col: 3, row: 3 };
+
+  it("is the gated, spoken, second-person announcement of the cell and the alternative", () => {
+    const intent = guessIntent(cell, guess);
+    expect(GATED_TTL_MS).toBe(10_000);
+    expect(intent.gate).toBe("move");
+    expect(intent.draft).toEqual({
+      urgency: "high",
+      ttlMs: GATED_TTL_MS,
+      affectHint: "nervous",
+      text: "You see no safe cell and will take D4 over E4 on a coin flip (corners feel lucky).",
+    });
+    expect(notifyFrame(intent.draft).success).toBe(true);
+  });
+
+  it("states no outcome", () => {
+    const { text } = guessIntent(cell, guess).draft;
+    expect(text).not.toMatch(/\bhit\b|opened|: safe|boom/i);
+  });
+
+  it("words the odds only when the analysis is exact", () => {
+    const text = (move: Partial<MoveFacts>) =>
+      guessIntent(cell, { ...guess, ...move }).draft.text;
+    expect(text({ risk: 0.25 })).toContain(
+      "about a one in four chance of a mine",
+    );
+    expect(text({ risk: 0.25, exact: false })).toBe(
+      "You see no safe cell and will take D4 over E4 (corners feel lucky).",
+    );
+  });
+
+  it("carries the reason only for an LLM pick", () => {
+    const text = (by: MoveFacts["by"]) =>
+      guessIntent(cell, { ...guess, by }).draft.text;
+    expect(text("llm")).toContain("(corners feel lucky)");
+    expect(text("rule")).not.toContain("corners");
+    expect(text("fallback")).not.toContain("corners");
   });
 });
 
@@ -380,11 +477,21 @@ describe("text bounds", () => {
             { ...certain, kind: "opening" },
             intermediate,
           ),
+          moment([opened(200, at.col, at.row)], certain, {
+            ...intermediate,
+            safeLeft: 3,
+          }),
+          moment(
+            [opened(200, at.col, at.row)],
+            { ...certain, kind: "opening" },
+            { ...intermediate, safeLeft: 3 },
+          ),
         ];
+        drafts.push(guessIntent(at, move).draft);
         drafts.push(...moments.flatMap(rankMoments).map((c) => c.draft));
       }
     }
-    expect(drafts.length).toBeGreaterThan(40);
+    expect(drafts.length).toBeGreaterThan(60);
     for (const draft of drafts) {
       expect(notifyFrame(draft), draft.text).toMatchObject({ success: true });
     }
@@ -400,6 +507,38 @@ describe("text bounds", () => {
       const text = stateText({ ...board, ...intermediate, status }, moves);
       expect(contextFrame(text), text).toMatchObject({ success: true });
     }
+  });
+
+  it("keeps the merged cascade line within the cap in the longest case", () => {
+    const merged = (move: MoveFacts) =>
+      rankMoments(
+        moment([opened(200, longest.col, longest.row)], move, {
+          ...intermediate,
+          safeLeft: 3,
+        }),
+      );
+    for (const move of [certain, { ...certain, kind: "opening" as const }]) {
+      const ranked = merged(move);
+      expect(ranked).toHaveLength(1);
+      const { draft } = ranked[0];
+      expect(draft.text).toContain("200 cells");
+      expect(draft.text).toContain("only 3 safe cells left");
+      expect(notifyFrame(draft)).toMatchObject({ success: true });
+      expect([...draft.text].length).toBeLessThanOrEqual(GAME_MAX_TEXT_LENGTH);
+    }
+  });
+
+  it("drops the reason clause rather than lose an over-long announcement", () => {
+    const { draft } = guessIntent(longest, {
+      ...guess,
+      risk: 0.25,
+      alternative: { col: 14, row: 15 },
+      reason: "\u{1F3B2}".repeat(300),
+    });
+    expect(notifyFrame(draft)).toMatchObject({ success: true });
+    expect(draft.text).toBe(
+      "You see no safe cell and will take P16 over O16 with about a one in four chance of a mine.",
+    );
   });
 
   it("drops the reason clause rather than lose an over-long boom", () => {
@@ -427,7 +566,7 @@ describe("text bounds", () => {
 });
 
 describe("seeded boards end to end", () => {
-  it("fires the near win at most once, high only on a boom or a win, and every frame parses", () => {
+  it("fires the near win at most once, high only on a gated line, one end line, and every frame parses", () => {
     const outcomes = new Set<string>();
     for (let seed = 1; seed <= 24; seed++) {
       for (const difficulty of ["beginner", "intermediate"] as const) {
@@ -438,8 +577,10 @@ describe("seeded boards end to end", () => {
           candidates.filter((c) => c.draft.text.startsWith("You are close"))
             .length,
         ).toBeLessThanOrEqual(1);
-        const highs = candidates.filter((c) => c.draft.urgency === "high");
-        expect(highs.length).toBe(
+        for (const c of candidates) {
+          expect(c.draft.urgency === "high").toBe(c.gate !== undefined);
+        }
+        expect(candidates.filter((c) => c.gate === "end").length).toBe(
           status === "lost" || status === "won" ? 1 : 0,
         );
         for (const { draft } of candidates) {

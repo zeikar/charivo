@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { parseShowFrame } from "../../game/protocol";
 import { createGameClient, type GameSocket } from "./game-client";
 
 const URL = "ws://127.0.0.1:3003/events";
@@ -23,6 +24,7 @@ class FakeSocket implements GameSocket {
   onerror: GameSocket["onerror"] = null;
   onmessage: GameSocket["onmessage"] = null;
   close = vi.fn();
+  sent: string[] = [];
 
   constructor(readonly url: string) {
     FakeSocket.instances.push(this);
@@ -36,7 +38,11 @@ class FakeSocket implements GameSocket {
     this.onclose?.(new Event("close") as CloseEvent);
   }
 
-  send(data: unknown) {
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  receive(data: unknown) {
     this.onmessage?.({ data } as MessageEvent);
   }
 }
@@ -86,7 +92,7 @@ describe("createGameClient", () => {
     const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
-    socket(0).send(context);
+    socket(0).receive(context);
     expect(onMessage).toHaveBeenCalledWith({
       type: "context",
       key: "state",
@@ -100,8 +106,8 @@ describe("createGameClient", () => {
     const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
-    socket(0).send("{not json");
-    socket(0).send(new ArrayBuffer(4));
+    socket(0).receive("{not json");
+    socket(0).receive(new ArrayBuffer(4));
     expect(onRejected.mock.calls).toEqual([
       ["frame is not valid JSON"],
       ["frame is not text"],
@@ -114,12 +120,12 @@ describe("createGameClient", () => {
     const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
-    socket(0).send(JSON.stringify(board));
+    socket(0).receive(JSON.stringify(board));
     expect(onBoard.mock.calls).toEqual([[board]]);
     expect(onMessage).not.toHaveBeenCalled();
     expect(onRejected).not.toHaveBeenCalled();
 
-    socket(0).send(context);
+    socket(0).receive(context);
     expect(onMessage).toHaveBeenCalledTimes(1);
     expect(onBoard).toHaveBeenCalledTimes(1);
   });
@@ -128,7 +134,7 @@ describe("createGameClient", () => {
     const { client, onMessage, onBoard, onRejected } = setup();
     client.connect();
     socket(0).open();
-    socket(0).send(JSON.stringify({ ...board, cells: "1.F" }));
+    socket(0).receive(JSON.stringify({ ...board, cells: "1.F" }));
     expect(onRejected.mock.calls).toEqual([
       ["cells must be 4 characters of . F * 0-8"],
     ]);
@@ -224,7 +230,7 @@ describe("createGameClient", () => {
     socket(1).open();
     onStatus.mockClear();
 
-    socket(0).send(context);
+    socket(0).receive(context);
     socket(0).open();
     socket(0).drop();
     expect(onMessage).not.toHaveBeenCalled();
@@ -240,11 +246,80 @@ describe("createGameClient", () => {
     socket(1).open();
     onStatus.mockClear();
 
-    socket(0).send(context);
+    socket(0).receive(context);
     socket(0).drop();
     expect(onMessage).not.toHaveBeenCalled();
     expect(onStatus).not.toHaveBeenCalled();
-    socket(1).send(context);
+    socket(1).receive(context);
     expect(onMessage).toHaveBeenCalledTimes(1);
+  });
+
+  describe("reports to the game", () => {
+    function frames(index: number) {
+      return socket(index).sent.map((raw) => {
+        const result = parseShowFrame(raw);
+        if (!result.success) throw new Error(result.reason);
+        return result.frame;
+      });
+    }
+
+    it("sendLine sends one valid text frame while connected", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.sendLine("n1", "started");
+      expect(frames(0)).toEqual([{ type: "line", id: "n1", state: "started" }]);
+    });
+
+    it("sendLine sends nothing while off, connecting or disconnected", () => {
+      const { client } = setup();
+      client.sendLine("n1", "over");
+      client.connect();
+      client.sendLine("n1", "over");
+      socket(0).open();
+      socket(0).drop();
+      client.sendLine("n1", "over");
+      client.disconnect();
+      client.sendLine("n1", "over");
+      expect(socket(0).sent).toEqual([]);
+    });
+
+    it("setShow sends on a change while connected", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setShow(true);
+      client.setShow(false);
+      expect(frames(0)).toEqual([
+        { type: "show", running: true },
+        { type: "show", running: false },
+      ]);
+    });
+
+    it("declares a running show again on every open", () => {
+      const { client } = setup();
+      client.connect();
+      client.setShow(true);
+      expect(socket(0).sent).toEqual([]);
+      socket(0).open();
+      expect(frames(0)).toEqual([{ type: "show", running: true }]);
+      socket(0).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(1).open();
+      expect(frames(1)).toEqual([{ type: "show", running: true }]);
+    });
+
+    it("sends nothing on open while the show is not running", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setShow(false);
+      socket(0).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(1).open();
+      expect(socket(1).sent).toEqual([]);
+    });
   });
 });

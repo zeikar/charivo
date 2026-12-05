@@ -9,7 +9,11 @@ import type {
   ConversationBrain,
   BrainTurnResult,
 } from "@charivo/core";
-import type { ExternalShowEvent, ShowEventSource } from "../director";
+import type {
+  AgentEvent,
+  ExternalShowEvent,
+  ShowEventSource,
+} from "../director";
 import type {
   GameMessage,
   GameNotifyMessage,
@@ -45,6 +49,11 @@ export interface CharivoGameSourceOptions {
   report(entry: GameSourceReport): void;
   /** Hears the affect hint of each event it emits, with the event's text. */
   onHint?(text: string, hint: { affect: string; intensity: number }): void;
+  /**
+   * Hears each event it emits, just before the emit, with the notify's id.
+   * The Director logs this same object, so the line can be followed by it.
+   */
+  onEvent?(id: string, event: AgentEvent): void;
 }
 
 const GAME_EVENT_SOURCE = "game";
@@ -76,6 +85,7 @@ export function createCharivoGameSource({
   body,
   report,
   onHint,
+  onEvent,
 }: CharivoGameSourceOptions): ShowEventSource<ExternalShowEvent> {
   // The started run; a feed event or a settled write from any other run is
   // ignored, so nothing reacts, emits or reports after stop().
@@ -157,13 +167,16 @@ export function createCharivoGameSource({
         intensity: URGENCY_INTENSITY[message.urgency],
       });
     }
-    run.emit({
+    const event: AgentEvent = {
       kind: "agent",
       source: GAME_EVENT_SOURCE,
       text: message.text,
       priority: message.urgency,
       expiresAt,
-    });
+    };
+    // Before the emit, which the Director decides on synchronously.
+    onEvent?.(message.id, event);
+    run.emit(event);
   }
 
   function handle(event: GameFeedEvent, run: Run): void {

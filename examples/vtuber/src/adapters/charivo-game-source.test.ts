@@ -579,6 +579,48 @@ describe("the line a notify becomes", () => {
     ]);
   });
 
+  it("tells onEvent the notify's id and the very event it emits, before the emit", () => {
+    const stage = setup();
+    const order: unknown[] = [];
+    const source = createCharivoGameSource({
+      feed: stage.hand.feed,
+      brain: stage.brain,
+      body: stage.charivo,
+      report: () => {},
+      onEvent: (id, event) => order.push(["onEvent", id, event]),
+    });
+    source.start((event) => order.push(["emit", event]));
+
+    stage.hand.deliver(notify({ id: "task-1:7" }));
+
+    expect(order).toHaveLength(2);
+    const [[seen, id, tracked], [emitted, event]] = order as [
+      [string, string, AgentEvent],
+      [string, AgentEvent],
+    ];
+    expect([seen, id, emitted]).toEqual(["onEvent", "task-1:7", "emit"]);
+    expect(tracked).toBe(event);
+  });
+
+  it("does not call onEvent for a reaction-only notify, an expired one or a context", () => {
+    const stage = setup();
+    const onEvent = vi.fn();
+    const source = createCharivoGameSource({
+      feed: stage.hand.feed,
+      brain: stage.brain,
+      body: stage.charivo,
+      report: () => {},
+      onEvent,
+    });
+    source.start(() => {});
+
+    stage.hand.deliver(notify({ id: "face", speak: false }));
+    stage.hand.deliver(notify({ id: "late", sentAt: Date.now() - 10_000 }));
+    stage.hand.deliver(context("Level 1 beat 1 of 8"));
+
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
   it("does nothing before start() or after stop()", async () => {
     const stage = setup();
     const submit = vi.spyOn(stage.brain, "submit");

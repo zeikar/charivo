@@ -2,7 +2,11 @@
 // or a cancel. Each turn it observes the board, analyzes it once, asks the
 // player, checks the answer against the solver and applies it, then publishes
 // through the outbox, which also holds all of its timing. Kind and risk come
-// from the analysis here, never from the player.
+// from the analysis here, never from the player. Routine play never waits for
+// Haru's lines; the decisive moments do: a guess waits for the line she is
+// speaking before it begins and for its announcement before the click, a big
+// cascade for the line naming it, and the opening for the last board's end
+// line. The outbox owns each wait, and with no show every one ends at once.
 
 import { cellLabel, createBoard, DIFFICULTIES } from "./minesweeper/board.ts";
 import type {
@@ -24,6 +28,7 @@ import type {
 import type { GameBoardFrame } from "./protocol.ts";
 import {
   BIG_CASCADE_CELLS,
+  guessIntent,
   guessPendingDraft,
   rankMoments,
   stateText,
@@ -117,6 +122,9 @@ export function createMatch(options: MatchOptions): Match {
   // Bumped when the run stops, so a continuation from before cannot act.
   let runToken = 0;
   let phase: "idle" | "running" | "over" = "idle";
+  // False while the opening waits for the last board's end line: the screen
+  // still shows that board, which a cancel must not replace.
+  let moved = false;
   let startedAt = 0;
   let guesses = 0;
   const recent: RecentMove[] = [];
@@ -158,12 +166,19 @@ export function createMatch(options: MatchOptions): Match {
     return `${status}: ${state.safeTotal - state.safeLeft} of ${state.safeTotal} safe cells open, ${state.guesses} ${state.guesses === 1 ? "guess" : "guesses"}`;
   }
 
-  /** Applies a checked action and publishes it; returns the board's events. */
-  function play(action: BoardAction, move: MoveFacts): readonly BoardEvent[] {
+  /**
+   * Applies a checked action and publishes it; returns the board's events and
+   * the id of the gated line the outbox sent for them, or null.
+   */
+  function play(
+    action: BoardAction,
+    move: MoveFacts,
+  ): { events: readonly BoardEvent[]; id: string | null } {
     const result = board.apply(action);
     // Every action reaching here was checked against the analysis.
     if (!result.ok)
       throw new Error(`match applied an illegal move: ${result.reason}`);
+    moved = true;
     if (move.kind === "guess") guesses++;
     recent.push({ action, kind: move.kind });
     const view = board.view();
@@ -174,7 +189,9 @@ export function createMatch(options: MatchOptions): Match {
       boardFrame(view, view.status === "ready" ? "playing" : view.status),
     );
     outbox.state(stateText(state, recent));
-    outbox.offer(rankMoments({ events: result.events, move, board: state }));
+    const id = outbox.offer(
+      rankMoments({ events: result.events, move, board: state }),
+    );
     onProgress(progressLine(state));
     if (view.status === "won" || view.status === "lost") {
       phase = "over";
@@ -188,7 +205,7 @@ export function createMatch(options: MatchOptions): Match {
         playerTokens: usage.tokens,
       });
     }
-    return result.events;
+    return { events: result.events, id };
   }
 
   /** Whether `action` is a legal answer for this turn. */
@@ -260,6 +277,13 @@ export function createMatch(options: MatchOptions): Match {
   }
 
   async function run(token: number): Promise<void> {
+    // The last board's end line outlives it, so she finishes it before this
+    // board opens. Awaited only when pending: with none, the opening is applied
+    // in the turn of start().
+    if (outbox.endPending()) {
+      await outbox.ended(signal);
+      if (token !== runToken || signal.aborted) return;
+    }
     const { cols, rows } = DIFFICULTIES[difficulty];
     const opening: BoardAction =
       style.opening === "corner"
@@ -269,7 +293,7 @@ export function createMatch(options: MatchOptions): Match {
             col: Math.floor(cols / 2),
             row: Math.floor(rows / 2),
           };
-    let events = play(opening, {
+    let { events, id } = play(opening, {
       kind: "opening",
       risk: 0,
       by: "rule",
@@ -282,6 +306,7 @@ export function createMatch(options: MatchOptions): Match {
         (e) => e.type === "opened" && e.cascade >= BIG_CASCADE_CELLS,
       );
       let revision = board.view().revision;
+      if (big) await outbox.settled(id, signal);
       await outbox.wait(
         timing.moveCadenceMs + (big ? timing.cascadePauseMs : 0),
         signal,
@@ -306,29 +331,37 @@ export function createMatch(options: MatchOptions): Match {
           now() + timing.moveCadenceMs,
         );
         if (decision === null) return;
-        events = play(
+        ({ events, id } = play(
           decision.action,
           facts("certain", decision, analysis, view),
-        );
+        ));
         continue;
       }
 
-      // No certain move at this skill: a forced guess. The face reacts at once,
-      // the pending cell shows once the decision is in, and the reveal waits
-      // out the hold.
+      // No certain move at this skill: a forced guess. Its announcement is
+      // high and would cut the line she is speaking, so the turn waits for
+      // that line first. A line that starts after this point is not waited
+      // for: the announcement overtakes it like any high game line. Then the
+      // face reacts, the pending cell and the announcement go out once the
+      // decision is in, and the reveal waits out the hold and the announcement.
+      await outbox.quiet(signal);
+      if (!live(token, revision)) return;
       const guessStart = now();
       outbox.reflex(guessPendingDraft());
       const decision = await decide(token, obs, null, guessStart + holdMs);
       if (decision === null) return;
       const decidedAt = now();
+      const move = facts("guess", decision, analysis, view);
       outbox.board(boardFrame(view, "playing", decision.action));
+      const intent = outbox.offer([guessIntent(decision.action, move)]);
       const revealAt = Math.max(
         guessStart + holdMs,
         decidedAt + timing.pendingMinShowMs,
       );
       await outbox.wait(revealAt - now(), signal);
+      await outbox.settled(intent, signal);
       if (!live(token, revision)) return;
-      events = play(decision.action, facts("guess", decision, analysis, view));
+      ({ events, id } = play(decision.action, move));
     }
   }
 
@@ -351,6 +384,7 @@ export function createMatch(options: MatchOptions): Match {
       runToken++;
       controller.abort();
       outbox.reset();
+      if (!moved) return;
       outbox.board(boardFrame(board.view(), "canceled"));
       outbox.state(CANCELED_STATE_TEXT);
     },

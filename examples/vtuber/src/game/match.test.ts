@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cellLabel, type BoardObservation } from "./minesweeper/board.ts";
+import { HARU_PLAY_STYLE } from "../app/lib/character";
+import {
+  cellLabel,
+  type BoardObservation,
+  type Difficulty,
+} from "./minesweeper/board.ts";
 import { analyze } from "./minesweeper/solver.ts";
 import {
   CANCELED_STATE_TEXT,
@@ -7,7 +12,12 @@ import {
   type MatchResult,
   type MatchSeat,
 } from "./match.ts";
-import { createOutbox, type OutboxTiming } from "./outbox.ts";
+import {
+  createOutbox,
+  DEFAULT_OUTBOX_TIMING,
+  type LineState,
+  type OutboxTiming,
+} from "./outbox.ts";
 import type { PlayStyle } from "./play-style.ts";
 import {
   certainMove,
@@ -18,7 +28,7 @@ import {
 } from "./player.ts";
 import { parseGameFrame } from "./protocol.ts";
 import type { GameBoardFrame, GameMessage } from "./protocol.ts";
-import { rankMoments } from "./salience.ts";
+import { GATED_TTL_MS, rankMoments } from "./salience.ts";
 
 vi.mock("./minesweeper/solver.ts", async (importOriginal) => {
   const actual =
@@ -47,6 +57,22 @@ const BOOM = 24; // lost on the third guess
 // Flags off: the first turn after the opening has a proven mine, no safe
 // cell and two guesses within the margin.
 const FLAGS_OFF_FORCED_GUESS = 30;
+// Intermediate boards as the rule player plays them with Haru's style.
+// An 18-cell cascade at A11 that leaves two safe cells.
+const BIG_CASCADE_NEAR_WIN = 88;
+// A safe guess at K1, then a 25-cell cascade at P1 five moves later, while
+// the guess's result is still held by the spoken gap.
+const CASCADE_AFTER_SAFE_GUESS = 12;
+
+const { moveCadenceMs, cascadePauseMs, lineStartMs, lineSpeakMs } =
+  DEFAULT_OUTBOX_TIMING;
+const OPENING_LINE = /^You started a new/;
+const END_LINE = /^That board is over: /;
+const ANNOUNCEMENT = /^You see no safe cell and will take /;
+
+// The show the game follows, by identity.
+const SHOW = { name: "show" };
+const SHOWING = () => SHOW;
 
 type Frame = { at: number; raw: string } & (
   | { kind: "board"; board: GameBoardFrame }
@@ -63,20 +89,26 @@ function setup(options: {
   timing?: Partial<OutboxTiming>;
   outbox?: ReturnType<typeof createOutbox>;
   frames?: Frame[];
+  difficulty?: Difficulty;
+  listener?: () => unknown;
+  /** Sees each frame as it is sent, as the show would, and may answer it. */
+  onSend?: (frame: Frame, answer: Answer) => void;
 }) {
   const style = options.style ?? STYLE;
   const frames = options.frames ?? [];
+  const answer: Answer = (id, state) => outbox.line(id, state, SHOW);
   const outbox =
     options.outbox ??
     createOutbox({
       send: (raw) => {
         const result = parseGameFrame(raw);
         if (!result.success) throw new Error(`invalid frame: ${raw}`);
-        frames.push(
+        const frame: Frame =
           "board" in result
             ? { at: Date.now(), raw, kind: "board", board: result.board }
-            : { at: Date.now(), raw, kind: "message", message: result.message },
-        );
+            : { at: Date.now(), raw, kind: "message", message: result.message };
+        frames.push(frame);
+        options.onSend?.(frame, answer);
       },
       now: () => Date.now(),
       newId: (() => {
@@ -84,11 +116,12 @@ function setup(options: {
         return () => `n${++n}`;
       })(),
       timing: options.timing,
+      listener: options.listener,
     });
   const ends: { at: number; result: MatchResult; sent: number }[] = [];
   const progress: string[] = [];
   const match = createMatch({
-    difficulty: "beginner",
+    difficulty: options.difficulty ?? "beginner",
     seed: options.seed,
     style,
     seat: {
@@ -101,7 +134,28 @@ function setup(options: {
     onEnd: (result) =>
       ends.push({ at: Date.now(), result, sent: frames.length }),
   });
-  return { match, outbox, frames, ends, progress };
+  return { match, outbox, frames, ends, progress, answer };
+}
+
+/** The show's report on a sent notify. */
+type Answer = (id: string, state: LineState) => void;
+
+/** A show that ends each gated line as it arrives, except those matching `keep`. */
+const answering =
+  (keep?: RegExp) =>
+  (frame: Frame, answer: Answer): void => {
+    if (frame.kind !== "message" || frame.message.type !== "notify") return;
+    const { id, text, urgency, speak } = frame.message;
+    if (speak === false || urgency !== "high" || keep?.test(text)) return;
+    answer(id!, "over");
+  };
+
+/** Advances virtual time in steps until `done` holds. */
+async function advanceUntil(done: () => boolean) {
+  for (let ms = 0; !done(); ms += 100) {
+    if (ms > 600_000) throw new Error("advanceUntil: never happened");
+    await vi.advanceTimersByTimeAsync(100);
+  }
 }
 
 async function runToEnd(match: { start(): Promise<void> }) {
@@ -125,6 +179,34 @@ const isReflex = (f: Frame) =>
   f.message.type === "notify" &&
   f.message.speak === false;
 const moments = () => vi.mocked(rankMoments).mock.calls.map(([m]) => m);
+/** The index of the first spoken notify whose text matches, or -1. */
+const spokenAt = (frames: Frame[], text: RegExp) =>
+  frames.findIndex(
+    (f) =>
+      f.kind === "message" &&
+      f.message.type === "notify" &&
+      f.message.speak !== false &&
+      text.test(f.message.text),
+  );
+const notifyOf = (frame: Frame) =>
+  frame.kind === "message" && frame.message.type === "notify"
+    ? frame.message
+    : null;
+const notifyId = (frame: Frame) => notifyOf(frame)?.id ?? "";
+const notifyText = (frame: Frame) => notifyOf(frame)?.text ?? "";
+const boardTimes = (frames: Frame[], from = 0) =>
+  frames.flatMap((f) => (f.kind === "board" ? [f.at - from] : []));
+
+/** Only the canceled board and the canceled state went out. */
+function expectOnlyCanceled(after: Frame[]) {
+  expect(after).toHaveLength(2);
+  expect(after[0].kind === "board" && after[0].board.status).toBe("canceled");
+  expect(after[1].kind === "message" && after[1].message).toEqual({
+    type: "context",
+    key: "state",
+    text: CANCELED_STATE_TEXT,
+  });
+}
 
 /** The rule player's run on `seed`: the board frames a correct match sends. */
 async function baselineBoards(seed: number, style: PlayStyle = STYLE) {
@@ -256,7 +338,7 @@ describe("a board run", () => {
     const novice = setup({
       seed: WIN_NO_GUESS,
       style: { ...STYLE, skill: "novice" },
-      timing: { spokenGapMs: 0, highGapMs: 0 },
+      timing: { spokenGapMs: 0 },
     });
     await runToEnd(novice.match);
     expect(novice.ends[0].result.guesses).toBeGreaterThan(0);
@@ -370,23 +452,33 @@ describe("publishing", () => {
   it("sends a move's board and state frames before its notify", async () => {
     const { match, frames } = setup({
       seed: WIN_WITH_GUESSES,
-      timing: { spokenGapMs: 0, highGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
+      timing: { spokenGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
     });
     await runToEnd(match);
 
-    const spokenAt = frames.flatMap((f, i) =>
+    const sentAt = frames.flatMap((f, i) =>
       f.kind === "message" &&
       f.message.type === "notify" &&
       f.message.speak !== false
         ? [i]
         : [],
     );
+    const announced = sentAt.filter((i) =>
+      ANNOUNCEMENT.test(notifyText(frames[i])),
+    );
     // The opening, three guesses and the win at least.
-    expect(spokenAt.length).toBeGreaterThanOrEqual(5);
-    for (const i of spokenAt) {
+    expect(sentAt.length - announced.length).toBeGreaterThanOrEqual(5);
+    for (const i of sentAt) {
+      if (announced.includes(i)) continue;
       const [board, state] = [frames[i - 2], frames[i - 1]];
       expect(board.kind === "board" && board.board.pending).toBeUndefined();
       expect(state.kind === "message" && state.message.type).toBe("context");
+    }
+    // An announcement follows the pending cell it names.
+    expect(announced).toHaveLength(3);
+    for (const i of announced) {
+      const pending = frames[i - 1];
+      expect(pending.kind === "board" && pending.board.pending).toBeTruthy();
     }
   });
 });
@@ -689,8 +781,9 @@ describe("the end of a board", () => {
     });
     expect(boards(frames).at(-1)?.status).toBe("lost");
     expect(boards(frames).at(-1)?.cells).toContain("*");
-    const boom = spoken(frames).find((n) => n.message.urgency === "high");
-    expect(boom?.message.text).toMatch(/^That board is over: /);
+    const boom = spoken(frames).find((n) => END_LINE.test(n.message.text));
+    expect(boom?.message.urgency).toBe("high");
+    expect(boom?.at).toBe(end.at);
   });
 
   it("ends on the final move and sends the win's line with it, past the spoken gap", async () => {
@@ -714,5 +807,553 @@ describe("the end of a board", () => {
 
     expect(frames.length).toBe(sent);
     expect(ends.map((e) => e.result.outcome)).toEqual(["lost"]);
+  });
+});
+
+describe("the guess announcement", () => {
+  it("is sent with no show between the pending cell and the reveal, which still lands the hold after the reflex", async () => {
+    const { match, frames } = setup({ seed: WIN_WITH_GUESSES });
+    await runToEnd(match);
+
+    const reflexAt = frames.findIndex(isReflex);
+    const pendingAt = frames.findIndex(
+      (f, i) => i > reflexAt && f.kind === "board",
+    );
+    const pending = frames[pendingAt];
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    const announcement = frames[announcedAt];
+    const revealAt = frames.findIndex(
+      (f, i) => i > pendingAt && f.kind === "board",
+    );
+    const reveal = frames[revealAt];
+    expect(pending.kind === "board" && pending.board.pending).toBe("B4");
+    expect(announcedAt).toBeGreaterThan(pendingAt);
+    expect(announcedAt).toBeLessThan(revealAt);
+    expect(notifyOf(announcement)).toMatchObject({
+      urgency: "high",
+      ttlMs: GATED_TTL_MS,
+      affectHint: "nervous",
+    });
+    expect(notifyText(announcement)).toMatch(
+      /^You see no safe cell and will take B4 /,
+    );
+    expect(announcement.at).toBe(pending.at);
+    expect(reveal.at - frames[reflexAt].at).toBe(STYLE.hesitationMs);
+  });
+
+  it("leaves a seeded board's board frames on the timing they had with no show", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({ seed: WIN_WITH_GUESSES });
+    await runToEnd(match);
+
+    expect(boardTimes(frames, t0)).toEqual([
+      0, 1_200, 2_400, 4_900, 6_100, 8_600, 9_800, 12_300, 13_500, 14_700,
+      15_900, 19_100, 20_300, 21_500, 22_700, 23_900, 25_100, 28_300,
+    ]);
+  });
+
+  it("holds the reveal until the show reports the announcement over", async () => {
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(2_400);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    expect(frames[announcedAt].at - t0).toBe(2_400);
+
+    // Past the hold, and short of the announcement's start bound.
+    await vi.advanceTimersByTimeAsync(lineStartMs - 1);
+    expect(
+      frames.slice(announcedAt + 1).filter((f) => f.kind === "board"),
+    ).toEqual([]);
+    answer(notifyId(frames[announcedAt]), "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const reveal = frames.find(
+      (f, i) => i > announcedAt && f.kind === "board",
+    )!;
+    expect(reveal.kind === "board" && reveal.board.pending).toBeUndefined();
+    expect(reveal.at - t0).toBe(2_400 + lineStartMs - 1);
+
+    match.cancel();
+    await done;
+  });
+
+  it("after a started, holds the reveal past the start bound, to the speak bound at most", async () => {
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(3_400);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    answer(notifyId(frames[announcedAt]), "started");
+
+    const revealed = () =>
+      frames.some((f, i) => i > announcedAt && f.kind === "board");
+    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
+    expect(revealed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(revealed()).toBe(true);
+    expect(boardTimes(frames, t0).at(-1)).toBe(3_400 + lineSpeakMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it("with a show that never answers, reveals the start bound after each announcement, and the board still ends", async () => {
+    const { match, frames, ends } = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+    });
+    await runToEnd(match);
+
+    expect(ends.map((e) => e.result.outcome)).toEqual(["won"]);
+    const announced = frames.flatMap((f, i) =>
+      ANNOUNCEMENT.test(notifyText(f)) ? [i] : [],
+    );
+    expect(announced).toHaveLength(3);
+    for (const i of announced) {
+      const reveal = frames.find((f, j) => j > i && f.kind === "board")!;
+      expect(reveal.at - frames[i].at).toBe(lineStartMs);
+    }
+  });
+});
+
+describe("the line before a guess", () => {
+  // Seed 27 from the corner: the opening's routine line, one certain move
+  // at 1.2 s, then the first guess turn at 2.4 s.
+  async function openingLineStarted() {
+    const t0 = Date.now();
+    const run = setup({ seed: WIN_WITH_GUESSES, listener: SHOWING });
+    const done = run.match.start();
+    const opening = spoken(run.frames)[0].message;
+    expect(opening.text).toMatch(OPENING_LINE);
+    expect(opening.urgency).toBe("low");
+    run.answer(opening.id!, "started");
+    const guessBegun = () =>
+      run.frames.some(
+        (f) =>
+          isReflex(f) ||
+          (f.kind === "board" && f.board.pending !== undefined) ||
+          ANNOUNCEMENT.test(notifyText(f)),
+      );
+    return { ...run, t0, done, opening, guessBegun };
+  }
+
+  it("keeps the certain moves' cadence, and begins the guess turn once that line is over", async () => {
+    const { match, frames, answer, t0, done, opening, guessBegun } =
+      await openingLineStarted();
+    await vi.advanceTimersByTimeAsync(7_400);
+    expect(boardTimes(frames, t0)).toEqual([0, 1_200]);
+    expect(guessBegun()).toBe(false);
+
+    answer(opening.id!, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const reflexAt = frames.findIndex(isReflex);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    expect(frames[reflexAt].at - t0).toBe(7_400);
+    expect(frames[announcedAt - 1].kind === "board").toBe(true);
+    expect(frames[announcedAt - 1].at - t0).toBe(7_400);
+    expect(frames[announcedAt].at - t0).toBe(7_400);
+
+    match.cancel();
+    await done;
+  });
+
+  it("begins the guess turn the speak bound after the report when no over comes", async () => {
+    const { match, frames, t0, done, guessBegun } = await openingLineStarted();
+    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
+    expect(boardTimes(frames, t0)).toEqual([0, 1_200]);
+    expect(guessBegun()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(lineSpeakMs);
+    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(lineSpeakMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it("is not waited for when it was sent but not started as the turn begins", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    expect(spokenAt(frames, OPENING_LINE)).toBeGreaterThan(-1);
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(2_400);
+    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(2_400);
+
+    match.cancel();
+    await done;
+  });
+
+  it("is not waited for when it starts while the guess decision is out", async () => {
+    const t0 = Date.now();
+    const { player, calls } = gatedPlayer();
+    const { match, frames, answer } = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+      player,
+    });
+    const done = match.start();
+    const opening = spoken(frames)[0].message;
+    await vi.advanceTimersByTimeAsync(1_200);
+    calls[0].release(); // the certain move
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(calls).toHaveLength(2);
+    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(2_400);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    answer(opening.id!, "started");
+    const sent = frames.length;
+    calls[1].release();
+    await vi.advanceTimersByTimeAsync(0);
+    const [pending, announcement] = frames.slice(sent);
+    expect(pending.kind === "board" && pending.board.pending).toBeTruthy();
+    expect(pending.at - t0).toBe(3_400);
+    expect(ANNOUNCEMENT.test(notifyText(announcement))).toBe(true);
+    expect(announcement.at - t0).toBe(3_400);
+
+    match.cancel();
+    await done;
+  });
+});
+
+describe("a big cascade", () => {
+  const intermediate = {
+    difficulty: "intermediate" as const,
+    style: HARU_PLAY_STYLE,
+    listener: SHOWING,
+  };
+
+  it("holds the next move for its line, then the cadence and the cascade pause", async () => {
+    const named = /cleared 18 cells at once/;
+    const { match, frames, answer, ends } = setup({
+      seed: BIG_CASCADE_NEAR_WIN,
+      ...intermediate,
+      onSend: answering(named),
+    });
+    const done = match.start();
+    await advanceUntil(() => spokenAt(frames, named) > -1);
+    const lineAt = spokenAt(frames, named);
+    const line = frames[lineAt];
+    // One line names the cascade and the near win, sent with the move.
+    expect(notifyText(line)).toMatch(
+      /^You opened A11 .*only 2 safe cells left/,
+    );
+    expect(
+      spoken(frames).filter((n) => /close to winning/.test(n.message.text)),
+    ).toHaveLength(1);
+    expect(frames[lineAt - 2].kind === "board" && frames[lineAt - 2].at).toBe(
+      line.at,
+    );
+
+    await vi.advanceTimersByTimeAsync(line.at + 8_000 - Date.now());
+    expect(boardTimes(frames.slice(lineAt))).toEqual([]);
+    answer(notifyId(line), "over");
+    const answeredAt = Date.now();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + cascadePauseMs - 1);
+    expect(boardTimes(frames.slice(lineAt))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(boardTimes(frames.slice(lineAt), answeredAt)).toEqual([
+      moveCadenceMs + cascadePauseMs,
+    ]);
+
+    await vi.runAllTimersAsync();
+    await done;
+    expect(ends.map((e) => e.result.outcome)).toEqual(["won"]);
+  });
+
+  it("drops a guess's result still held by the spoken gap and sends its own line with the move", async () => {
+    const named = /cleared 25 cells at once/;
+    const result = /^You saw no safe cell and took K1 /;
+    const { match, frames, answer, ends } = setup({
+      seed: CASCADE_AFTER_SAFE_GUESS,
+      ...intermediate,
+      onSend: answering(named),
+    });
+    const done = match.start();
+    await advanceUntil(() => spokenAt(frames, named) > -1);
+    const lineAt = spokenAt(frames, named);
+    const line = frames[lineAt];
+    // The precondition: the safe guess's result was offered and is unsent.
+    const guess = moments().find((m) => m.move.kind === "guess")!;
+    expect(
+      guess.events.some(
+        (e) => e.type === "opened" && cellLabel(e.col, e.row) === "K1",
+      ),
+    ).toBe(true);
+    expect(spokenAt(frames, result)).toBe(-1);
+    expect(notifyText(line)).toMatch(/^You opened P1 /);
+    expect(frames[lineAt - 2].kind === "board" && frames[lineAt - 2].at).toBe(
+      line.at,
+    );
+
+    await vi.advanceTimersByTimeAsync(line.at + 5_000 - Date.now());
+    expect(boardTimes(frames.slice(lineAt))).toEqual([]);
+    answer(notifyId(line), "over");
+    const answeredAt = Date.now();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + cascadePauseMs);
+    expect(boardTimes(frames.slice(lineAt), answeredAt)).toEqual([
+      moveCadenceMs + cascadePauseMs,
+    ]);
+
+    await vi.runAllTimersAsync();
+    await done;
+    expect(ends.map((e) => e.result.outcome)).toEqual(["won"]);
+    expect(spokenAt(frames, result)).toBe(-1);
+  });
+
+  it.each([
+    ["unanswered", false],
+    ["being spoken", true],
+  ])(
+    "leaves certain moves undelayed while a safe result's line is %s",
+    async (_, speaking) => {
+      const t0 = Date.now();
+      const baseline = setup({
+        seed: BIG_CASCADE_NEAR_WIN,
+        difficulty: "intermediate",
+        style: HARU_PLAY_STYLE,
+      });
+      await runToEnd(baseline.match);
+      const expected = boardTimes(baseline.frames, t0);
+
+      const t1 = Date.now();
+      const gated = answering();
+      const { match, frames } = setup({
+        seed: BIG_CASCADE_NEAR_WIN,
+        ...intermediate,
+        onSend: (frame, answer) => {
+          gated(frame, answer);
+          const notify = notifyOf(frame);
+          if (
+            speaking &&
+            notify &&
+            notify.speak !== false &&
+            notify.urgency !== "high"
+          ) {
+            answer(notify.id!, "started");
+          }
+        },
+      });
+      await runToEnd(match);
+
+      // The precondition: a safe result's line, followed by certain moves.
+      const resultAt = spokenAt(
+        frames,
+        /^You saw no safe cell and took .*: safe\.$/,
+      );
+      expect(resultAt).toBeGreaterThan(-1);
+      expect(boardTimes(frames.slice(resultAt)).length).toBeGreaterThan(1);
+      expect(boardTimes(frames, t1)).toEqual(expected);
+    },
+  );
+});
+
+/** A board run to its end on a show that leaves the end line unanswered. */
+async function endedBoard() {
+  const frames: Frame[] = [];
+  const first = setup({
+    seed: WIN_NO_GUESS,
+    listener: SHOWING,
+    frames,
+    onSend: answering(END_LINE),
+  });
+  const done = first.match.start();
+  await advanceUntil(() => first.ends.length > 0);
+  await done;
+  expect(first.outbox.endPending()).toBe(true);
+  const endLine = frames[spokenAt(frames, END_LINE)];
+  const next = (seed = WIN_WITH_GUESSES) =>
+    setup({ seed, outbox: first.outbox, frames });
+  return { frames, answer: first.answer, endId: notifyId(endLine), next };
+}
+
+describe("the opening", () => {
+  it("waits for the last board's end line before the first board frame", async () => {
+    const { frames, answer, endId, next } = await endedBoard();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(frames.length).toBe(sent);
+
+    answer(endId, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const first = frames[sent];
+    expect(first.kind === "board" && first.board.rev).toBe(1);
+    expect(first.at).toBe(Date.now());
+
+    second.match.cancel();
+    await done;
+  });
+
+  it("is applied in the turn of start() with no end line pending", async () => {
+    const frames: Frame[] = [];
+    const first = setup({
+      seed: WIN_NO_GUESS,
+      listener: SHOWING,
+      frames,
+      onSend: answering(),
+    });
+    await runToEnd(first.match);
+    expect(first.outbox.endPending()).toBe(false);
+
+    const second = setup({
+      seed: WIN_WITH_GUESSES,
+      outbox: first.outbox,
+      frames,
+    });
+    const sent = frames.length;
+    const done = second.match.start();
+    expect(frames[sent].kind === "board" && frames[sent].board.rev).toBe(1);
+
+    second.match.cancel();
+    await done;
+  });
+
+  it("of a replacement board still waits for an earlier board's end line", async () => {
+    const { frames, answer, endId, next } = await endedBoard();
+    const canceled = next();
+    const canceledDone = canceled.match.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    canceled.match.cancel();
+
+    const replacement = next(BOOM);
+    const sent = frames.length;
+    const done = replacement.match.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(boardTimes(frames.slice(sent))).toEqual([]);
+    answer(endId, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = boards(frames.slice(sent));
+    expect(opened.map((b) => b.rev)).toEqual([1]);
+    expect(boardTimes(frames.slice(sent))).toEqual([Date.now()]);
+
+    replacement.match.cancel();
+    await Promise.all([canceledDone, done]);
+  });
+
+  it("of a replacement board is applied at once with no end line pending", async () => {
+    const frames: Frame[] = [];
+    const first = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+      frames,
+    });
+    const firstDone = first.match.start();
+    await vi.advanceTimersByTimeAsync(3_400); // in the announcement's wait
+    first.match.cancel();
+
+    const second = setup({ seed: WIN_NO_GUESS, outbox: first.outbox, frames });
+    const sent = frames.length;
+    const done = second.match.start();
+    expect(frames[sent].kind === "board" && frames[sent].board.rev).toBe(1);
+    expect(frames[sent].at).toBe(Date.now());
+
+    second.match.cancel();
+    await Promise.all([firstDone, done]);
+  });
+});
+
+describe("a cancel during a wait", () => {
+  async function expectCanceledRun(
+    run: { match: { cancel(): void }; frames: Frame[]; ends: unknown[] },
+    done: Promise<void>,
+  ) {
+    const before = run.frames.length;
+    run.match.cancel();
+    await vi.runAllTimersAsync();
+    await done;
+    expectOnlyCanceled(run.frames.slice(before));
+    expect(run.ends).toEqual([]);
+  }
+
+  /** No move yet: the finished board stays on screen, so nothing is sent. */
+  async function expectSilentCancel(
+    run: { match: { cancel(): void }; frames: Frame[]; ends: unknown[] },
+    done: Promise<void>,
+  ) {
+    const before = run.frames.length;
+    run.match.cancel();
+    await vi.runAllTimersAsync();
+    await done;
+    expect(run.frames.slice(before)).toEqual([]);
+    expect(run.ends).toEqual([]);
+  }
+
+  it("for the last board's end line", async () => {
+    const { frames, next } = await endedBoard();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(frames.length).toBe(sent);
+    await expectSilentCancel(second, done);
+  });
+
+  it("for the line she is speaking before a guess", async () => {
+    const run = setup({ seed: WIN_WITH_GUESSES, listener: SHOWING });
+    const done = run.match.start();
+    run.answer(
+      notifyId(run.frames[spokenAt(run.frames, OPENING_LINE)]),
+      "started",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.frames.some(isReflex)).toBe(false);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the guess announcement", async () => {
+    const run = setup({ seed: WIN_WITH_GUESSES, listener: SHOWING });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(2_400 + 5_000);
+    expect(spokenAt(run.frames, ANNOUNCEMENT)).toBeGreaterThan(-1);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for a big cascade's line", async () => {
+    const named = /cleared \d+ cells at once/;
+    const run = setup({
+      seed: WIN_WITH_GUESSES,
+      listener: SHOWING,
+      onSend: answering(named),
+    });
+    const done = run.match.start();
+    await advanceUntil(() => spokenAt(run.frames, named) > -1);
+    const lineAt = spokenAt(run.frames, named);
+    // Past the cadence and the cascade pause, so this is the line's wait.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(boardTimes(run.frames.slice(lineAt))).toEqual([]);
+    await expectCanceledRun(run, done);
+  });
+
+  it("right after a report that ends the opening's wait", async () => {
+    const { frames, answer, endId, next } = await endedBoard();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(frames.length).toBe(sent);
+    answer(endId, "over");
+    await expectSilentCancel(second, done);
+  });
+
+  it("right after a report that ends the wait before a guess", async () => {
+    const run = setup({ seed: WIN_WITH_GUESSES, listener: SHOWING });
+    const done = run.match.start();
+    const openingId = notifyId(run.frames[spokenAt(run.frames, OPENING_LINE)]);
+    run.answer(openingId, "started");
+    await vi.advanceTimersByTimeAsync(5_000);
+    run.answer(openingId, "over");
+    await expectCanceledRun(run, done);
+    expect(run.frames.some(isReflex)).toBe(false);
+    expect(spokenAt(run.frames, ANNOUNCEMENT)).toBe(-1);
   });
 });

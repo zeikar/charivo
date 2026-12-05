@@ -1,8 +1,15 @@
 // The browser end of the game's data plane: one WebSocket to the game process
 // that retries every 3 s until disconnect(). Each frame is validated here, so
-// only parsed messages leave this module.
+// only parsed messages leave this module. The show's reports go the other way:
+// a line's fate on the live socket, and whether the show runs, which is
+// declared again on every open so a reconnected game learns it.
 import { parseGameFrame } from "../../game/protocol";
-import type { GameBoardFrame, GameMessage } from "../../game/protocol";
+import type {
+  GameBoardFrame,
+  GameLineFrame,
+  GameMessage,
+  GameShowFrame,
+} from "../../game/protocol";
 
 /**
  * `connecting` is the first attempt after connect(); once a socket closes the
@@ -20,6 +27,7 @@ export interface GameSocket {
   onclose: ((event: CloseEvent) => void) | null;
   onerror: ((event: Event) => void) | null;
   onmessage: ((event: MessageEvent) => void) | null;
+  send(data: string): void;
   close(): void;
 }
 
@@ -36,6 +44,10 @@ export interface GameClientOptions {
 export interface GameClient {
   connect(): void;
   disconnect(): void;
+  /** Dropped unless connected: a line over a dead socket has no one to tell. */
+  sendLine(id: string, state: GameLineFrame["state"]): void;
+  /** Remembered, and sent now if connected and again on every later open. */
+  setShow(running: boolean): void;
 }
 
 const RECONNECT_MS = 3_000;
@@ -51,6 +63,7 @@ export function createGameClient({
   let status: GameClientStatus = "off";
   // The live socket; events from any other socket are ignored.
   let current: GameSocket | null = null;
+  let showRunning = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
   function setStatus(next: GameClientStatus) {
@@ -59,12 +72,18 @@ export function createGameClient({
     onStatus(next);
   }
 
+  function sendFrame(frame: GameLineFrame | GameShowFrame) {
+    if (status === "connected") current?.send(JSON.stringify(frame));
+  }
+
   function open() {
     reconnectTimer = undefined;
     const socket = new WebSocketImpl(url);
     current = socket;
     socket.onopen = () => {
-      if (current === socket) setStatus("connected");
+      if (current !== socket) return;
+      setStatus("connected");
+      if (showRunning) sendFrame({ type: "show", running: true });
     };
     socket.onmessage = (event) => {
       if (current !== socket) return;
@@ -96,6 +115,14 @@ export function createGameClient({
       if (status !== "off") return;
       setStatus("connecting");
       open();
+    },
+    sendLine(id, state) {
+      sendFrame({ type: "line", id, state });
+    },
+    setShow(running) {
+      if (showRunning === running) return;
+      showRunning = running;
+      sendFrame({ type: "show", running });
     },
     disconnect() {
       clearTimeout(reconnectTimer);
