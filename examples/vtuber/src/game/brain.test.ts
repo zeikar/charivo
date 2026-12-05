@@ -104,9 +104,12 @@ function setup(
     send: (raw) => {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
+      if ("view" in parsed && parsed.view.type !== "board") {
+        throw new Error(`unexpected view frame: ${raw}`);
+      }
       frames.push(
-        "board" in parsed
-          ? { kind: "board", board: parsed.board }
+        "view" in parsed
+          ? { kind: "board", board: parsed.view }
           : { kind: "message", message: parsed.message },
       );
     },
@@ -709,17 +712,17 @@ describe("the show's line reports", () => {
   });
 });
 
-describe("lastBoard", () => {
+describe("lastView", () => {
   it("is null before any board and the last board frame after", async () => {
     const { brain, send, frames } = setup();
-    expect(brain.lastBoard()).toBeNull();
+    expect(brain.lastView()).toBeNull();
     send("start board beginner");
     await vi.advanceTimersByTimeAsync(5_000);
-    const last = brain.lastBoard();
+    const last = brain.lastView();
     expect(last).not.toBeNull();
     expect(parseGameFrame(last!)).toEqual({
       success: true,
-      board: boards(frames).at(-1),
+      view: boards(frames).at(-1),
     });
   });
 });

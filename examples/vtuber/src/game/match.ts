@@ -185,7 +185,7 @@ export function createMatch(options: MatchOptions): Match {
     const state = boardState(view);
     // Board, then state, then the line, so a line never starts against the
     // previous move's context.
-    outbox.board(
+    outbox.view(
       boardFrame(view, view.status === "ready" ? "playing" : view.status),
     );
     outbox.state(stateText(state, recent));
@@ -352,7 +352,7 @@ export function createMatch(options: MatchOptions): Match {
       if (decision === null) return;
       const decidedAt = now();
       const move = facts("guess", decision, analysis, view);
-      outbox.board(boardFrame(view, "playing", decision.action));
+      outbox.view(boardFrame(view, "playing", decision.action));
       const intent = outbox.offer([guessIntent(decision.action, move)]);
       const revealAt = Math.max(
         guessStart + holdMs,
@@ -385,7 +385,7 @@ export function createMatch(options: MatchOptions): Match {
       controller.abort();
       outbox.reset();
       if (!moved) return;
-      outbox.board(boardFrame(board.view(), "canceled"));
+      outbox.view(boardFrame(board.view(), "canceled"));
       outbox.state(CANCELED_STATE_TEXT);
     },
   };

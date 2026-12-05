@@ -222,9 +222,9 @@ export function createGameServer(options: GameServerOptions): GameServer {
       ws.on("error", () => ws.terminate());
       // The show's declaration and its line reports.
       ws.on("message", (data, isBinary) => receive(ws, data, isBinary));
-      // The board as it stands, so a page that loads mid-board draws it.
-      const board = brain.lastBoard();
-      if (board !== null) ws.send(board);
+      // The view as it stands, so a page that loads mid-game draws it.
+      const view = brain.lastView();
+      if (view !== null) ws.send(view);
     });
   });
 

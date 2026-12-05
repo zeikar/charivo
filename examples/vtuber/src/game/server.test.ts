@@ -143,14 +143,14 @@ async function taskOf(response: Response) {
 function frameKind(raw: string): string {
   const parsed = parseGameFrame(raw);
   if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
-  return "board" in parsed ? "board" : parsed.message.type;
+  return "view" in parsed ? "board" : parsed.message.type;
 }
 
 /** The ids of the gated notifies received, in order: the lines the game waits for. */
 function gatedIds(frames: string[]): string[] {
   return frames.flatMap((raw) => {
     const parsed = parseGameFrame(raw);
-    if (!parsed.success || "board" in parsed) return [];
+    if (!parsed.success || "view" in parsed) return [];
     const message = parsed.message;
     return message.type === "notify" &&
       message.speak !== false &&
@@ -291,7 +291,7 @@ describe("game server", () => {
     const first = parseGameFrame(client.frames[0] ?? "");
     expect(first).toMatchObject({
       success: true,
-      board: { type: "board", status: "playing" },
+      view: { type: "board", status: "playing" },
     });
   });
 
@@ -314,7 +314,7 @@ describe("game server", () => {
     expect(after).toEqual([
       {
         success: true,
-        board: expect.objectContaining({ status: "canceled" }),
+        view: expect.objectContaining({ status: "canceled" }),
       },
       {
         success: true,

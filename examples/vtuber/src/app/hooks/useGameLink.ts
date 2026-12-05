@@ -9,7 +9,7 @@ import type {
 } from "../../adapters/charivo-game-source";
 import type { Difficulty } from "../../game/minesweeper/board";
 import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
-import type { GameBoardFrame, GameMessage } from "../../game/protocol";
+import type { GameMessage, GameViewFrame } from "../../game/protocol";
 import { HARU_PLAY_STYLE } from "../lib/character";
 import {
   createGameClient,
@@ -65,8 +65,8 @@ export interface GameLink {
   setEnabled(enabled: boolean): void;
   status: GameClientStatus;
   task: GameTaskControllerState;
-  /** The latest board while connected; it bypasses the feed and the activity. */
-  board: GameBoardFrame | null;
+  /** The latest view frame while connected; it bypasses the feed and the activity. */
+  view: GameViewFrame | null;
   /** Newest first, capped. */
   activity: GameActivityEntry[];
   /** The difficulty the next Start board uses. */
@@ -82,7 +82,7 @@ export function useGameLink(): GameLink {
   const [enabled, setEnabledState] = useState(false);
   const [status, setStatus] = useState<GameClientStatus>("off");
   const [task, setTask] = useState<GameTaskControllerState>(INITIAL_TASK_STATE);
-  const [board, setBoard] = useState<GameBoardFrame | null>(null);
+  const [view, setView] = useState<GameViewFrame | null>(null);
   const [difficulty, setDifficulty] = useState<Difficulty>("intermediate");
   const [activity, setActivity] = useState<GameActivityEntry[]>([]);
 
@@ -145,7 +145,7 @@ export function useGameLink(): GameLink {
         connectedRef.current = next === "connected";
         setStatus(next);
         controller.setConnected(next === "connected");
-        if (next !== "connected") setBoard(null);
+        if (next !== "connected") setView(null);
         // In this same call, so the adapter replaces the live state before
         // the scripted fallback, which reads isConnected(), can emit.
         if (wasConnected && next !== "connected") fan({ kind: "offline" });
@@ -154,7 +154,7 @@ export function useGameLink(): GameLink {
         appendActivity({ kind: "message", message });
         fan({ kind: "message", message });
       },
-      onBoard: setBoard,
+      onView: setView,
       onRejected: (reason) => {
         appendActivity({ kind: "rejected", reason });
       },
@@ -194,7 +194,7 @@ export function useGameLink(): GameLink {
     setEnabled,
     status,
     task,
-    board,
+    view,
     activity,
     difficulty,
     setDifficulty,

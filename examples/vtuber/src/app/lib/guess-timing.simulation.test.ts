@@ -164,9 +164,11 @@ function runGame(seeds: readonly number[]) {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
       const at = Date.now();
-      if ("board" in parsed) {
-        sent.push({ at, board: parsed.board });
-        const { status } = parsed.board;
+      if ("view" in parsed) {
+        if (parsed.view.type !== "board")
+          throw new Error(`unexpected view: ${raw}`);
+        sent.push({ at, board: parsed.view });
+        const { status } = parsed.view;
         if (status === "won" || status === "lost") {
           ended++;
           lastEndAt = at;

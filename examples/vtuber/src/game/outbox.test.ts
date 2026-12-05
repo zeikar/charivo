@@ -285,12 +285,12 @@ describe("state", () => {
 describe("board frames", () => {
   it("sends every frame and keeps the last one serialized", () => {
     const { outbox, raws } = setup();
-    expect(outbox.lastBoard()).toBeNull();
-    outbox.board(BOARD);
-    outbox.board({ ...BOARD, rev: 2, pending: "B2" });
+    expect(outbox.lastView()).toBeNull();
+    outbox.view(BOARD);
+    outbox.view({ ...BOARD, rev: 2, pending: "B2" });
     expect(raws).toHaveLength(2);
-    expect(outbox.lastBoard()).toBe(raws[1]);
-    expect(JSON.parse(outbox.lastBoard()!)).toEqual({
+    expect(outbox.lastView()).toBe(raws[1]);
+    expect(JSON.parse(outbox.lastView()!)).toEqual({
       ...BOARD,
       rev: 2,
       pending: "B2",
@@ -305,9 +305,9 @@ describe("the send guard", () => {
     const secret = "x".repeat(181);
     outbox.offer([candidate(60, "normal", secret)]);
     outbox.state(secret);
-    outbox.board({ ...BOARD, cells: "1..." + "." });
+    outbox.view({ ...BOARD, cells: "1..." + "." });
     expect(raws).toEqual([]);
-    expect(outbox.lastBoard()).toBeNull();
+    expect(outbox.lastView()).toBeNull();
     expect(error).toHaveBeenCalledTimes(3);
     for (const call of error.mock.calls) {
       expect(call.join(" ")).not.toContain("xxxxxxxxxx");

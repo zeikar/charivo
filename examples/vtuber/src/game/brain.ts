@@ -94,8 +94,8 @@ export interface GameBrainOptions {
 export interface GameBrain {
   handleRpc(raw: string, version: string | undefined): JsonRpcResponse;
   agentCard(baseUrl: string): AgentCard;
-  /** The last board frame sent, serialized, for a socket that connects later. */
-  lastBoard(): string | null;
+  /** The last view frame sent, serialized, for a socket that connects later. */
+  lastView(): string | null;
   /** A show's report on one of the game's lines; see the outbox's `line`. */
   line(id: string, state: LineState, from: unknown): void;
   /** Ends every wait the owner holds, as when its show stops or its socket closes. */
@@ -336,8 +336,8 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
       };
     },
 
-    lastBoard() {
-      return outbox.lastBoard();
+    lastView() {
+      return outbox.lastView();
     },
 
     line(id, state, from) {

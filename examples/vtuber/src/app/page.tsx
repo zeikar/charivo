@@ -20,13 +20,14 @@ export default function Home() {
   const game = useGameLink();
   const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
   useBoardAutoplay({ show, game });
-  useGaze({ show, board: game.board, stageRef: canvasContainerRef });
+  const board = game.view?.type === "board" ? game.view : null;
+  useGaze({ show, board, stageRef: canvasContainerRef });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
   const { broadcast, enter, exit } = useBroadcastView();
   const scene = broadcast
-    ? broadcastScene(game.board !== null, show.snapshot, show.plan)
+    ? broadcastScene(game.view !== null, show.snapshot, show.plan)
     : null;
 
   // Everything but the stage goes inert in the broadcast view, which covers it.
@@ -40,7 +41,7 @@ export default function Home() {
       {scene && (
         <BroadcastView
           scene={scene}
-          board={game.board}
+          board={board}
           snapshot={show.snapshot}
           plan={show.plan}
           log={show.log}
@@ -79,7 +80,7 @@ export default function Home() {
             broadcastScene={scene}
           />
           <div inert={broadcast} className="contents">
-            <BoardView board={game.board} />
+            <BoardView board={board} />
           </div>
         </div>
 

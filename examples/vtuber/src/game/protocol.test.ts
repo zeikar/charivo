@@ -253,17 +253,17 @@ describe("parseGameFrame: board frames", () => {
 
     expect(cells).toHaveLength(256);
     expect(raw.length).toBeLessThan(GAME_MAX_FRAME_CHARS);
-    expect(parseGameFrame(raw)).toEqual({ success: true, board });
+    expect(parseGameFrame(raw)).toEqual({ success: true, view: board });
   });
 
   it("round-trips a frame without pending, and every status", () => {
     const { pending: _omit, ...bare } = board;
 
-    expect(parse(bare)).toEqual({ success: true, board: bare });
+    expect(parse(bare)).toEqual({ success: true, view: bare });
     for (const status of ["won", "lost", "canceled"]) {
       expect(parse({ ...board, status })).toEqual({
         success: true,
-        board: { ...board, status },
+        view: { ...board, status },
       });
     }
   });
@@ -272,7 +272,7 @@ describe("parseGameFrame: board frames", () => {
     const tiny = { ...board, cols: 1, rows: 1, mines: 0, cells: "." };
     expect(parse({ ...tiny, pending: "A1" })).toEqual({
       success: true,
-      board: { ...tiny, pending: "A1" },
+      view: { ...tiny, pending: "A1" },
     });
     expect(
       parse({
@@ -297,7 +297,7 @@ describe("parseGameFrame: board frames", () => {
   it("never reads unknown extra fields", () => {
     expect(parse({ ...board, secret: "mines" })).toEqual({
       success: true,
-      board,
+      view: board,
     });
   });
 

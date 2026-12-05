@@ -103,9 +103,12 @@ function setup(options: {
       send: (raw) => {
         const result = parseGameFrame(raw);
         if (!result.success) throw new Error(`invalid frame: ${raw}`);
+        if ("view" in result && result.view.type !== "board") {
+          throw new Error(`unexpected view frame: ${raw}`);
+        }
         const frame: Frame =
-          "board" in result
-            ? { at: Date.now(), raw, kind: "board", board: result.board }
+          "view" in result
+            ? { at: Date.now(), raw, kind: "board", board: result.view }
             : { at: Date.now(), raw, kind: "message", message: result.message };
         frames.push(frame);
         options.onSend?.(frame, answer);

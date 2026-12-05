@@ -70,9 +70,12 @@ export interface GameBoardFrame {
   pending?: string;
 }
 
+/** Every frame the UI draws from; one member per game. */
+export type GameViewFrame = GameBoardFrame;
+
 export type GameFrameResult =
   | { success: true; message: GameMessage }
-  | { success: true; board: GameBoardFrame }
+  | { success: true; view: GameViewFrame }
   | { success: false; reason: string };
 
 /** The show reports a running show on or off. */
@@ -294,7 +297,7 @@ function parseBoardFrame(frame: Record<string, unknown>): GameFrameResult {
     }
     board.pending = frame.pending;
   }
-  return { success: true, board };
+  return { success: true, view: board };
 }
 
 function isBoardSide(value: unknown): value is number {

@@ -5,7 +5,7 @@
 // declared again on every open so a reconnected game learns it.
 import { parseGameFrame } from "../../game/protocol";
 import type {
-  GameBoardFrame,
+  GameViewFrame,
   GameLineFrame,
   GameMessage,
   GameShowFrame,
@@ -36,8 +36,8 @@ export interface GameClientOptions {
   WebSocketImpl?: new (url: string) => GameSocket;
   onStatus(status: GameClientStatus): void;
   onMessage(message: GameMessage): void;
-  /** Board frames come here only, never to onMessage. */
-  onBoard(frame: GameBoardFrame): void;
+  /** View frames come here only, never to onMessage. */
+  onView(frame: GameViewFrame): void;
   onRejected(reason: string): void;
 }
 
@@ -57,7 +57,7 @@ export function createGameClient({
   WebSocketImpl = globalThis.WebSocket,
   onStatus,
   onMessage,
-  onBoard,
+  onView,
   onRejected,
 }: GameClientOptions): GameClient {
   let status: GameClientStatus = "off";
@@ -94,8 +94,8 @@ export function createGameClient({
       const result = parseGameFrame(event.data);
       if (!result.success) {
         onRejected(result.reason);
-      } else if ("board" in result) {
-        onBoard(result.board);
+      } else if ("view" in result) {
+        onView(result.view);
       } else {
         onMessage(result.message);
       }

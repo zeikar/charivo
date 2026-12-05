@@ -9,7 +9,7 @@
 // hold and those lines.
 
 import { parseGameFrame } from "./protocol.ts";
-import type { GameBoardFrame, GameNotifyMessage } from "./protocol.ts";
+import type { GameNotifyMessage, GameViewFrame } from "./protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "./lines.ts";
 
 export interface OutboxTiming {
@@ -74,9 +74,9 @@ export interface Outbox {
   reflex(draft: NotifyDraft): void;
   /** The `state` context: latest wins, at most one per state gap. */
   state(text: string): void;
-  board(frame: GameBoardFrame): void;
-  /** The last board frame sent, serialized, or null before the first. */
-  lastBoard(): string | null;
+  view(frame: GameViewFrame): void;
+  /** The last view frame sent, serialized, or null before the first. */
+  lastView(): string | null;
   /** Resolves after `ms`; rejects with the signal's reason once it aborts. */
   wait(ms: number, signal: AbortSignal): Promise<void>;
   /** A show's report on a followed line; ignored unless `from` is the listener it was sent under. */
@@ -127,7 +127,7 @@ export function createOutbox({
   let heldTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingState: string | null = null;
   let stateTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastBoardRaw: string | null = null;
+  let lastViewRaw: string | null = null;
   const lines = new Map<string, Line>();
   let endLine: Line | null = null;
 
@@ -334,13 +334,13 @@ export function createOutbox({
       }, opensAt - at);
     },
 
-    board(frame) {
+    view(frame) {
       const raw = emit(frame);
-      if (raw !== null) lastBoardRaw = raw;
+      if (raw !== null) lastViewRaw = raw;
     },
 
-    lastBoard() {
-      return lastBoardRaw;
+    lastView() {
+      return lastViewRaw;
     },
 
     wait(ms, signal) {
