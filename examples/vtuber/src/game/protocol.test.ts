@@ -7,6 +7,8 @@ import {
   GAME_MAX_FRAME_CHARS,
   GAME_MAX_TEXT_LENGTH,
   GAME_PORT,
+  HILO_BASE_POINTS,
+  HILO_MAX_POINTS,
   parseGameFrame,
   parseShowFrame,
   SHOW_MAX_FRAME_CHARS,
@@ -360,6 +362,217 @@ describe("parseGameFrame: board frames", () => {
         pending: "AD1",
       }),
     ).toContain("pending");
+  });
+});
+
+describe("parseGameFrame: hilo frames", () => {
+  const turn = {
+    type: "hilo",
+    rev: 7,
+    status: "playing",
+    run: 2,
+    left: 40,
+    card: "7H",
+    higher: 20,
+    lower: 14,
+    ifHigher: 180,
+    ifLower: 243,
+    rungs: [100, 160],
+    banked: 350,
+    trail: ["KS", "2D", "TC"],
+  };
+  const withPending = { ...turn, pending: "higher" };
+  const reveal = (outcome: string) => ({
+    ...withPending,
+    drawn: "JC",
+    outcome,
+  });
+  const banked = { ...turn, outcome: "banked" };
+
+  it("round-trips a turn frame without and with pending", () => {
+    expect(parse(turn)).toEqual({ success: true, view: turn });
+    expect(parseGameFrame(JSON.stringify(withPending))).toEqual({
+      success: true,
+      view: withPending,
+    });
+  });
+
+  it.each(["correct", "push", "bust"])(
+    "round-trips a %s reveal frame whose card and drawn differ",
+    (outcome) => {
+      const frame = reveal(outcome);
+      expect(parse(frame)).toEqual({ success: true, view: frame });
+    },
+  );
+
+  it("round-trips a banked frame", () => {
+    expect(parse(banked)).toEqual({ success: true, view: banked });
+  });
+
+  it("round-trips a last reveal that is over and a canceled frame", () => {
+    const last = { ...reveal("bust"), status: "over" };
+    expect(parse(last)).toEqual({ success: true, view: last });
+    const canceled = { ...turn, status: "canceled" };
+    expect(parse(canceled)).toEqual({ success: true, view: canceled });
+  });
+
+  it("accepts a fresh run with no rungs and no trail", () => {
+    const fresh = { ...turn, rungs: [], trail: [] };
+    expect(parse(fresh)).toEqual({ success: true, view: fresh });
+  });
+
+  it("never copies unknown fields", () => {
+    expect(parse({ ...reveal("push"), secret: "deck" })).toEqual({
+      success: true,
+      view: reveal("push"),
+    });
+  });
+
+  it("pins the base and the cap", () => {
+    expect(HILO_BASE_POINTS).toBe(100);
+    expect(HILO_MAX_POINTS).toBe(999_999_999);
+  });
+
+  it.each(["1S", "7X", "7h", "10H", "7", "", "7HH", " 7H", 7, null])(
+    "rejects the card %j",
+    (card) => {
+      expect(rejected({ ...turn, card })).toContain("card");
+    },
+  );
+
+  it.each(["1S", "10H", "", 7, null])("rejects the drawn %j", (drawn) => {
+    expect(rejected({ ...reveal("correct"), drawn })).toContain("drawn");
+  });
+
+  it.each([["XX"], ["7h"], [7], ["KS", "bad"]])(
+    "rejects the trail %j",
+    (...trail) => {
+      expect(rejected({ ...turn, trail })).toContain("trail");
+    },
+  );
+
+  it("rejects a trail that is not an array", () => {
+    expect(rejected({ ...turn, trail: "KS" })).toContain("trail");
+  });
+
+  it("rejects a trail or rungs over 51 entries", () => {
+    expect(rejected({ ...turn, trail: Array(52).fill("KS") })).toContain(
+      "trail",
+    );
+    expect(rejected({ ...turn, rungs: Array(52).fill(100) })).toContain(
+      "rungs",
+    );
+  });
+
+  it("rejects a left over 51", () => {
+    expect(rejected({ ...turn, left: 52 })).toContain("left");
+  });
+
+  it("rejects higher plus lower over left", () => {
+    expect(rejected({ ...turn, left: 30 })).toContain("add up");
+  });
+
+  it("rejects a higher over left", () => {
+    expect(rejected({ ...turn, left: 30, higher: 31, lower: 0 })).toContain(
+      "higher must be",
+    );
+  });
+
+  it.each([
+    ["left", -1],
+    ["left", 1.5],
+    ["higher", -1],
+    ["higher", 2.5],
+    ["lower", -1],
+    ["lower", "3"],
+    ["rev", -1],
+    ["rev", 1.5],
+    ["banked", -1],
+    ["banked", 1.5],
+    ["ifHigher", -1],
+    ["ifHigher", 1.5],
+    ["ifLower", -1],
+    ["ifLower", "2"],
+    ["run", 0],
+    ["run", -3],
+    ["run", 1.5],
+  ])("rejects %s of %j", (field, value) => {
+    expect(rejected({ ...turn, [field]: value })).toContain(field);
+  });
+
+  it.each([-1, 1.5, "100", null])("rejects the rung %j", (rung) => {
+    expect(rejected({ ...turn, rungs: [100, rung] })).toContain("rungs");
+  });
+
+  it.each(["ready", "won", 1, undefined])("rejects the status %j", (status) => {
+    expect(rejected({ ...turn, status })).toContain("status");
+  });
+
+  it.each(["up", "Higher", "", 1, null])(
+    "rejects the pending %j",
+    (pending) => {
+      expect(rejected({ ...turn, pending })).toContain("pending");
+    },
+  );
+
+  it.each(["won", "Bust", "", 1, null])("rejects the outcome %j", (outcome) => {
+    expect(rejected({ ...reveal("correct"), outcome })).toContain("outcome");
+  });
+
+  it("rejects a drawn without pending or without outcome", () => {
+    expect(rejected({ ...turn, drawn: "JC", outcome: "correct" })).toContain(
+      "drawn",
+    );
+    expect(rejected({ ...withPending, drawn: "JC" })).toContain("drawn");
+  });
+
+  it.each(["correct", "push", "bust"])(
+    "rejects a %s outcome without drawn",
+    (outcome) => {
+      expect(rejected({ ...withPending, outcome })).toContain("drawn");
+    },
+  );
+
+  it("rejects a banked frame with pending or drawn", () => {
+    expect(rejected({ ...banked, pending: "higher" })).toContain("banked");
+    expect(rejected({ ...banked, drawn: "JC" })).toContain("banked");
+  });
+
+  it("rejects a rung, ifHigher or ifLower over the cap", () => {
+    const over = HILO_MAX_POINTS + 1;
+    expect(rejected({ ...turn, rungs: [over] })).toContain("rungs");
+    expect(rejected({ ...turn, ifHigher: over })).toContain("ifHigher");
+    expect(rejected({ ...turn, ifLower: over })).toContain("ifLower");
+    expect(
+      parse({ ...turn, rungs: [HILO_MAX_POINTS], ifHigher: HILO_MAX_POINTS })
+        .success,
+    ).toBe(true);
+  });
+
+  it("rejects a banked total over 51 caps", () => {
+    expect(rejected({ ...turn, banked: 51 * HILO_MAX_POINTS + 1 })).toContain(
+      "banked",
+    );
+  });
+
+  it("fits the largest valid frame in one frame", () => {
+    const largest = {
+      ...reveal("bust"),
+      status: "over",
+      run: Number.MAX_SAFE_INTEGER,
+      rev: Number.MAX_SAFE_INTEGER,
+      left: 51,
+      higher: 26,
+      lower: 25,
+      ifHigher: HILO_MAX_POINTS,
+      ifLower: HILO_MAX_POINTS,
+      rungs: Array(51).fill(HILO_MAX_POINTS),
+      banked: 51 * HILO_MAX_POINTS,
+      trail: Array(51).fill("TC"),
+    };
+    const raw = JSON.stringify(largest);
+    expect(raw.length).toBeLessThanOrEqual(GAME_MAX_FRAME_CHARS);
+    expect(parseGameFrame(raw)).toEqual({ success: true, view: largest });
   });
 });
 

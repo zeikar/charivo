@@ -1,8 +1,8 @@
 // The data plane between the game and the show: one JSON object per text
-// frame. The game sends context, notify and board frames; the show answers
-// with show and line frames, so the game can wait for a line it asked for.
-// This module imports only the board rules, which import nothing, so the
-// browser bundle and the Node process can both load it as is.
+// frame. The game sends context, notify and view frames (a board or a High-Low
+// deck); the show answers with show and line frames, so the game can wait for
+// a line it asked for. This module imports only the board rules, which import
+// nothing, so the browser bundle and the Node process can both load it as is.
 import { cellLabel, parseCellLabel } from "./minesweeper/board.ts";
 
 export const GAME_HOST = "127.0.0.1";
@@ -70,8 +70,51 @@ export interface GameBoardFrame {
   pending?: string;
 }
 
+/** A run's first stake, in points. */
+export const HILO_BASE_POINTS = 100;
+/** Legal calls can multiply past the safe integers; a run's points stop here. */
+export const HILO_MAX_POINTS = 999_999_999;
+
+/**
+ * One High-Low deck for the UI, sent on change and on connect. Three kinds
+ * share it, and each can be drawn from itself alone. A turn frame has no
+ * `outcome`. A reveal frame (`correct`, `push`, `bust`) is the call as it was
+ * made: `card` is the card called against, `drawn` the card turned, and
+ * `rungs` and `banked` what it settled. A `banked` frame repeats the turn it
+ * follows with the cashed-out run's `rungs` and the new total.
+ */
+export interface GameHiLoFrame {
+  type: "hilo";
+  /** The deck's revision; it only grows within one deck. */
+  rev: number;
+  status: "playing" | "over" | "canceled";
+  /** The run's number, from 1. */
+  run: number;
+  /** Cards still in the deck, 0-51. */
+  left: number;
+  /** The face-up card: a rank of `23456789TJQKA` and a suit of `SHDC`. */
+  card: string;
+  /** Cards left above and below `card`; the rest of `left` would push. */
+  higher: number;
+  lower: number;
+  /** The points a right call would make; 0 when that side has no card. */
+  ifHigher: number;
+  ifLower: number;
+  /** The run's points after each right call, oldest first. */
+  rungs: number[];
+  /** The deck's banked total. */
+  banked: number;
+  /** The run's earlier cards, oldest first. */
+  trail: string[];
+  /** The call made or about to be. */
+  pending?: "higher" | "lower";
+  /** The card just turned; needs `pending` and an `outcome`. */
+  drawn?: string;
+  outcome?: "correct" | "push" | "bust" | "banked";
+}
+
 /** Every frame the UI draws from; one member per game. */
-export type GameViewFrame = GameBoardFrame;
+export type GameViewFrame = GameBoardFrame | GameHiLoFrame;
 
 export type GameFrameResult =
   | { success: true; message: GameMessage }
@@ -112,6 +155,12 @@ const BOARD_STATUSES: readonly string[] = [
   "lost",
   "canceled",
 ];
+/** A deck of 52 turns 51 cards after the first, one call each. */
+const HILO_MAX_CALLS = 51;
+const HILO_CARD_PATTERN = /^[2-9TJQKA][SHDC]$/;
+const HILO_STATUSES: readonly string[] = ["playing", "over", "canceled"];
+const HILO_CALLS: readonly string[] = ["higher", "lower"];
+const HILO_OUTCOMES: readonly string[] = ["correct", "push", "bust", "banked"];
 
 function fail(reason: string): GameFrameResult {
   return { success: false, reason };
@@ -194,8 +243,9 @@ export function parseGameFrame(raw: string): GameFrameResult {
   }
 
   if (frame.type === "board") return parseBoardFrame(frame);
+  if (frame.type === "hilo") return parseHiLoFrame(frame);
 
-  return fail('type must be "context", "notify", or "board"');
+  return fail('type must be "context", "notify", "board", or "hilo"');
 }
 
 /** Validates one frame from the show. Only the known fields are copied out. */
@@ -298,6 +348,128 @@ function parseBoardFrame(frame: Record<string, unknown>): GameFrameResult {
     board.pending = frame.pending;
   }
   return { success: true, view: board };
+}
+
+function parseHiLoFrame(frame: Record<string, unknown>): GameFrameResult {
+  if (!Number.isSafeInteger(frame.rev) || (frame.rev as number) < 0) {
+    return fail("rev must be a non-negative integer");
+  }
+  if (
+    typeof frame.status !== "string" ||
+    !HILO_STATUSES.includes(frame.status)
+  ) {
+    return fail("status must be playing, over, or canceled");
+  }
+  if (!Number.isSafeInteger(frame.run) || (frame.run as number) < 1) {
+    return fail("run must be an integer of 1 or more");
+  }
+  if (!isCount(frame.left, HILO_MAX_CALLS)) {
+    return fail(`left must be an integer 0-${HILO_MAX_CALLS}`);
+  }
+  if (!isCount(frame.higher, frame.left)) {
+    return fail(`higher must be an integer 0-${frame.left}`);
+  }
+  if (!isCount(frame.lower, frame.left - frame.higher)) {
+    return fail("higher and lower must not add up to more than left");
+  }
+  if (!isHiLoCard(frame.card)) {
+    return fail("card must be a rank of 23456789TJQKA and a suit of SHDC");
+  }
+  if (!isCount(frame.ifHigher, HILO_MAX_POINTS)) {
+    return fail(`ifHigher must be an integer 0-${HILO_MAX_POINTS}`);
+  }
+  if (!isCount(frame.ifLower, HILO_MAX_POINTS)) {
+    return fail(`ifLower must be an integer 0-${HILO_MAX_POINTS}`);
+  }
+  if (
+    !Array.isArray(frame.rungs) ||
+    frame.rungs.length > HILO_MAX_CALLS ||
+    !frame.rungs.every((rung) => isCount(rung, HILO_MAX_POINTS))
+  ) {
+    return fail(
+      `rungs must be at most ${HILO_MAX_CALLS} integers 0-${HILO_MAX_POINTS}`,
+    );
+  }
+  if (!isCount(frame.banked, HILO_MAX_CALLS * HILO_MAX_POINTS)) {
+    return fail(
+      `banked must be an integer 0-${HILO_MAX_CALLS * HILO_MAX_POINTS}`,
+    );
+  }
+  if (
+    !Array.isArray(frame.trail) ||
+    frame.trail.length > HILO_MAX_CALLS ||
+    !frame.trail.every(isHiLoCard)
+  ) {
+    return fail(`trail must be at most ${HILO_MAX_CALLS} cards`);
+  }
+  const hilo: GameHiLoFrame = {
+    type: "hilo",
+    rev: frame.rev as number,
+    status: frame.status as GameHiLoFrame["status"],
+    run: frame.run as number,
+    left: frame.left,
+    card: frame.card,
+    higher: frame.higher,
+    lower: frame.lower,
+    ifHigher: frame.ifHigher,
+    ifLower: frame.ifLower,
+    rungs: frame.rungs as number[],
+    banked: frame.banked,
+    trail: frame.trail as string[],
+  };
+  if (frame.pending !== undefined) {
+    if (
+      typeof frame.pending !== "string" ||
+      !HILO_CALLS.includes(frame.pending)
+    ) {
+      return fail("pending must be higher or lower");
+    }
+    hilo.pending = frame.pending as GameHiLoFrame["pending"];
+  }
+  if (frame.outcome !== undefined) {
+    if (
+      typeof frame.outcome !== "string" ||
+      !HILO_OUTCOMES.includes(frame.outcome)
+    ) {
+      return fail("outcome must be correct, push, bust, or banked");
+    }
+    hilo.outcome = frame.outcome as GameHiLoFrame["outcome"];
+  }
+  if (
+    hilo.outcome === "banked" &&
+    (frame.pending !== undefined || frame.drawn !== undefined)
+  ) {
+    return fail("a banked frame has neither pending nor drawn");
+  }
+  if (frame.drawn !== undefined) {
+    if (!isHiLoCard(frame.drawn)) {
+      return fail("drawn must be a card");
+    }
+    if (hilo.pending === undefined || hilo.outcome === undefined) {
+      return fail("drawn needs a pending call and an outcome");
+    }
+    hilo.drawn = frame.drawn;
+  }
+  if (
+    hilo.outcome !== undefined &&
+    hilo.outcome !== "banked" &&
+    hilo.drawn === undefined
+  ) {
+    return fail(`a ${hilo.outcome} frame needs drawn`);
+  }
+  return { success: true, view: hilo };
+}
+
+function isCount(value: unknown, max: number): value is number {
+  return (
+    Number.isInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= max
+  );
+}
+
+function isHiLoCard(value: unknown): value is string {
+  return typeof value === "string" && HILO_CARD_PATTERN.test(value);
 }
 
 function isBoardSide(value: unknown): value is number {

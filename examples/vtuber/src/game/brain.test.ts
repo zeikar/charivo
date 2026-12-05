@@ -104,14 +104,14 @@ function setup(
     send: (raw) => {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
-      if ("view" in parsed && parsed.view.type !== "board") {
-        throw new Error(`unexpected view frame: ${raw}`);
+      if ("view" in parsed) {
+        if (parsed.view.type !== "board") {
+          throw new Error(`unexpected view frame: ${raw}`);
+        }
+        frames.push({ kind: "board", board: parsed.view });
+      } else {
+        frames.push({ kind: "message", message: parsed.message });
       }
-      frames.push(
-        "view" in parsed
-          ? { kind: "board", board: parsed.view }
-          : { kind: "message", message: parsed.message },
-      );
     },
   });
   brains.push(brain);
