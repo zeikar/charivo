@@ -1,7 +1,8 @@
 // The data plane between the game and the show: one JSON object per text
-// frame, game to show only. This module imports only the board rules, which
-// import nothing, so the browser bundle and the Node process can both load it
-// as is.
+// frame. The game sends context, notify and board frames; the show answers
+// with show and line frames, so the game can wait for a line it asked for.
+// This module imports only the board rules, which import nothing, so the
+// browser bundle and the Node process can both load it as is.
 import { cellLabel, parseCellLabel } from "./minesweeper/board.ts";
 
 export const GAME_HOST = "127.0.0.1";
@@ -73,6 +74,27 @@ export type GameFrameResult =
   | { success: true; message: GameMessage }
   | { success: true; board: GameBoardFrame }
   | { success: false; reason: string };
+
+/** The show reports a running show on or off. */
+export interface GameShowFrame {
+  type: "show";
+  running: boolean;
+}
+
+/** The fate of one spoken notify: the show started it, or it is over. */
+export interface GameLineFrame {
+  type: "line";
+  /** The id of the notify the line was made for. */
+  id: string;
+  state: "started" | "over";
+}
+
+export type ShowFrameResult =
+  | { success: true; frame: GameShowFrame | GameLineFrame }
+  | { success: false; reason: string };
+
+/** A show frame is a few dozen characters; this bounds what the game parses. */
+export const SHOW_MAX_FRAME_CHARS = 128;
 
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const AFFECT_HINT_PATTERN = /^[a-z][a-z-]{0,23}$/;
@@ -171,6 +193,51 @@ export function parseGameFrame(raw: string): GameFrameResult {
   if (frame.type === "board") return parseBoardFrame(frame);
 
   return fail('type must be "context", "notify", or "board"');
+}
+
+/** Validates one frame from the show. Only the known fields are copied out. */
+export function parseShowFrame(raw: string): ShowFrameResult {
+  if (raw.length > SHOW_MAX_FRAME_CHARS) {
+    return showFail(
+      `frame too large (over ${SHOW_MAX_FRAME_CHARS} characters)`,
+    );
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return showFail("frame is not valid JSON");
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return showFail("frame is not a JSON object");
+  }
+  const frame = value as Record<string, unknown>;
+
+  if (frame.type === "show") {
+    if (typeof frame.running !== "boolean") {
+      return showFail("running must be a boolean");
+    }
+    return { success: true, frame: { type: "show", running: frame.running } };
+  }
+
+  if (frame.type === "line") {
+    if (typeof frame.id !== "string" || !ID_PATTERN.test(frame.id)) {
+      return showFail("id must be 1-64 characters of A-Z a-z 0-9 . _ : -");
+    }
+    if (frame.state !== "started" && frame.state !== "over") {
+      return showFail("state must be started or over");
+    }
+    return {
+      success: true,
+      frame: { type: "line", id: frame.id, state: frame.state },
+    };
+  }
+
+  return showFail('type must be "show" or "line"');
+}
+
+function showFail(reason: string): ShowFrameResult {
+  return { success: false, reason };
 }
 
 function parseBoardFrame(frame: Record<string, unknown>): GameFrameResult {

@@ -8,6 +8,8 @@ import {
   GAME_MAX_TEXT_LENGTH,
   GAME_PORT,
   parseGameFrame,
+  parseShowFrame,
+  SHOW_MAX_FRAME_CHARS,
 } from "./protocol";
 
 const notify = {
@@ -358,5 +360,75 @@ describe("parseGameFrame: board frames", () => {
         pending: "AD1",
       }),
     ).toContain("pending");
+  });
+});
+
+describe("parseShowFrame", () => {
+  const parseShow = (frame: unknown) =>
+    parseShowFrame(typeof frame === "string" ? frame : JSON.stringify(frame));
+
+  it("round-trips a line frame in both states", () => {
+    for (const state of ["started", "over"] as const) {
+      const frame = { type: "line", id: "task-1:3", state };
+      expect(parseShow(frame)).toEqual({ success: true, frame });
+    }
+  });
+
+  it("round-trips a show frame with both values", () => {
+    for (const running of [true, false]) {
+      const frame = { type: "show", running };
+      expect(parseShow(frame)).toEqual({ success: true, frame });
+    }
+  });
+
+  it("accepts an id of 1 and of 64 characters", () => {
+    for (const id of ["a", "a".repeat(64)]) {
+      expect(parseShow({ type: "line", id, state: "over" }).success).toBe(true);
+    }
+  });
+
+  it("never copies unknown extra fields", () => {
+    expect(
+      parseShow({ type: "line", id: "x", state: "over", extra: 1 }),
+    ).toEqual({
+      success: true,
+      frame: { type: "line", id: "x", state: "over" },
+    });
+    expect(parseShow({ type: "show", running: true, extra: 1 })).toEqual({
+      success: true,
+      frame: { type: "show", running: true },
+    });
+  });
+
+  it("rejects what is not a valid show frame", () => {
+    const rejected: unknown[] = [
+      "{not json",
+      "[]",
+      "null",
+      "7",
+      { type: "notify" },
+      { type: "line", state: "over" },
+      { type: "line", id: "", state: "over" },
+      { type: "line", id: "a".repeat(65), state: "over" },
+      { type: "line", id: "bad id", state: "over" },
+      { type: "line", id: 5, state: "over" },
+      { type: "line", id: "x", state: "paused" },
+      { type: "line", id: "x" },
+      { type: "show", running: "true" },
+      { type: "show" },
+    ];
+    for (const frame of rejected) {
+      expect(parseShow(frame).success, JSON.stringify(frame)).toBe(false);
+    }
+  });
+
+  it("rejects a frame over the size cap", () => {
+    const padded = JSON.stringify({
+      type: "show",
+      running: true,
+      pad: "x".repeat(SHOW_MAX_FRAME_CHARS),
+    });
+    expect(parseShow(padded).success).toBe(false);
+    expect(SHOW_MAX_FRAME_CHARS).toBe(128);
   });
 });
