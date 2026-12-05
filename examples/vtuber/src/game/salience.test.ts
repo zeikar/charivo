@@ -223,27 +223,43 @@ describe("rankMoments", () => {
     ).toHaveLength(1);
   });
 
-  it("uses high only for a boom or a win, and every spoken draft lives 20 s", () => {
-    const moments = [
-      moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
-      moment([opened(1), { type: "won" }], guess, {
-        status: "won",
-        safeLeft: 0,
-      }),
-      moment([opened(30)], guess),
-      moment([opened(1)], certain, { safeLeft: 3 }),
-      moment([opened(30)], certain),
-      moment([opened(30, 0, 0)], { ...certain, kind: "opening" }),
+  it("gates the end lines and a big cascade's line, which alone are high and live GATED_TTL_MS", () => {
+    const won = { status: "won", safeLeft: 0 } as const;
+    const cases: [Moment, (string | undefined)[]][] = [
+      [
+        moment([{ type: "boom", col: 3, row: 3 }], guess, { status: "lost" }),
+        ["end"],
+      ],
+      [moment([opened(1), { type: "won" }], guess, won), ["end", undefined]],
+      // On the winning move the cascade's line is not the one waited for.
+      [moment([opened(30), { type: "won" }], guess, won), ["end", undefined]],
+      [moment([opened(30), { type: "won" }], certain, won), ["end", undefined]],
+      [moment([opened(30)], guess), ["move"]],
+      [moment([opened(30)], certain), ["move"]],
+      [moment([opened(30, 0, 0)], { ...certain, kind: "opening" }), ["move"]],
+      [moment([opened(30)], certain, { safeLeft: 2 }), ["move"]],
+      [moment([opened(30)], guess, { safeLeft: 2 }), ["move", undefined]],
+      [moment([opened(1)], guess), [undefined]],
+      [moment([opened(1)], certain, { safeLeft: 3 }), [undefined]],
+      [moment([opened(5, 0, 0)], { ...certain, kind: "opening" }), [undefined]],
     ];
-    const candidates = moments.flatMap(rankMoments);
-    expect(candidates).toHaveLength(7);
     expect(SPOKEN_TTL_MS).toBe(20_000);
-    for (const { draft } of candidates) {
-      expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
-      expect(draft.speak).toBeUndefined();
-      expect(draft.urgency === "high").toBe(
-        draft.text.startsWith("That board is over"),
-      );
+    for (const [m, gates] of cases) {
+      const candidates = rankMoments(m);
+      expect(candidates.map((c) => c.gate)).toEqual(gates);
+      for (const { gate, draft } of candidates) {
+        expect(draft.speak).toBeUndefined();
+        expect(gate === "end").toBe(
+          draft.text.startsWith("That board is over"),
+        );
+        if (gate === undefined) {
+          expect(draft.urgency).not.toBe("high");
+          expect(draft.ttlMs).toBe(SPOKEN_TTL_MS);
+        } else {
+          expect(draft.urgency).toBe("high");
+          expect(draft.ttlMs).toBe(GATED_TTL_MS);
+        }
+      }
     }
   });
 
@@ -270,8 +286,9 @@ describe("rankMoments", () => {
 
   it("tells one self-contained second-person story per guess", () => {
     const [result] = rankMoments(moment([opened(23)], guess));
+    expect(result.gate).toBe("move");
     expect(result.draft).toMatchObject({
-      urgency: "normal",
+      urgency: "high",
       affectHint: "relieved",
     });
     expect(result.draft.text).toBe(
@@ -313,7 +330,9 @@ describe("rankMoments", () => {
       expect(ranked).toHaveLength(1);
       expect(ranked[0].score).toBe(score);
       expect(ranked[0].draft.text).toBe(text);
-      expect(ranked[0].draft.urgency).toBe("low");
+      expect(ranked[0].gate).toBe("move");
+      expect(ranked[0].draft.urgency).toBe("high");
+      expect(ranked[0].draft.ttlMs).toBe(GATED_TTL_MS);
       expect(ranked[0].draft.affectHint).toBe(affectHint);
     }
   });
@@ -547,7 +566,7 @@ describe("text bounds", () => {
 });
 
 describe("seeded boards end to end", () => {
-  it("fires the near win at most once, high only on a boom or a win, and every frame parses", () => {
+  it("fires the near win at most once, high only on a gated line, one end line, and every frame parses", () => {
     const outcomes = new Set<string>();
     for (let seed = 1; seed <= 24; seed++) {
       for (const difficulty of ["beginner", "intermediate"] as const) {
@@ -558,8 +577,10 @@ describe("seeded boards end to end", () => {
           candidates.filter((c) => c.draft.text.startsWith("You are close"))
             .length,
         ).toBeLessThanOrEqual(1);
-        const highs = candidates.filter((c) => c.draft.urgency === "high");
-        expect(highs.length).toBe(
+        for (const c of candidates) {
+          expect(c.draft.urgency === "high").toBe(c.gate !== undefined);
+        }
+        expect(candidates.filter((c) => c.gate === "end").length).toBe(
           status === "lost" || status === "won" ? 1 : 0,
         );
         for (const { draft } of candidates) {

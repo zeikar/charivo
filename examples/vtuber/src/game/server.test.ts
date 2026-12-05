@@ -39,7 +39,8 @@ const FAST: OutboxTiming = {
   guessHoldMaxMs: 1,
   pendingMinShowMs: 1,
   spokenGapMs: 1,
-  highGapMs: 1,
+  lineStartMs: 1,
+  lineSpeakMs: 1,
   reflexGapMs: 1,
   stateGapMs: 1,
 };

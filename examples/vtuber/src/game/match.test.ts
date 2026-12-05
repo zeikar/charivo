@@ -256,7 +256,7 @@ describe("a board run", () => {
     const novice = setup({
       seed: WIN_NO_GUESS,
       style: { ...STYLE, skill: "novice" },
-      timing: { spokenGapMs: 0, highGapMs: 0 },
+      timing: { spokenGapMs: 0 },
     });
     await runToEnd(novice.match);
     expect(novice.ends[0].result.guesses).toBeGreaterThan(0);
@@ -370,7 +370,7 @@ describe("publishing", () => {
   it("sends a move's board and state frames before its notify", async () => {
     const { match, frames } = setup({
       seed: WIN_WITH_GUESSES,
-      timing: { spokenGapMs: 0, highGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
+      timing: { spokenGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
     });
     await runToEnd(match);
 

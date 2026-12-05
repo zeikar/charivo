@@ -37,7 +37,7 @@ export type NotifyDraft = Omit<GameNotifyMessage, "type" | "id" | "sentAt">;
 
 export interface SalienceCandidate {
   score: number;
-  /** Set on a line the game waits for: before a guess's click or after a board's end. */
+  /** Set on a line the game waits for: before its next move, or after a board's end. */
   gate?: "move" | "end";
   draft: NotifyDraft;
 }
@@ -147,6 +147,21 @@ function spoken(
   return { score, draft };
 }
 
+/**
+ * A line the game waits for: `high`, so it cuts idle filler, and expired
+ * before the game stops waiting for the show to start it.
+ */
+function gated(
+  candidate: SalienceCandidate,
+  gate: "move" | "end",
+): SalienceCandidate {
+  return {
+    ...candidate,
+    gate,
+    draft: { ...candidate.draft, urgency: "high", ttlMs: GATED_TTL_MS },
+  };
+}
+
 /** The line that announces a guess before its click. It states no outcome. */
 export function guessIntent(cell: CellPos, move: MoveFacts): SalienceCandidate {
   const text = guarded(
@@ -186,7 +201,7 @@ export function rankMoments({
           ? `That board is over: you saw no safe cell, took ${guessPart(event, move, withReason)}, and hit a mine.`
           : `That board is over: you opened ${label(event)} and hit a mine.`,
       );
-      out.push(spoken(SCORE_BOOM, "high", text, "sad"));
+      out.push(gated(spoken(SCORE_BOOM, "high", text, "sad"), "end"));
     } else if (event.type === "won") {
       const text = guarded((withReason) => {
         const base = `That board is over: you won your ${board.difficulty} board with ${guessWords(board.guesses)}`;
@@ -196,7 +211,7 @@ export function rankMoments({
       });
       // Urgent like the boom: the board is over, so it cuts her talk about the
       // board, which would otherwise announce the win before this line does.
-      out.push(spoken(SCORE_WIN, "high", text, "happy"));
+      out.push(gated(spoken(SCORE_WIN, "high", text, "happy"), "end"));
     } else if (event.type === "opened") {
       // Fires on the one move that crosses the threshold; safe cells only
       // ever go down, so it fires at most once a board.
@@ -210,16 +225,24 @@ export function rankMoments({
       // A big cascade that also crosses the threshold is one line, so the game
       // waits on a single announcement rather than two.
       const merged = nearWin && bigCascade && move.kind !== "guess";
+      // The game waits for the line naming a big cascade before its next
+      // move; a move that ended the board waits on the end line instead.
+      const naming = (candidate: SalienceCandidate) =>
+        bigCascade && board.status === "playing"
+          ? gated(candidate, "move")
+          : candidate;
 
       if (move.kind === "opening") {
         const start = `You started a new ${board.difficulty} board at ${label(event)}, opening ${plural(event.cascade, "cell", "cells")}`;
         out.push(
-          spoken(
-            SCORE_START,
-            "low",
-            merged
-              ? `${start}, and you are close to winning: ${left}.`
-              : `${start}.`,
+          naming(
+            spoken(
+              SCORE_START,
+              "low",
+              merged
+                ? `${start}, and you are close to winning: ${left}.`
+                : `${start}.`,
+            ),
           ),
         );
       } else if (move.kind === "guess") {
@@ -233,23 +256,27 @@ export function rankMoments({
             `You saw no safe cell and took ${guessPart(event, move, withReason)}: safe${cascade}.`,
         );
         out.push(
-          spoken(
-            SCORE_GUESS + SCORE_GUESS_PER_RISK * move.risk,
-            "normal",
-            text,
-            "relieved",
+          naming(
+            spoken(
+              SCORE_GUESS + SCORE_GUESS_PER_RISK * move.risk,
+              "normal",
+              text,
+              "relieved",
+            ),
           ),
         );
       } else if (bigCascade) {
         const cleared = `You opened ${label(event)} and it cleared ${event.cascade} cells at once`;
         out.push(
-          spoken(
-            SCORE_CASCADE + Math.min(event.cascade, 99) / 10,
-            "low",
-            merged
-              ? `${cleared}, and you are close to winning: ${left}.`
-              : `${cleared}.`,
-            "happy",
+          naming(
+            spoken(
+              SCORE_CASCADE + Math.min(event.cascade, 99) / 10,
+              "low",
+              merged
+                ? `${cleared}, and you are close to winning: ${left}.`
+                : `${cleared}.`,
+              "happy",
+            ),
           ),
         );
       }

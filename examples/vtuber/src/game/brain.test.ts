@@ -32,7 +32,7 @@ const STYLE: PlayStyle = {
 };
 
 // Seeded beginner boards as the rule player plays them with STYLE (see
-// match.test.ts): a win whose line is still held at the end, and a boom.
+// match.test.ts): a win after three guesses, and a boom.
 const WIN = 27;
 const BOOM = 24;
 
@@ -325,36 +325,33 @@ describe("the end of a board", () => {
     expect(frames).toHaveLength(sent);
   });
 
-  it("drops the previous board's held end result when the next board starts", async () => {
-    // A win is urgent and sent at once unless another urgent line went out
-    // inside the urgent gap; a gap longer than the test holds it.
-    const rule = (style: PlayStyle): MatchSeat => ({
-      player: createRulePlayer(style),
-      usage: () => ({ llmCalls: 0, tokens: 0 }),
-    });
-    const { send, frames } = setup({
-      seeds: [BOOM, WIN, BOOM],
-      timing: { highGapMs: 3_600_000 },
-      seats: [rule, rule, () => stuckSeat()],
-    });
-    // The boom's urgent line closes the gap for the win on the next board.
+  it("sends each board's end line on its final move, whatever went out before it", async () => {
+    const { send, frames } = setup({ seeds: [BOOM, WIN] });
     send("start board beginner");
     await playToEnd(frames);
     const first = frames.length;
+    // The win follows the boom's line, and other lines, within every gap.
     send("start board beginner");
     await playToEnd(frames, first);
-    expect(boards(frames.slice(first)).at(-1)?.status).toBe("won");
-    expect(spokenTexts(frames).some((t) => WIN_LINE.test(t))).toBe(false);
 
-    expect(taskOf(send("start board beginner")).status.state).toBe(
-      "TASK_STATE_WORKING",
-    );
-    // Past every gap: without the drop, the held win would be sent here.
-    await vi.advanceTimersByTimeAsync(30_000);
-    const spoken = spokenTexts(frames);
-    expect(spoken.some((t) => WIN_LINE.test(t))).toBe(false);
-    // The new board's own opening line was held in its place and sent.
-    expect(spoken.at(-1)).toMatch(/^You started a new beginner board/);
+    for (const [from, to, line] of [
+      [0, first, /^That board is over: .*hit a mine\./],
+      [first, frames.length, WIN_LINE],
+    ] as const) {
+      // The final board frame, its state, then its end line, all in one tick.
+      const board = frames.slice(from, to);
+      const last = board.at(-1)!;
+      expect(last.kind === "message" && last.message.type === "notify").toBe(
+        true,
+      );
+      expect(spokenTexts([last])[0]).toMatch(line);
+      const ended = board.findLastIndex((f) => f.kind === "board");
+      expect(boards([board[ended]])[0].status).toMatch(/^(won|lost)$/);
+      expect(board.slice(ended + 1).map((f) => f.kind)).toEqual([
+        "message",
+        "message",
+      ]);
+    }
   });
 
   it("allows a new board after the previous one ended", async () => {

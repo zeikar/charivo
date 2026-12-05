@@ -273,7 +273,6 @@ describe("guess timing against the show's Director", () => {
     const t = DEFAULT_OUTBOX_TIMING;
     const c = SHOW_DIRECTOR_CONFIG;
     expect(t.spokenGapMs).toBeGreaterThan(c.agentCooldownMs);
-    expect(t.highGapMs).toBeGreaterThan(c.interruptCooldownMs);
     expect(SPOKEN_TTL_MS).toBeGreaterThanOrEqual(20_000);
     expect(SPOKEN_TTL_MS).toBeGreaterThan(c.minLineIntervalMs);
     expect(SPOKEN_TTL_MS).toBeGreaterThan(c.failedLineBackoffMs);

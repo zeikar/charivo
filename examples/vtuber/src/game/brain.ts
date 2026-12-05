@@ -323,8 +323,8 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     close() {
       running?.match.cancel();
       running = undefined;
-      // Also drops a held end-of-board line and its timer.
-      outbox.reset();
+      // Also ends the last end line's wait and clears every outbox timer.
+      outbox.close();
     },
   };
 }
