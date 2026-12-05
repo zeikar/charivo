@@ -1,6 +1,7 @@
 import { createLlmPlayer } from "./llm-player.ts";
 import type { LlmProcessBudget } from "./llm-player.ts";
 import type { MatchSeat } from "./match.ts";
+import { createMinesweeperGame } from "./minesweeper/game.ts";
 import type { PlayStyle } from "./play-style.ts";
 import {
   createHybridPlayer,
@@ -31,7 +32,10 @@ function createSeat(style: PlayStyle): MatchSeat {
   };
 }
 
-const game = createGameServer({ port: GAME_PORT, createSeat });
+const game = createGameServer({
+  port: GAME_PORT,
+  games: [createMinesweeperGame({ createSeat })],
+});
 
 try {
   const address = await game.listen();

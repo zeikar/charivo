@@ -10,6 +10,7 @@ import {
 } from "./a2a.ts";
 import { CANCELED_STATE_TEXT } from "./match.ts";
 import type { MatchSeat } from "./match.ts";
+import { createMinesweeperGame } from "./minesweeper/game.ts";
 import type { OutboxTiming } from "./outbox.ts";
 import type { PlayStyle } from "./play-style.ts";
 import { createRulePlayer } from "./player.ts";
@@ -74,7 +75,7 @@ async function start(
 ) {
   const server = createGameServer({
     port: 0,
-    createSeat,
+    games: [createMinesweeperGame({ createSeat })],
     newSeed: () => 27,
     timing: { ...FAST, ...timing },
   });

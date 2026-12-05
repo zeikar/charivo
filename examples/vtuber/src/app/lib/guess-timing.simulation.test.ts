@@ -26,6 +26,7 @@ import {
 import { A2A_METHOD_SEND_MESSAGE, A2A_VERSION } from "../../game/a2a";
 import { createGameBrain } from "../../game/brain";
 import type { MatchSeat } from "../../game/match";
+import { createMinesweeperGame } from "../../game/minesweeper/game";
 import { createOutbox, DEFAULT_OUTBOX_TIMING } from "../../game/outbox";
 import type { PlayStyle } from "../../game/play-style";
 import { certainMove, createRulePlayer } from "../../game/player";
@@ -154,7 +155,11 @@ function runGame(seeds: readonly number[]) {
       if (seed === undefined) throw new Error("no seed left");
       return seed;
     },
-    createSeat: (style) => recordingSeat(style, requests),
+    games: [
+      createMinesweeperGame({
+        createSeat: (style) => recordingSeat(style, requests),
+      }),
+    ],
     send(raw) {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);

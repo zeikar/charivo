@@ -16,8 +16,9 @@ import {
   type JsonRpcResponse,
 } from "./a2a";
 import { HARU_PLAY_STYLE } from "../app/lib/character";
-import { createGameBrain } from "./brain";
+import { createGameBrain, type GameModule, type GameRunContext } from "./brain";
 import { CANCELED_STATE_TEXT, type MatchSeat } from "./match";
+import { createMinesweeperGame } from "./minesweeper/game";
 import type { PlayStyle } from "./play-style";
 import { createRulePlayer, type MinesweeperPlayer } from "./player";
 import type { OutboxTiming } from "./outbox";
@@ -87,15 +88,19 @@ function setup(
     now: () => Date.now(),
     newTaskId: () => `task-${++counter}`,
     newSeed: () => seeds.shift() ?? WIN,
-    createSeat: (style) => {
-      styles.push(style);
-      const seat = seats.shift();
-      if (seat) return seat(style);
-      return {
-        player: createRulePlayer(style),
-        usage: () => ({ llmCalls: 2, tokens: 345 }),
-      };
-    },
+    games: [
+      createMinesweeperGame({
+        createSeat: (style) => {
+          styles.push(style);
+          const seat = seats.shift();
+          if (seat) return seat(style);
+          return {
+            player: createRulePlayer(style),
+            usage: () => ({ llmCalls: 2, tokens: 345 }),
+          };
+        },
+      }),
+    ],
     send: (raw) => {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
@@ -475,6 +480,72 @@ describe("cancel", () => {
     );
   });
 
+  it("ignores a run's end after its cancel, and a second end", () => {
+    const contexts: GameRunContext[] = [];
+    const fake: GameModule = {
+      name: "Fake",
+      noun: "Fake",
+      hint: 'Say "start fake".',
+      skill: { id: "fake", name: "Fake", description: "Fake.", tags: [] },
+      command: (text) =>
+        text === "start fake"
+          ? {
+              started: "Fake started",
+              begin: (context) => {
+                contexts.push(context);
+                return { start: () => new Promise(() => {}), cancel() {} };
+              },
+            }
+          : null,
+    };
+    let counter = 0;
+    const brain = createGameBrain({
+      now: () => Date.now(),
+      newTaskId: () => `task-${++counter}`,
+      newSeed: () => 1,
+      games: [fake],
+      send: () => {},
+    });
+    brains.push(brain);
+    const call = (method: string, params: unknown) =>
+      brain.handleRpc(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        "1.0",
+      );
+    const start = () =>
+      call("SendMessage", {
+        message: {
+          messageId: "m",
+          role: "ROLE_USER",
+          parts: [{ text: "start fake" }],
+        },
+      });
+    const get = (id: string) => taskOf(call("GetTask", { id }));
+    const end = (context: GameRunContext, status: string) =>
+      context.onEnd({
+        status,
+        artifact: { name: "fake-result", text: status, data: {} },
+      });
+
+    const canceled = taskOf(start());
+    call("CancelTask", { id: canceled.id });
+    end(contexts[0], "Late end");
+    expect(get(canceled.id).status.state).toBe("TASK_STATE_CANCELED");
+    expect(get(canceled.id).artifacts).toBeUndefined();
+
+    const ended = taskOf(start());
+    end(contexts[1], "First end");
+    const newer = taskOf(start());
+    end(contexts[1], "Second end");
+    end(contexts[0], "Late end");
+    expect(statusText(get(ended.id))).toBe("First end");
+    expect(get(ended.id).artifacts?.[0].parts[0].text).toBe("First end");
+    expect(get(newer.id).status.state).toBe("TASK_STATE_WORKING");
+    expect(statusText(taskOf(start()))).toBe(
+      "A fake is already running. Cancel it first.",
+    );
+  });
+
   it("only ever reports the four task states", async () => {
     const seen = new Set<A2ATaskState>();
     const { send, call, frames } = setup({
@@ -790,10 +861,14 @@ describe("pinned frame sequences", () => {
       now: () => Date.now(),
       newTaskId: () => `task-${++counter}`,
       newSeed: () => seed,
-      createSeat: (s) => ({
-        player: createRulePlayer(s),
-        usage: () => ({ llmCalls: 2, tokens: 345 }),
-      }),
+      games: [
+        createMinesweeperGame({
+          createSeat: (s) => ({
+            player: createRulePlayer(s),
+            usage: () => ({ llmCalls: 2, tokens: 345 }),
+          }),
+        }),
+      ],
       send: (raw) => lines.push(`${Date.now() - START_AT} ${raw}`),
     });
     brains.push(brain);

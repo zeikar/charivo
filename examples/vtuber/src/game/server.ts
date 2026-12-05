@@ -8,9 +8,8 @@ import { WebSocketServer } from "ws";
 import type { RawData, WebSocket } from "ws";
 import { A2A_AGENT_CARD_PATH, A2A_RPC_PATH, A2A_VERSION } from "./a2a.ts";
 import { createGameBrain } from "./brain.ts";
-import type { MatchSeat } from "./match.ts";
+import type { GameModule } from "./brain.ts";
 import type { OutboxTiming } from "./outbox.ts";
-import type { PlayStyle } from "./play-style.ts";
 import {
   GAME_ALLOWED_ORIGINS,
   GAME_EVENTS_PATH,
@@ -23,8 +22,8 @@ const MAX_BUFFERED_BYTES = 64 * 1024;
 
 export interface GameServerOptions {
   port: number;
-  createSeat: (style: PlayStyle) => MatchSeat;
-  /** Defaults to a random 32-bit seed per board. */
+  games: GameModule[];
+  /** Defaults to a random 32-bit seed per task. */
   newSeed?: () => number;
   timing?: Partial<OutboxTiming>;
 }
@@ -44,7 +43,7 @@ export function createGameServer(options: GameServerOptions): GameServer {
     now: () => Date.now(),
     newTaskId: () => randomUUID(),
     newSeed: options.newSeed ?? (() => randomInt(2 ** 32)),
-    createSeat: options.createSeat,
+    games: options.games,
     send: (raw) => broadcast(raw),
     timing: options.timing,
     // The first show declared owns the line waits; a later one takes over
