@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   A2A_TASK_NOT_CANCELABLE,
@@ -14,6 +15,7 @@ import {
   type A2ATaskState,
   type JsonRpcResponse,
 } from "./a2a";
+import { HARU_PLAY_STYLE } from "../app/lib/character";
 import { createGameBrain } from "./brain";
 import { CANCELED_STATE_TEXT, type MatchSeat } from "./match";
 import type { PlayStyle } from "./play-style";
@@ -767,4 +769,121 @@ describe("agentCard", () => {
     expect(card.skills.map((skill) => skill.id)).toEqual(["play-board"]);
     expect(card.skills[0].description).toContain("start board beginner");
   });
+});
+
+// The raw frames of a whole board, pinned so the game-module seam can move
+// without changing a byte the show sees. These literals are never edited.
+describe("pinned frame sequences", () => {
+  const START_AT = Date.UTC(2026, 0, 1);
+
+  async function record(
+    seed: number,
+    difficulty: "beginner" | "intermediate",
+    style: PlayStyle,
+    listener: (() => unknown) | undefined,
+  ) {
+    vi.setSystemTime(START_AT);
+    const lines: string[] = [];
+    let counter = 0;
+    const brain = createGameBrain({
+      listener,
+      now: () => Date.now(),
+      newTaskId: () => `task-${++counter}`,
+      newSeed: () => seed,
+      createSeat: (s) => ({
+        player: createRulePlayer(s),
+        usage: () => ({ llmCalls: 2, tokens: 345 }),
+      }),
+      send: (raw) => lines.push(`${Date.now() - START_AT} ${raw}`),
+    });
+    brains.push(brain);
+    const call = (method: string, params?: unknown) =>
+      brain.handleRpc(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        "1.0",
+      );
+    const task = taskOf(
+      call("SendMessage", {
+        message: {
+          messageId: "m1",
+          role: "ROLE_USER",
+          parts: [{ text: `start board ${difficulty}` }, { data: style }],
+        },
+      }),
+    );
+    await stepUntil(
+      () =>
+        taskOf(call("GetTask", { id: task.id })).status.state !==
+        "TASK_STATE_WORKING",
+    );
+    // Let the outbox flush whatever it still holds after the task ends.
+    await vi.advanceTimersByTimeAsync(60_000);
+    return {
+      state: taskOf(call("GetTask", { id: task.id })).status.state,
+      count: lines.length,
+      hash: createHash("sha256").update(lines.join("\n")).digest("hex"),
+    };
+  }
+
+  const cases = [
+    {
+      name: "a beginner win",
+      seed: WIN,
+      difficulty: "beginner" as const,
+      style: STYLE,
+      state: "TASK_STATE_COMPLETED",
+      silent: {
+        count: 39,
+        hash: "7939398eb2bee6f9c72ba7513f190747318aa981233bf50970dc425141d29b99",
+      },
+      unanswered: {
+        count: 43,
+        hash: "38a23ec075aa64681325736164ce42f7e2424d76277c1cf16c69ee18a56041c3",
+      },
+    },
+    {
+      name: "a beginner boom",
+      seed: BOOM,
+      difficulty: "beginner" as const,
+      style: STYLE,
+      state: "TASK_STATE_COMPLETED",
+      silent: {
+        count: 20,
+        hash: "4c655cfab5a0b25daa000237fa32aab5e69f9804d5f3cbcacced96908ddf98b5",
+      },
+      unanswered: {
+        count: 23,
+        hash: "2728b8e7ecfccb73972737109b2276666c290adb2f582ddc50931667396de4de",
+      },
+    },
+    {
+      name: "an intermediate board in Haru's style",
+      seed: 88,
+      difficulty: "intermediate" as const,
+      style: HARU_PLAY_STYLE,
+      state: "TASK_STATE_COMPLETED",
+      silent: {
+        count: 158,
+        hash: "1ec3a21d930f118fc41a9f3bf25a7b49ca6b1efb1fb1bb1d7d99afe8f386f1a3",
+      },
+      unanswered: {
+        count: 163,
+        hash: "a9c5e7e45c53cee4e117951d0cb65468ee99256c420598bf1eb99e95394565cb",
+      },
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name} sends the same frames with no listener`, async () => {
+      const got = await record(c.seed, c.difficulty, c.style, undefined);
+      expect(got.state).toBe(c.state);
+      expect({ count: got.count, hash: got.hash }).toEqual(c.silent);
+    });
+
+    it(`${c.name} sends the same frames with a listener that never answers`, async () => {
+      const got = await record(c.seed, c.difficulty, c.style, () => SHOW);
+      expect(got.state).toBe(c.state);
+      expect({ count: got.count, hash: got.hash }).toEqual(c.unanswered);
+    });
+  }
 });
