@@ -319,8 +319,7 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     agentCard(baseUrl) {
       return {
         name: options.games.map((game) => game.name).join(" and "),
-        description:
-          "Plays one Minesweeper board per task: a solver opens the certain cells and the play style decides the forced guesses.",
+        description: `Plays one game per task, one task at a time; the start command picks the game: ${options.games.map((game) => game.name).join(" or ")}.`,
         version: "0.1.0",
         supportedInterfaces: [
           {

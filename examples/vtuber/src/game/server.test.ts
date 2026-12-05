@@ -8,6 +8,12 @@ import {
   parseAgentCard,
   parseTask,
 } from "./a2a.ts";
+import { HARU_HIGH_LOW_STYLE } from "../app/lib/character.ts";
+import { createHighLowGame } from "./high-low/game.ts";
+import type { HighLowSeat } from "./high-low/match.ts";
+import { createHighLowRulePlayer } from "./high-low/player.ts";
+import type { HighLowPlayer } from "./high-low/player.ts";
+import type { HighLowStyle } from "./high-low/style.ts";
 import { CANCELED_STATE_TEXT } from "./match.ts";
 import type { MatchSeat } from "./match.ts";
 import { createMinesweeperGame } from "./minesweeper/game.ts";
@@ -63,6 +69,22 @@ const stuckSeat = (): MatchSeat => {
   return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
 };
 
+const deckRuleSeat = (style: HighLowStyle): HighLowSeat => ({
+  player: createHighLowRulePlayer(style),
+  usage: () => ({ llmCalls: 0, tokens: 0 }),
+});
+
+/** Shows the first card, then never calls, so the deck stays mid-game. */
+const stuckDeckSeat = (): HighLowSeat => {
+  const player: HighLowPlayer = {
+    decide: (_view, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  };
+  return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+};
+
 // A start bound no test outlives, so only a report ends a gated line's wait.
 const SILENT_SHOW_WAITS: Partial<OutboxTiming> = {
   lineStartMs: 60_000,
@@ -72,10 +94,14 @@ const SILENT_SHOW_WAITS: Partial<OutboxTiming> = {
 async function start(
   createSeat: (style: PlayStyle) => MatchSeat = ruleSeat,
   timing: Partial<OutboxTiming> = {},
+  createDeckSeat: (style: HighLowStyle) => HighLowSeat = deckRuleSeat,
 ) {
   const server = createGameServer({
     port: 0,
-    games: [createMinesweeperGame({ createSeat })],
+    games: [
+      createMinesweeperGame({ createSeat }),
+      createHighLowGame({ createSeat: createDeckSeat }),
+    ],
     newSeed: () => 27,
     timing: { ...FAST, ...timing },
   });
@@ -128,6 +154,16 @@ function startBoard(base: string) {
       messageId: "m1",
       role: "ROLE_USER",
       parts: [{ text: "start board beginner" }, { data: STYLE }],
+    },
+  });
+}
+
+function startDeck(base: string) {
+  return rpc(base, "SendMessage", {
+    message: {
+      messageId: "m1",
+      role: "ROLE_USER",
+      parts: [{ text: "start high-low" }, { data: HARU_HIGH_LOW_STYLE }],
     },
   });
 }
@@ -295,6 +331,19 @@ describe("game server", () => {
     });
   });
 
+  it("sends the last hilo frame at once to a socket connected mid-deck", async () => {
+    const { address, base } = await start(ruleSeat, {}, stuckDeckSeat);
+    const started = await taskOf(await startDeck(base));
+    expect(started.status.state).toBe("TASK_STATE_WORKING");
+    const client = connect(address.port);
+    await client.opened;
+    await until(() => client.frames.length > 0);
+    expect(parseGameFrame(client.frames[0] ?? "")).toMatchObject({
+      success: true,
+      view: { type: "hilo", run: 1, left: 51, status: "playing" },
+    });
+  });
+
   it("sends the canceled frames when a board is canceled", async () => {
     const { address, base } = await start(stuckSeat);
     const client = connect(address.port);
@@ -367,6 +416,25 @@ describe("game server", () => {
 
       await answerUntilWon(show);
       expect(gatedIds(show.frames).length).toBeGreaterThan(1);
+    });
+
+    it("holds a deck at its first gated line until its owning show answers", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      const started = await taskOf(await startDeck(base));
+      expect(started.status.state).toBe("TASK_STATE_WORKING");
+      const first = await firstWait(show.frames);
+      expect(show.frames.some((raw) => raw.includes('"type":"hilo"'))).toBe(
+        true,
+      );
+      // A mid-deck line, so the hold is the deck's and not the end's.
+      expect(
+        show.frames.find((raw) => raw.includes(`"id":"${first}"`)),
+      ).not.toContain("That deck is over");
+      expect(await stillHeld(show.frames, first)).toBe(true);
+
+      await report(show.ws, { type: "line", id: first, state: "over" });
+      await until(() => boardsAfter(show.frames, first) > 0);
     });
 
     it("ignores line frames from a socket that declared no show", async () => {

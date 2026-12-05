@@ -1,3 +1,8 @@
+import { createHighLowGame } from "./high-low/game.ts";
+import { createHighLowLlmPlayer } from "./high-low/llm-player.ts";
+import type { HighLowSeat } from "./high-low/match.ts";
+import { createHighLowRulePlayer, decisive } from "./high-low/player.ts";
+import type { HighLowStyle } from "./high-low/style.ts";
 import { createLlmPlayer } from "./llm-player.ts";
 import type { LlmProcessBudget } from "./llm-player.ts";
 import type { MatchSeat } from "./match.ts";
@@ -13,7 +18,7 @@ import { GAME_HOST, GAME_PORT } from "./protocol.ts";
 
 // The only place the game reads the key. It is never logged.
 const apiKey = process.env.OPENAI_API_KEY;
-// Shared by every board's LLM player, so the per-process cap holds.
+// Shared by every board's and deck's LLM player, so the per-process cap holds.
 const processBudget: LlmProcessBudget = { calls: 0 };
 
 function createSeat(style: PlayStyle): MatchSeat {
@@ -32,17 +37,42 @@ function createSeat(style: PlayStyle): MatchSeat {
   };
 }
 
+function createHighLowSeat(style: HighLowStyle): HighLowSeat {
+  const rule = createHighLowRulePlayer(style);
+  if (!apiKey) {
+    return { player: rule, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+  }
+  const llm = createHighLowLlmPlayer({
+    apiKey,
+    fetch,
+    rule,
+    style,
+    processBudget,
+  });
+  return {
+    player: createHybridPlayer({
+      rule,
+      llm,
+      shouldUseLlm: (view) => decisive(view, style) !== null,
+    }),
+    usage: () => llm.usage(),
+  };
+}
+
 const game = createGameServer({
   port: GAME_PORT,
-  games: [createMinesweeperGame({ createSeat })],
+  games: [
+    createMinesweeperGame({ createSeat }),
+    createHighLowGame({ createSeat: createHighLowSeat }),
+  ],
 });
 
 try {
   const address = await game.listen();
   console.log(
     apiKey
-      ? "Player: hybrid (solver, OpenAI on forced guesses)"
-      : "Player: rule only (no OPENAI_API_KEY)",
+      ? "Games: Minesweeper and High-Low. Player: hybrid (rules, OpenAI on forced guesses and decisive calls)"
+      : "Games: Minesweeper and High-Low. Player: rule only (no OPENAI_API_KEY)",
   );
   console.log(`Game listening on http://${GAME_HOST}:${address.port}`);
 } catch (error) {

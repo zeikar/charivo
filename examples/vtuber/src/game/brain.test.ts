@@ -15,8 +15,12 @@ import {
   type A2ATaskState,
   type JsonRpcResponse,
 } from "./a2a";
-import { HARU_PLAY_STYLE } from "../app/lib/character";
+import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "../app/lib/character";
 import { createGameBrain, type GameModule, type GameRunContext } from "./brain";
+import { createHighLowGame } from "./high-low/game";
+import { CANCELED_DECK_STATE_TEXT, type HighLowSeat } from "./high-low/match";
+import { createHighLowRulePlayer, type HighLowPlayer } from "./high-low/player";
+import type { HighLowStyle } from "./high-low/style";
 import { CANCELED_STATE_TEXT, type MatchSeat } from "./match";
 import { createMinesweeperGame } from "./minesweeper/game";
 import type { PlayStyle } from "./play-style";
@@ -25,6 +29,7 @@ import type { OutboxTiming } from "./outbox";
 import { parseGameFrame } from "./protocol";
 import type {
   GameBoardFrame,
+  GameHiLoFrame,
   GameMessage,
   GameNotifyMessage,
 } from "./protocol";
@@ -44,8 +49,14 @@ const STYLE: PlayStyle = {
 const WIN = 27;
 const BOOM = 24;
 
+// A seeded deck as the rule player plays it in Haru's style (see
+// high-low/match.test.ts); any deck runs to its last card.
+const DECK = 3;
+const DECK_STYLE: HighLowStyle = HARU_HIGH_LOW_STYLE;
+
 const WIN_LINE = /^That board is over: you won/;
 const END_LINE = /^That board is over: /;
+const DECK_END_LINE = /^That deck is over: /;
 const ANNOUNCEMENT = /^You see no safe cell and will take /;
 
 // A show that has declared itself and owns the waits; it reports nothing
@@ -65,14 +76,27 @@ function stuckSeat(signals: AbortSignal[] = []): MatchSeat {
   return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
 }
 
+/** Never calls; rejects once the deck aborts it. */
+function stuckDeckSeat(): HighLowSeat {
+  const player: HighLowPlayer = {
+    decide: (_view, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  };
+  return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+}
+
 type Frame =
   | { kind: "board"; board: GameBoardFrame }
+  | { kind: "hilo"; hilo: GameHiLoFrame }
   | { kind: "message"; message: GameMessage };
 
 function setup(
   options: {
     seeds?: number[];
     seats?: Array<(style: PlayStyle) => MatchSeat>;
+    deckSeats?: Array<(style: HighLowStyle) => HighLowSeat>;
     timing?: Partial<OutboxTiming>;
     listener?: () => unknown;
   } = {},
@@ -80,7 +104,9 @@ function setup(
   let counter = 0;
   const seeds = [...(options.seeds ?? [WIN])];
   const seats = [...(options.seats ?? [])];
+  const deckSeats = [...(options.deckSeats ?? [])];
   const styles: PlayStyle[] = [];
+  const deckStyles: HighLowStyle[] = [];
   const frames: Frame[] = [];
   const brain = createGameBrain({
     timing: options.timing,
@@ -100,15 +126,27 @@ function setup(
           };
         },
       }),
+      createHighLowGame({
+        createSeat: (style) => {
+          deckStyles.push(style);
+          const seat = deckSeats.shift();
+          if (seat) return seat(style);
+          return {
+            player: createHighLowRulePlayer(style),
+            usage: () => ({ llmCalls: 3, tokens: 456 }),
+          };
+        },
+      }),
     ],
     send: (raw) => {
       const parsed = parseGameFrame(raw);
       if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
       if ("view" in parsed) {
-        if (parsed.view.type !== "board") {
-          throw new Error(`unexpected view frame: ${raw}`);
+        if (parsed.view.type === "board") {
+          frames.push({ kind: "board", board: parsed.view });
+        } else {
+          frames.push({ kind: "hilo", hilo: parsed.view });
         }
-        frames.push({ kind: "board", board: parsed.view });
       } else {
         frames.push({ kind: "message", message: parsed.message });
       }
@@ -127,7 +165,18 @@ function setup(
     });
   const send = (text: string, style: unknown = STYLE) =>
     sendParts([{ text }, { data: style }]);
-  return { brain, frames, styles, call, send, sendParts };
+  const startDeck = (style: unknown = DECK_STYLE) =>
+    send("start high-low", style);
+  return {
+    brain,
+    frames,
+    styles,
+    deckStyles,
+    call,
+    send,
+    sendParts,
+    startDeck,
+  };
 }
 
 const brains: ReturnType<typeof createGameBrain>[] = [];
@@ -163,6 +212,8 @@ const statusText = (task: A2ATask) =>
   task.status.message ? textOfMessage(task.status.message) : "";
 const boards = (frames: Frame[]) =>
   frames.flatMap((f) => (f.kind === "board" ? [f.board] : []));
+const hilos = (frames: Frame[]) =>
+  frames.flatMap((f) => (f.kind === "hilo" ? [f.hilo] : []));
 const spokenTexts = (frames: Frame[]) =>
   frames.flatMap((f) =>
     f.kind === "message" &&
@@ -216,6 +267,13 @@ async function playToEnd(frames: Frame[], from = 0) {
     await vi.advanceTimersToNextTimerAsync();
   }
   throw new Error("the board did not end");
+}
+
+/** Plays until a deck after `frames[from]` ends. */
+async function playDeckToEnd(frames: Frame[], from = 0) {
+  await stepUntil(() =>
+    hilos(frames.slice(from)).some((h) => h.status === "over"),
+  );
 }
 
 describe("starting a board", () => {
@@ -582,6 +640,173 @@ describe("cancel", () => {
   });
 });
 
+describe("a High-Low deck", () => {
+  it("starts a working task whose view frames are all hilo, and builds the seat from the style part", async () => {
+    const { startDeck, deckStyles, styles, frames } = setup({ seeds: [DECK] });
+    const task = taskOf(startDeck({ ...DECK_STYLE, extra: "ignored" }));
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(statusText(task)).toBe("Deck started");
+    expect(deckStyles).toEqual([DECK_STYLE]);
+    expect(styles).toEqual([]);
+    // The first card is published before SendMessage returns.
+    expect(hilos(frames)[0]).toMatchObject({ run: 1, status: "playing" });
+
+    await playDeckToEnd(frames);
+    expect(boards(frames)).toEqual([]);
+    expect(hilos(frames).length).toBeGreaterThan(51);
+  });
+
+  it("shows progress in the status message as the deck plays", async () => {
+    const { startDeck, call } = setup({ seeds: [DECK] });
+    const { id } = taskOf(startDeck());
+    await vi.advanceTimersByTimeAsync(10_000);
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(statusText(task)).toMatch(/^Playing: [1-9]\d* of 51 cards turned/);
+  });
+
+  it("rejects a missing, a second or a malformed style part with its reason", () => {
+    const { sendParts, startDeck, deckStyles, frames } = setup();
+    const missing = taskOf(sendParts([{ text: "start high-low" }]));
+    const second = taskOf(
+      sendParts([
+        { text: "start high-low" },
+        { data: DECK_STYLE },
+        { data: DECK_STYLE },
+      ]),
+    );
+    for (const task of [missing, second]) {
+      expect(task.status.state).toBe("TASK_STATE_REJECTED");
+      expect(statusText(task)).toContain('"start high-low" needs exactly one');
+    }
+    const malformed = taskOf(startDeck({ ...DECK_STYLE, closeMargin: 0.5 }));
+    expect(malformed.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(malformed)).toContain("malformed High-Low style");
+    expect(statusText(malformed)).toContain("closeMargin");
+    // A Minesweeper play style is not a High-Low style.
+    const playStyle = taskOf(startDeck(STYLE));
+    expect(playStyle.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(playStyle)).toContain("malformed High-Low style");
+    expect(deckStyles).toEqual([]);
+    expect(frames).toEqual([]);
+  });
+
+  it("names both start commands when no game claims a command", () => {
+    const { send } = setup();
+    for (const text of ["start high-low now", "start deck", "dance"]) {
+      const task = taskOf(send(text, DECK_STYLE));
+      expect(task.status.state).toBe("TASK_STATE_REJECTED");
+      expect(statusText(task)).toContain('"start board beginner"');
+      expect(statusText(task)).toContain('"start high-low"');
+    }
+  });
+
+  it("completes on the last card with the result in the high-low-result artifact", async () => {
+    const { startDeck, call, frames } = setup({ seeds: [DECK] });
+    const start = Date.now();
+    const { id } = taskOf(startDeck());
+    await playDeckToEnd(frames);
+
+    const last = hilos(frames).at(-1)!;
+    expect(last.status).toBe("over");
+    const task = taskOf(call("GetTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(statusText(task)).toBe("Deck over");
+    expect(task.artifacts).toHaveLength(1);
+    const [artifact] = task.artifacts!;
+    expect(artifact.artifactId).toBe(`${id}:result`);
+    expect(artifact.name).toBe("high-low-result");
+    const data = artifact.parts[1].data as Record<string, number>;
+    expect(Object.keys(data).sort()).toEqual(
+      [
+        "banked",
+        "busts",
+        "cashOuts",
+        "durationMs",
+        "llmCalls",
+        "playerTokens",
+        "runs",
+      ].sort(),
+    );
+    expect(data).toMatchObject({
+      banked: last.banked,
+      durationMs: Date.now() - start,
+      llmCalls: 3,
+      playerTokens: 456,
+    });
+    const settled = hilos(frames).filter((h) => h.outcome !== undefined);
+    expect(data.busts).toBe(settled.filter((h) => h.outcome === "bust").length);
+    expect(data.cashOuts).toBe(
+      settled.filter((h) => h.outcome === "banked").length,
+    );
+    expect(data.runs).toBe(last.run);
+    expect(artifact.parts[0].text).toBe(
+      `Banked ${data.banked} points over ${data.runs} runs in ${Math.round(data.durationMs / 1000)} s, with ${data.cashOuts} ${data.cashOuts === 1 ? "cash-out" : "cash-outs"} and ${data.busts} ${data.busts === 1 ? "bust" : "busts"}`,
+    );
+    expect(spokenTexts(frames).some((t) => DECK_END_LINE.test(t))).toBe(true);
+  });
+
+  it("cancels a running deck with the Deck canceled text and only the canceled frames", async () => {
+    const { startDeck, call, frames } = setup({ deckSeats: [stuckDeckSeat] });
+    const { id } = taskOf(startDeck());
+    await vi.advanceTimersByTimeAsync(5_000);
+    const sent = frames.length;
+
+    const task = taskOf(call("CancelTask", { id }));
+    expect(task.status.state).toBe("TASK_STATE_CANCELED");
+    expect(statusText(task)).toBe("Deck canceled");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const after = frames.slice(sent);
+    expect(after).toEqual([
+      { kind: "hilo", hilo: expect.objectContaining({ status: "canceled" }) },
+      {
+        kind: "message",
+        message: {
+          type: "context",
+          key: "state",
+          text: CANCELED_DECK_STATE_TEXT,
+        },
+      },
+    ]);
+    expect(taskOf(call("GetTask", { id })).artifacts).toBeUndefined();
+  });
+});
+
+describe("one task at a time", () => {
+  it("rejects a board while a deck runs, naming the deck", () => {
+    const { send, startDeck, styles } = setup({ deckSeats: [stuckDeckSeat] });
+    startDeck();
+    const task = taskOf(send("start board beginner"));
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toBe(
+      "A deck is already running. Cancel it first.",
+    );
+    expect(styles).toEqual([]);
+  });
+
+  it("rejects a deck while a board runs, naming the board", () => {
+    const { send, startDeck, deckStyles, frames } = setup({
+      seats: [() => stuckSeat()],
+    });
+    send("start board beginner");
+    const task = taskOf(startDeck());
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toBe(
+      "A board is already running. Cancel it first.",
+    );
+    expect(deckStyles).toEqual([]);
+    expect(hilos(frames)).toEqual([]);
+  });
+
+  it("still checks a deck's style part while a board runs", () => {
+    const { send, startDeck } = setup({ seats: [() => stuckSeat()] });
+    send("start board beginner");
+    expect(statusText(taskOf(startDeck(STYLE)))).toContain(
+      "malformed High-Low style",
+    );
+  });
+});
+
 describe("the show's line reports", () => {
   const ruleSeat = (style: PlayStyle): MatchSeat => ({
     player: createRulePlayer(style),
@@ -687,6 +912,54 @@ describe("the show's line reports", () => {
     expect(spokenTexts(frames.slice(third)).some((t) => END_LINE.test(t))).toBe(
       false,
     );
+  });
+
+  it("opens a board after a deck only once the deck's end line is over", async () => {
+    const { brain, send, startDeck, frames } = setup({
+      seeds: [DECK, WIN],
+      seats: [() => stuckSeat()],
+      listener: () => SHOW,
+    });
+    startDeck();
+    await playDeckToEnd(frames);
+    const deckEnd = gated(frames).at(-1)!;
+    expect(deckEnd.text).toMatch(DECK_END_LINE);
+    expect(frames.at(-1)).toEqual({ kind: "message", message: deckEnd });
+
+    const next = frames.length;
+    send("start board beginner");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(frames.slice(next)).toEqual([]);
+    brain.line(deckEnd.id, "over", SHOW);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boards(frames.slice(next))[0]).toMatchObject({ status: "playing" });
+    expect(hilos(frames.slice(next))).toEqual([]);
+  });
+
+  it("opens a deck after a board only once the board's end line is over", async () => {
+    const { brain, send, startDeck, frames } = setup({
+      seeds: [BOOM, DECK],
+      seats: [ruleSeat],
+      deckSeats: [stuckDeckSeat],
+      listener: () => SHOW,
+    });
+    send("start board beginner");
+    await playToEnd(frames);
+    const boardEnd = gated(frames).at(-1)!;
+    expect(boardEnd.text).toMatch(END_LINE);
+    expect(frames.at(-1)).toEqual({ kind: "message", message: boardEnd });
+
+    const next = frames.length;
+    startDeck();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(frames.slice(next)).toEqual([]);
+    brain.line(boardEnd.id, "over", SHOW);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hilos(frames.slice(next))[0]).toMatchObject({
+      run: 1,
+      status: "playing",
+    });
+    expect(boards(frames.slice(next))).toEqual([]);
   });
 
   it("opens a new board inside its SendMessage after a cancel during the announcement's wait", async () => {
@@ -839,9 +1112,14 @@ describe("agentCard", () => {
     expect(card.capabilities.streaming).toBe(false);
     expect(card.defaultInputModes).toEqual(["text/plain"]);
     expect(card.defaultOutputModes).toEqual(["text/plain"]);
-    expect(card.name).toBe("Minesweeper");
-    expect(card.skills.map((skill) => skill.id)).toEqual(["play-board"]);
+    expect(card.name).toBe("Minesweeper and High-Low");
+    expect(card.description).toContain("Minesweeper or High-Low");
+    expect(card.skills.map((skill) => skill.id)).toEqual([
+      "play-board",
+      "play-high-low",
+    ]);
     expect(card.skills[0].description).toContain("start board beginner");
+    expect(card.skills[1].description).toContain("start high-low");
   });
 });
 
@@ -869,6 +1147,12 @@ describe("pinned frame sequences", () => {
           createSeat: (s) => ({
             player: createRulePlayer(s),
             usage: () => ({ llmCalls: 2, tokens: 345 }),
+          }),
+        }),
+        createHighLowGame({
+          createSeat: (s) => ({
+            player: createHighLowRulePlayer(s),
+            usage: () => ({ llmCalls: 0, tokens: 0 }),
           }),
         }),
       ],
