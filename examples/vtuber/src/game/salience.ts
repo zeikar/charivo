@@ -11,36 +11,18 @@ import type {
   Difficulty,
 } from "./minesweeper/board.ts";
 import type { PlayerDecision } from "./player.ts";
-import { GAME_MAX_TEXT_LENGTH } from "./protocol.ts";
-import type { GameNotifyMessage } from "./protocol.ts";
+import { GATED_TTL_MS, gated, guarded, spoken } from "./lines.ts";
+import type { NotifyDraft, SalienceCandidate } from "./lines.ts";
 
-/**
- * Above the Director's line interval and failure backoff, so admission never
- * refuses a spoken result. A result can still go stale in the queue behind a
- * long line it may not cut, such as an answer to a viewer.
- */
-export const SPOKEN_TTL_MS = 20_000;
-/**
- * The TTL of a line the game waits for. Below the 12 s the game waits for the
- * show to start it, so a gated line starts in time or is never spoken.
- */
-export const GATED_TTL_MS = 10_000;
+export { GATED_TTL_MS, SPOKEN_TTL_MS } from "./lines.ts";
+export type { NotifyDraft, SalienceCandidate } from "./lines.ts";
+
 export const BIG_CASCADE_CELLS = 15;
 /** The near win fires when a move leaves this many safe cells or fewer. */
 export const NEAR_WIN_SAFE_CELLS = 3;
 export const GUESS_PENDING_TTL_MS = 3_000;
 /** How many recent moves `stateText` lists. */
 export const STATE_LAST_MOVES = 3;
-
-/** A notify before the outbox gives it an `id` and `sentAt`. */
-export type NotifyDraft = Omit<GameNotifyMessage, "type" | "id" | "sentAt">;
-
-export interface SalienceCandidate {
-  score: number;
-  /** Set on a line the game waits for: before its next move, or after a board's end. */
-  gate?: "move" | "end";
-  draft: NotifyDraft;
-}
 
 export type MoveKind = "opening" | "certain" | "guess";
 
@@ -106,7 +88,6 @@ const NUMBER_WORDS = [
   "ten",
 ];
 
-const codePoints = (text: string) => [...text].length;
 const label = (cell: CellPos) => cellLabel(cell.col, cell.row);
 const plural = (n: number, one: string, many: string) =>
   `${n === 1 ? "one" : n} ${n === 1 ? one : many}`;
@@ -127,39 +108,6 @@ function guessPart(cell: CellPos, move: MoveFacts, withReason: boolean) {
   if (move.exact) text += ` ${oddsPhrase(move.risk)}`;
   if (withReason && move.by === "llm") text += ` (${move.reason})`;
   return text;
-}
-
-// An over-long text is rejected on the wire, not truncated, so a text over
-// the cap is recomposed without its reason clause rather than lost.
-function guarded(compose: (withReason: boolean) => string): string {
-  const full = compose(true);
-  return codePoints(full) <= GAME_MAX_TEXT_LENGTH ? full : compose(false);
-}
-
-function spoken(
-  score: number,
-  urgency: NotifyDraft["urgency"],
-  text: string,
-  affectHint?: string,
-): SalienceCandidate {
-  const draft: NotifyDraft = { urgency, ttlMs: SPOKEN_TTL_MS, text };
-  if (affectHint !== undefined) draft.affectHint = affectHint;
-  return { score, draft };
-}
-
-/**
- * A line the game waits for: `high`, so it cuts idle filler, and expired
- * before the game stops waiting for the show to start it.
- */
-function gated(
-  candidate: SalienceCandidate,
-  gate: "move" | "end",
-): SalienceCandidate {
-  return {
-    ...candidate,
-    gate,
-    draft: { ...candidate.draft, urgency: "high", ttlMs: GATED_TTL_MS },
-  };
 }
 
 /** The line that announces a guess before its click. It states no outcome. */

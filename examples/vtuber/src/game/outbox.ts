@@ -10,7 +10,7 @@
 
 import { parseGameFrame } from "./protocol.ts";
 import type { GameBoardFrame, GameNotifyMessage } from "./protocol.ts";
-import type { NotifyDraft, SalienceCandidate } from "./salience.ts";
+import type { NotifyDraft, SalienceCandidate } from "./lines.ts";
 
 export interface OutboxTiming {
   /** Between certain moves. */
