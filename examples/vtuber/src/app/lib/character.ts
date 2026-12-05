@@ -1,4 +1,5 @@
 import type { AffectMap, Character } from "@charivo/core";
+import type { HighLowStyle } from "../../game/high-low/style";
 import type { PlayStyle } from "../../game/play-style";
 
 export const HARU_CHARACTER: Character = {
@@ -31,6 +32,19 @@ export const HARU_PLAY_STYLE: PlayStyle = {
   flagMines: true,
   opening: "center",
   skill: "novice",
+};
+
+// How Haru plays a High-Low deck: the show sends it with each start. A call
+// counts as close when the two sides' chances are within ten points of each
+// other, and from 300 points an unsure call puts a big pot at stake, which she
+// banks; the README's Game Brain section has the measured rates. The digest is
+// for the LLM player's prompt and says the same.
+export const HARU_HIGH_LOW_STYLE: HighLowStyle = {
+  digest:
+    "Haru plays by feel: she calls the side that feels likelier, and once the pot gets big and the next card is anyone's guess, it gets scary and she banks it.",
+  hesitationMs: 2500,
+  closeMargin: 0.1,
+  bigPot: 300,
 };
 
 // Haru wears Twin, the Iki web demo's twin-tails model (a bust, drawn and
