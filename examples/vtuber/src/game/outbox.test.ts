@@ -331,6 +331,20 @@ describe("wait", () => {
     expect(done).toBe(true);
   });
 
+  it("treats a negative time as none, never handing it to a timer", async () => {
+    const { outbox } = setup();
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    let done = false;
+    void outbox.wait(-486, new AbortController().signal).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+    for (const [, delay] of timers.mock.calls) {
+      expect(delay ?? 0).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it("rejects with the reason when aborted, during or before the wait", async () => {
     const { outbox } = setup();
     const controller = new AbortController();

@@ -77,7 +77,7 @@ export interface Outbox {
   view(frame: GameViewFrame): void;
   /** The last view frame sent, serialized, or null before the first. */
   lastView(): string | null;
-  /** Resolves after `ms`; rejects with the signal's reason once it aborts. */
+  /** Resolves after `ms`, a negative one counting as 0; rejects with the signal's reason once it aborts. */
   wait(ms: number, signal: AbortSignal): Promise<void>;
   /** A show's report on a followed line; ignored unless `from` is the listener it was sent under. */
   line(id: string, state: LineState, from: unknown): void;
@@ -353,10 +353,13 @@ export function createOutbox({
           clearTimeout(timer);
           reject(signal.reason);
         };
-        const timer = setTimeout(() => {
-          signal.removeEventListener("abort", onAbort);
-          resolve();
-        }, ms);
+        const timer = setTimeout(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          Math.max(0, ms),
+        );
         signal.addEventListener("abort", onAbort, { once: true });
       });
     },

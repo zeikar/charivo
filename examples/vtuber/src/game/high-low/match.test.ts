@@ -568,6 +568,30 @@ describe("a deck run with no show", () => {
     await done;
   });
 
+  it("sends a cash-out's banked frame at the decision when the decision outlasts the hold, with no negative timer", async () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const { player, calls } = gatedPlayer();
+    const { match, frames } = setup({ seed: POT_CASH_OUT, player });
+    const done = match.start();
+    await advanceUntil(() => calls.length === 1);
+    await vi.advanceTimersByTimeAsync(STYLE.hesitationMs + 486);
+    expect(hilos(frames).some((h) => h.outcome === "banked")).toBe(false);
+
+    const releasedAt = Date.now();
+    calls[0].release();
+    await vi.advanceTimersByTimeAsync(0);
+    const banked = frames.find(
+      (f) => f.kind === "hilo" && f.hilo.outcome === "banked",
+    );
+    expect(banked?.at).toBe(releasedAt);
+    for (const [, delay] of timers.mock.calls) {
+      expect(delay ?? 0).toBeGreaterThanOrEqual(0);
+    }
+
+    match.cancel();
+    await done;
+  });
+
   it("clamps the hold to the outbox bounds", async () => {
     const { match, frames } = setup({
       seed: CLOSE_FIRST,
