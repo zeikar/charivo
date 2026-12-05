@@ -418,11 +418,15 @@ export function useVtuberShow({
           body: session.body,
           report: game.report,
           onHint: session.hints.remember,
+          onEvent: game.lines.track,
         }),
       ],
     });
     directorRef.current = director;
     unsubscribeRef.current = director.subscribe((next, entries) => {
+      // Before the session guard: the game is told even of a show whose
+      // session was replaced.
+      game.lines.onDirector(next, entries);
       if (sessionRef.current !== session) return;
       setSnapshot(next);
       if (entries.length > 0) {

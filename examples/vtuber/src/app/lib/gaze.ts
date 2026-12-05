@@ -45,8 +45,8 @@ export function gazeTarget(scene: GazeScene): GazeTarget {
       ? { kind: "cell", label: board.boomCell }
       : onBoard;
   }
-  // Whatever she is saying: a pick is up for a few seconds and gets no line of
-  // its own, so it often comes during one.
+  // Whatever she is saying: a pick is up for a few seconds, and its
+  // announcement is a short line that often comes during another.
   if (board?.pending !== undefined) {
     return { kind: "cell", label: board.pending };
   }
