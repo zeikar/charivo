@@ -90,6 +90,13 @@ export const SHOW_DIRECTOR_CONFIG: DirectorConfig = {
   idleAfterMs: 3_000,
   minLineIntervalMs: 9_000,
   failedLineBackoffMs: 14_000,
+  // Both games pace their own lines (Minesweeper by the outbox's spoken gap,
+  // High-Low by waiting for each line to end), so the cooldown only stops a
+  // burst. High-Low leaves as little as 1 s between two lines: a call's
+  // result can follow a quickly finished announcement by the pending
+  // minimum alone. The cooldown sits 250 ms under that, since the Director
+  // times each event as its frame arrives, not as the game sends it.
+  agentCooldownMs: 750,
 };
 
 /** "Topic 2 of 3: A recent trip" — topics are counted apart from the opening and ending. */

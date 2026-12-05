@@ -9,9 +9,12 @@ import { vi } from "vitest";
 import type { ConversationBrain } from "@charivo/core";
 import {
   createDirector,
+  type CharacterPort,
   type DirectorLogEntry,
+  type ExternalShowEvent,
   type Segment,
   type ShowEvent,
+  type ShowEventSource,
   type ShowPlan,
 } from "../../director";
 import { createFakePort } from "../../director/fake-port";
@@ -30,6 +33,7 @@ import {
 } from "../../game/protocol";
 import { NEXT_BOARD_DELAY_MS } from "./board-autoplay";
 import type { GameStartRequest } from "./game-task-client";
+import { createLineHints } from "./line-hints";
 import { createLineReports } from "./line-reports";
 import { SHOW_DIRECTOR_CONFIG } from "./show-plan";
 
@@ -87,6 +91,14 @@ export interface FloorGatingOptions<K extends string> {
   ends: (view: GameViewFrame) => boolean;
   /** A spoken notify's kind; a line the game does not wait for is "routine". */
   lineKind: (message: GameNotifyMessage) => K;
+  /**
+   * How long the line at speak call `index` plays; `classified` is true for a
+   * line with no game affect hint, which the show classifies before speaking.
+   * Defaults to `lineDurationMs`.
+   */
+  lineDurationMs?: (index: number, classified: boolean) => number;
+  /** Extra sources for the Director, after the game source. */
+  sources?: readonly ShowEventSource<ExternalShowEvent>[];
 }
 
 function durationOf(segment: Segment): number {
@@ -178,6 +190,9 @@ export function runGame<K extends string>(
     },
   });
   const { brain, body } = stubs();
+  // Found as the show finds it: the source remembers each event's hint, and
+  // the port looks it up as the line starts.
+  const hints = createLineHints();
   const source = createCharivoGameSource({
     feed: {
       subscribe(listener) {
@@ -188,16 +203,29 @@ export function runGame<K extends string>(
     brain,
     body,
     report: (entry) => reports.push(entry),
+    onHint: hints.remember,
     onEvent(id, event) {
       tracked.set(event, id);
       lines.track(id, event);
     },
   });
+  const duration = options.lineDurationMs ?? lineDurationMs;
+  // Read synchronously inside speak(), just after the line's hint was looked up.
+  const fake = createFakePort({
+    durationMs: (index) => duration(index, hints.current() === undefined),
+  });
+  const port: CharacterPort = {
+    speak(input) {
+      hints.start(input);
+      return fake.speak(input);
+    },
+    interrupt: () => fake.interrupt(),
+  };
   const director = createDirector({
-    port: createFakePort({ durationMs: lineDurationMs }),
+    port,
     plan,
     config: SHOW_DIRECTOR_CONFIG,
-    sources: [source],
+    sources: [source, ...(options.sources ?? [])],
   });
   director.subscribe((snapshot, entries) => {
     log.push(...entries);

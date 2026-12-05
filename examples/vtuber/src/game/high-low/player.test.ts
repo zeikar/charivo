@@ -16,6 +16,7 @@ const style: HighLowStyle = {
   hesitationMs: 2500,
   closeMargin: 0.1,
   bigPot: 300,
+  talkEvery: 3,
 };
 
 /** A playing turn on the eight of spades; `higher` and `lower` are what matter. */

@@ -12,8 +12,9 @@ import type { GameNotifyMessage } from "./protocol.ts";
  */
 export const SPOKEN_TTL_MS = 20_000;
 /**
- * The TTL of a line the game waits for. Below the 12 s the game waits for the
- * show to start it, so a gated line starts in time or is never spoken.
+ * The TTL of a line the game waits for, whatever its urgency. Below the 12 s
+ * the game waits for the show to start it, so a waited line starts while the
+ * game still waits for it or never.
  */
 export const GATED_TTL_MS = 10_000;
 
@@ -22,8 +23,17 @@ export type NotifyDraft = Omit<GameNotifyMessage, "type" | "id" | "sentAt">;
 
 export interface SalienceCandidate {
   score: number;
-  /** Set on a line the game waits for: before its next move, or after a board's end. */
+  /**
+   * Set on a line the game waits for: before its next move, or after a
+   * board's end. Such a line need not be `high`; it starts while the game
+   * still waits for it or never.
+   */
   gate?: "move" | "end";
+  /**
+   * Once the show reports the line started, the game waits until it reports
+   * it over: a slow but healthy line has no speak bound to outlast.
+   */
+  toEnd?: boolean;
   draft: NotifyDraft;
 }
 
@@ -59,5 +69,22 @@ export function gated(
     ...candidate,
     gate,
     draft: { ...candidate.draft, urgency: "high", ttlMs: GATED_TTL_MS },
+  };
+}
+
+/**
+ * A line the game waits for until it is over, keeping its urgency: it waits
+ * without jumping a viewer's chat in the Director's queue, and expires before
+ * the game stops waiting for the show to start it.
+ */
+export function waited(
+  candidate: SalienceCandidate,
+  gate: "move" | "end" = "move",
+): SalienceCandidate {
+  return {
+    ...candidate,
+    gate,
+    toEnd: true,
+    draft: { ...candidate.draft, ttlMs: GATED_TTL_MS },
   };
 }

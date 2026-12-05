@@ -660,6 +660,25 @@ describe("a High-Low deck", () => {
     );
   });
 
+  it("starts a working task from a style with no talkEvery, seating the player with 3", () => {
+    const { startDeck, deckStyles } = setup({ seeds: [DECK] });
+    const { talkEvery: _omitted, ...written } = DECK_STYLE;
+    const task = taskOf(startDeck(written));
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(deckStyles).toEqual([{ ...DECK_STYLE, talkEvery: 3 }]);
+  });
+
+  it("rejects a style whose talkEvery is 0 with its reason", () => {
+    const { startDeck, deckStyles } = setup();
+    const task = taskOf(startDeck({ ...DECK_STYLE, talkEvery: 0 }));
+    expect(task.status.state).toBe("TASK_STATE_REJECTED");
+    expect(statusText(task)).toContain("malformed High-Low style");
+    expect(statusText(task)).toContain(
+      "talkEvery must be an integer of at least 1",
+    );
+    expect(deckStyles).toEqual([]);
+  });
+
   it("shows progress in the status message as the deck plays", async () => {
     const { startDeck, call } = setup({ seeds: [DECK] });
     const { id } = taskOf(startDeck());

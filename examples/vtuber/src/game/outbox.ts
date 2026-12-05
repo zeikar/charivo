@@ -1,12 +1,13 @@
 // The outbox: every frame the game sends, and all of the game's timing. It
 // stamps notifies with their id and sentAt, validates each frame before it
-// leaves, and paces routine spoken notifies with a margin over the Director's
-// agent cooldown, so a sent result is never refused for arriving too soon. A
-// gated notify, a line the game waits for, is sent at once. While a show
-// listens, the outbox follows each spoken notify it sends through the show's
-// line reports and owns the wait for each gated one, bounded by its own
-// timers. The match waits on it for its move cadence, cascade pause, guess
-// hold and those lines.
+// leaves, and paces routine spoken notifies by the spoken gap, how often
+// Minesweeper offers routine commentary. A gated notify, a line the game
+// waits for, is sent at once whatever its urgency. While a show listens, the
+// outbox follows each spoken notify it sends through the show's line reports
+// and owns the wait for each gated one, bounded by its own timers; a `toEnd`
+// line has no speak bound and is waited for until it is over. The match
+// waits on it for its move cadence, cascade pause, guess hold and those
+// lines.
 
 import { parseGameFrame } from "./protocol.ts";
 import type { GameNotifyMessage, GameViewFrame } from "./protocol.ts";
@@ -22,11 +23,11 @@ export interface OutboxTiming {
   guessHoldMaxMs: number;
   /** The least time the pending-cell highlight is shown before the reveal. */
   pendingMinShowMs: number;
-  /** A routine notify waits this long after the last spoken notify; above the Director's 10 s agent cooldown. */
+  /** A routine notify waits this long after the last spoken notify: how often Minesweeper offers routine commentary. */
   spokenGapMs: number;
   /** How long a gated line's wait lasts with no `started` from the show. */
   lineStartMs: number;
-  /** How long a line counts as spoken after its first `started`, with no `over`. */
+  /** How long a line counts as spoken after its first `started`, with no `over`; a `toEnd` line has no such bound. */
   lineSpeakMs: number;
   /** Between face-only reflexes. */
   reflexGapMs: number;
@@ -87,14 +88,15 @@ export interface Outbox {
   settled(id: string | null, signal: AbortSignal): Promise<void>;
   /** Resolves once every line being spoken now, routine or gated, is over. */
   quiet(signal: AbortSignal): Promise<void>;
-  /** Resolves once the last end line's wait ends. */
+  /** Resolves once the last end line's wait and every `toEnd` line `reset` kept have ended. */
   ended(signal: AbortSignal): Promise<void>;
-  /** Whether the last end line's wait is still running. */
+  /** Whether the last end line's wait, or a `toEnd` line `reset` kept, is still running. */
   endPending(): boolean;
   /**
-   * Drops the held candidate and the coalesced state, ends every wait but the
-   * end line's and forgets the routine lines. The end line outlives a board,
-   * so the next board's opening waits for it; the last-sent times stay.
+   * Drops the held candidate and the coalesced state, ends every other wait
+   * and forgets the routine lines. The end line and every `toEnd` line not yet
+   * over outlive a board, since the show may still be speaking them, so the
+   * next board's opening waits for them; the last-sent times stay.
    */
   reset(): void;
   /** Ends every wait, the end line's too, and clears every timer. */
@@ -107,6 +109,8 @@ interface Line {
   owner: unknown;
   /** A gated line's wait; a routine line only marks what is being spoken. */
   gated: boolean;
+  /** Waited for until its over once started, with no speak bound. */
+  toEnd: boolean;
   started: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   waiters: Set<() => void>;
@@ -130,6 +134,8 @@ export function createOutbox({
   let lastViewRaw: string | null = null;
   const lines = new Map<string, Line>();
   let endLine: Line | null = null;
+  /** The `toEnd` lines a reset kept for the next board's opening. */
+  const kept = new Set<Line>();
 
   /** Serializes and validates; returns the frame to send, or null when it was dropped. */
   function validated(frame: object): string | null {
@@ -153,12 +159,17 @@ export function createOutbox({
     if (line.timer !== null) clearTimeout(line.timer);
     line.timer = null;
     lines.delete(line.id);
+    kept.delete(line);
     if (endLine === line) endLine = null;
     for (const waiter of line.waiters) waiter();
     line.waiters.clear();
   }
 
-  function follow(id: string, gate: SalienceCandidate["gate"]): void {
+  function follow(
+    id: string,
+    gate: SalienceCandidate["gate"],
+    toEnd: boolean,
+  ): void {
     const owner = listener?.() ?? null;
     if (gate === "end") endLine = null;
     // No show: nothing is followed, so nothing waits.
@@ -167,6 +178,7 @@ export function createOutbox({
       id,
       owner,
       gated: gate !== undefined,
+      toEnd,
       started: false,
       timer: null,
       waiters: new Set(),
@@ -211,7 +223,7 @@ export function createOutbox({
   /** Stamps and sends a notify; returns its id, or null when it was dropped. */
   function notify(
     draft: NotifyDraft,
-    spoken?: { gate: SalienceCandidate["gate"] },
+    spoken?: { gate: SalienceCandidate["gate"]; toEnd: boolean },
   ): string | null {
     const message: GameNotifyMessage = {
       ...draft,
@@ -222,7 +234,7 @@ export function createOutbox({
     const raw = validated(message);
     if (raw === null) return null;
     // Followed before it is sent, so a report the send itself triggers finds it.
-    if (spoken) follow(message.id, spoken.gate);
+    if (spoken) follow(message.id, spoken.gate, spoken.toEnd);
     send(raw);
     return message.id;
   }
@@ -245,9 +257,12 @@ export function createOutbox({
   function sendSpoken(candidate: SalienceCandidate): string | null {
     // A line must not start against the previous move's context.
     if (pendingState !== null) sendStateNow(pendingState);
-    // A gated line counts toward the gap too, keeping the routine line after
-    // it clear of the Director's agent cooldown.
-    const id = notify(candidate.draft, { gate: candidate.gate });
+    // A gated line, of any urgency, counts toward the gap too, so Minesweeper's
+    // routine line after it keeps the commentary's pace.
+    const id = notify(candidate.draft, {
+      gate: candidate.gate,
+      toEnd: candidate.toEnd === true,
+    });
     if (id !== null) lastSpokenAt = now();
     return id;
   }
@@ -277,7 +292,9 @@ export function createOutbox({
     stateTimer = null;
     pendingState = null;
     for (const line of [...lines.values()]) {
-      if (line !== endLine) finish(line);
+      if (line === endLine) continue;
+      if (line.toEnd) kept.add(line);
+      else finish(line);
     }
   }
 
@@ -375,7 +392,10 @@ export function createOutbox({
       if (line.started) return;
       line.started = true;
       if (line.timer !== null) clearTimeout(line.timer);
-      line.timer = setTimeout(() => finish(line), timing.lineSpeakMs);
+      line.timer = null;
+      if (!line.toEnd) {
+        line.timer = setTimeout(() => finish(line), timing.lineSpeakMs);
+      }
     },
 
     release(owner) {
@@ -397,11 +417,13 @@ export function createOutbox({
     },
 
     ended(signal) {
-      return untilFinished(endLine === null ? [] : [endLine], signal);
+      const pending = [...kept];
+      if (endLine !== null) pending.push(endLine);
+      return untilFinished(pending, signal);
     },
 
     endPending() {
-      return endLine !== null;
+      return endLine !== null || kept.size > 0;
     },
 
     reset,
@@ -409,6 +431,7 @@ export function createOutbox({
     close() {
       reset();
       if (endLine !== null) finish(endLine);
+      for (const line of [...kept]) finish(line);
     },
   };
 }

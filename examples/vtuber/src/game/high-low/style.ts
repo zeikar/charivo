@@ -8,6 +8,8 @@ export const HIGH_LOW_STYLE_MAX_HESITATION_MS = 3_000;
 export const HIGH_LOW_STYLE_MAX_CLOSE_MARGIN = 0.3;
 /** `HILO_BASE_POINTS`, copied so this module imports nothing: every run starts there. */
 export const HIGH_LOW_STYLE_MIN_BIG_POT = 100;
+/** What a style that omits `talkEvery` gets, so a request written before it still starts. */
+export const HIGH_LOW_STYLE_DEFAULT_TALK_EVERY = 3;
 
 export interface HighLowStyle {
   /** A short text for the LLM player: who is playing and how. */
@@ -18,6 +20,14 @@ export interface HighLowStyle {
   closeMargin: number;
   /** The run's points from which an unsure call puts a big pot at stake. */
   bigPot: number;
+  /**
+   * How often a routine card gets a line: only the `talkEvery`-th routine card
+   * (a routine call that comes up right or pushes) since the deck's last line
+   * of any kind is spoken about; 1 is a line on every card. The deck's first
+   * line, a decisive call's announcement and result, a cash-out, every bust
+   * and the deck's end are always spoken. An integer of at least 1.
+   */
+  talkEvery: number;
 }
 
 export type HighLowStyleResult =
@@ -71,6 +81,21 @@ export function parseHighLowStyle(value: unknown): HighLowStyleResult {
       reason: `high-low style bigPot must be an integer of at least ${HIGH_LOW_STYLE_MIN_BIG_POT}`,
     };
   }
+  // Only an omitted field gets the default; a null one is present and refused.
+  const talkEvery =
+    raw.talkEvery === undefined
+      ? HIGH_LOW_STYLE_DEFAULT_TALK_EVERY
+      : raw.talkEvery;
+  if (
+    typeof talkEvery !== "number" ||
+    !Number.isInteger(talkEvery) ||
+    talkEvery < 1
+  ) {
+    return {
+      success: false,
+      reason: "high-low style talkEvery must be an integer of at least 1",
+    };
+  }
   return {
     success: true,
     style: {
@@ -78,6 +103,7 @@ export function parseHighLowStyle(value: unknown): HighLowStyleResult {
       hesitationMs: raw.hesitationMs,
       closeMargin: raw.closeMargin,
       bigPot: raw.bigPot,
+      talkEvery,
     },
   };
 }

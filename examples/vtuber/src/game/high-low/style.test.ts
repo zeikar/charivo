@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HARU_HIGH_LOW_STYLE } from "../../app/lib/character";
 import { HILO_BASE_POINTS } from "../protocol.ts";
 import {
+  HIGH_LOW_STYLE_DEFAULT_TALK_EVERY,
   HIGH_LOW_STYLE_MIN_BIG_POT,
   parseHighLowStyle,
   type HighLowStyle,
@@ -12,6 +13,7 @@ const valid: HighLowStyle = {
   hesitationMs: 2500,
   closeMargin: 0.1,
   bigPot: 300,
+  talkEvery: 2,
 };
 
 describe("parseHighLowStyle", () => {
@@ -23,7 +25,7 @@ describe("parseHighLowStyle", () => {
     });
   });
 
-  it("copies only the four fields", () => {
+  it("copies only the five fields", () => {
     const result = parseHighLowStyle({ ...valid, riskMargin: 0.1, extra: 1 });
     expect(result).toEqual({ success: true, style: valid });
   });
@@ -36,6 +38,32 @@ describe("parseHighLowStyle", () => {
     ]) {
       expect(parseHighLowStyle({ ...valid, ...edge }).success).toBe(true);
     }
+  });
+
+  it("copies a given talkEvery, and gives an omitted one 3", () => {
+    expect(parseHighLowStyle({ ...valid, talkEvery: 1 })).toEqual({
+      success: true,
+      style: { ...valid, talkEvery: 1 },
+    });
+    const { talkEvery: _omitted, ...rest } = valid;
+    expect(HIGH_LOW_STYLE_DEFAULT_TALK_EVERY).toBe(3);
+    expect(parseHighLowStyle(rest)).toEqual({
+      success: true,
+      style: { ...valid, talkEvery: 3 },
+    });
+  });
+
+  it.each([
+    ["a zero", 0],
+    ["a negative", -1],
+    ["a fractional", 1.5],
+    ["a string", "3"],
+    ["a null", null],
+  ])("rejects %s talkEvery with its reason", (_name, talkEvery) => {
+    expect(parseHighLowStyle({ ...valid, talkEvery })).toEqual({
+      success: false,
+      reason: "high-low style talkEvery must be an integer of at least 1",
+    });
   });
 
   // The style module imports nothing, so it keeps its own copy of the base.

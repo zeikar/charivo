@@ -37,14 +37,17 @@ export const HARU_PLAY_STYLE: PlayStyle = {
 // How Haru plays a High-Low deck: the show sends it with each start. A call
 // counts as close when the two sides' chances are within ten points of each
 // other, and from 300 points an unsure call puts a big pot at stake, which she
-// banks; the README's Game Brain section has the measured rates. The digest is
-// for the LLM player's prompt and says the same.
+// banks; the README's Game Brain section has the measured rates. She talks
+// about every third routine card, so the cards between turn in silence; the
+// decisive moments and every bust always get a line. The digest is for the
+// LLM player's prompt and says the same about how she plays.
 export const HARU_HIGH_LOW_STYLE: HighLowStyle = {
   digest:
     "Haru plays by feel: she calls the side that feels likelier, and once the pot gets big and the next card is anyone's guess, it gets scary and she banks it.",
   hesitationMs: 2500,
   closeMargin: 0.1,
   bigPot: 300,
+  talkEvery: 3,
 };
 
 // Haru wears Twin, the Iki web demo's twin-tails model (a bust, drawn and

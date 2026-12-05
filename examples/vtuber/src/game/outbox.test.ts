@@ -5,6 +5,7 @@ import {
   type Outbox,
   type OutboxTiming,
 } from "./outbox.ts";
+import { GATED_TTL_MS, waited } from "./lines.ts";
 import { parseGameFrame } from "./protocol.ts";
 import type { GameBoardFrame, GameMessage } from "./protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "./salience.ts";
@@ -500,6 +501,60 @@ describe("a gated line's timers", () => {
   });
 });
 
+describe("a waited line", () => {
+  const card = (gate?: SalienceCandidate["gate"]) =>
+    waited(candidate(10, "low", "card"), gate);
+
+  it("is sent at once inside the spoken gap with its urgency kept, and its id returned", async () => {
+    const { outbox, messages } = setup();
+    outbox.offer([candidate(60)]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(outbox.offer([card()])).toBe("n2");
+    expect(messages()[1]).toMatchObject({
+      id: "n2",
+      urgency: "low",
+      ttlMs: GATED_TTL_MS,
+      text: "card",
+    });
+  });
+
+  it("ends its wait lineStartMs after the send with no report", async () => {
+    const { outbox } = listening();
+    const settled = track(outbox.settled(outbox.offer([card()]), live()));
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(settled.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled.done).toBe(true);
+  });
+
+  it("after its started, waits well past lineSpeakMs and ends on its over", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([card()])!;
+    const settled = track(outbox.settled(id, live()));
+    await vi.advanceTimersByTimeAsync(5_000);
+    outbox.line(id, "started", SHOW);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled.done).toBe(false);
+    outbox.line(id, "over", SHOW);
+    await flush();
+    expect(settled.done).toBe(true);
+  });
+
+  for (const ending of ["release", "close"] as const) {
+    it(`ends on ${ending}`, async () => {
+      const { outbox } = listening();
+      const id = outbox.offer([card()])!;
+      outbox.line(id, "started", SHOW);
+      const settled = track(outbox.settled(id, live()));
+      if (ending === "release") outbox.release(SHOW);
+      else outbox.close();
+      await flush();
+      expect(settled.done).toBe(true);
+    });
+  }
+});
+
 describe("quiet", () => {
   it("resolves at once with no listener, and when no line is being spoken", async () => {
     const alone = setup();
@@ -685,6 +740,67 @@ describe("the end line", () => {
     expect(ended.done).toBe(true);
     expect(outbox.endPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("a waited line across reset", () => {
+  const card = () => waited(candidate(10, "low", "card"));
+
+  it("is kept once started: endPending stays true and ended waits for its over", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([card()])!;
+    outbox.line(id, "started", SHOW);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(true);
+    const ended = track(outbox.ended(live()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ended.done).toBe(false);
+    outbox.line(id, "over", SHOW);
+    await flush();
+    expect(ended.done).toBe(true);
+    expect(outbox.endPending()).toBe(false);
+  });
+
+  for (const ending of ["release", "close"] as const) {
+    it(`is kept once started until ${ending}`, async () => {
+      const { outbox } = listening();
+      const id = outbox.offer([card()])!;
+      outbox.line(id, "started", SHOW);
+      outbox.reset();
+      const ended = track(outbox.ended(live()));
+      await flush();
+      expect(ended.done).toBe(false);
+      if (ending === "release") outbox.release(SHOW);
+      else outbox.close();
+      await flush();
+      expect(ended.done).toBe(true);
+      expect(outbox.endPending()).toBe(false);
+    });
+  }
+
+  it("is kept unstarted until the start bound", async () => {
+    const { outbox } = listening();
+    outbox.offer([card()]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(true);
+    const ended = track(outbox.ended(live()));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(ended.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended.done).toBe(true);
+    expect(outbox.endPending()).toBe(false);
+  });
+
+  it("leaves a line without toEnd forgotten by reset", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([gated(30, "cascade")])!;
+    outbox.line(id, "started", SHOW);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(false);
+    const ended = track(outbox.ended(live()));
+    await flush();
+    expect(ended.done).toBe(true);
   });
 });
 
