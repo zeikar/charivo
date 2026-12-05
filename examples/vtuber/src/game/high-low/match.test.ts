@@ -1,0 +1,1232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HARU_HIGH_LOW_STYLE } from "../../app/lib/character";
+import { GATED_TTL_MS } from "../lines.ts";
+import {
+  createOutbox,
+  DEFAULT_OUTBOX_TIMING,
+  type LineState,
+  type OutboxTiming,
+} from "../outbox.ts";
+import { parseGameFrame } from "../protocol.ts";
+import type { GameHiLoFrame, GameMessage } from "../protocol.ts";
+import { createHighLow } from "./deck.ts";
+import type { Call, HighLowAction, HighLowView } from "./deck.ts";
+import {
+  bankedFrame,
+  CANCELED_DECK_STATE_TEXT,
+  createHighLowMatch,
+  revealFrame,
+  turnFrame,
+  type HighLowResult,
+  type HighLowSeat,
+} from "./match.ts";
+import {
+  createHighLowRulePlayer,
+  decisive,
+  type HighLowPlayer,
+} from "./player.ts";
+import { rankTurn } from "./salience.ts";
+import type { HighLowStyle } from "./style.ts";
+
+vi.mock("./salience.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./salience.ts")>();
+  return { ...actual, rankTurn: vi.fn(actual.rankTurn) };
+});
+
+const STYLE: HighLowStyle = HARU_HIGH_LOW_STYLE;
+
+// Seeded decks as the rule player plays them in Haru's style.
+// A routine right call, then a routine bust that loses it, then a bust on
+// the next run's first call.
+const RIGHT_THEN_BUST = 3;
+// The first turn is a close call; the rule's higher comes up right.
+const CLOSE_FIRST = 1;
+// Four routine right calls, then a pot turn the rule cashes out.
+const POT_CASH_OUT = 29;
+// The deck's first call busts.
+const BUST_FIRST_CALL = 2;
+// A push on the deck's first call, then a bust with no right call.
+const BUST_AFTER_PUSH = 33;
+// Seven routine right calls before the first decisive turn.
+const LONG_ROUTINE = 31;
+
+const { moveCadenceMs, pendingMinShowMs, lineStartMs, lineSpeakMs } =
+  DEFAULT_OUTBOX_TIMING;
+const DECK_START = /^You started a new deck/;
+const ANNOUNCEMENT = /^(It is a close call on|You let your big pot)/;
+const CASH_OUT_LINE = /^You cashed out/;
+const BUST_LINE = /: bust, losing /;
+const END_LINE = /^That deck is over: /;
+
+// The show the game follows, by identity.
+const SHOW = { name: "show" };
+const SHOWING = () => SHOW;
+
+type Frame = { at: number; raw: string } & (
+  | { kind: "hilo"; hilo: GameHiLoFrame }
+  | { kind: "message"; message: GameMessage }
+);
+
+/** The show's report on a sent notify. */
+type Answer = (id: string, state: LineState) => void;
+
+const ZERO_USAGE = () => ({ llmCalls: 0, tokens: 0 });
+const DECIDE = { signal: new AbortController().signal, deadlineAt: 0 };
+
+function setup(options: {
+  seed: number;
+  player?: HighLowPlayer;
+  usage?: HighLowSeat["usage"];
+  timing?: Partial<OutboxTiming>;
+  outbox?: ReturnType<typeof createOutbox>;
+  frames?: Frame[];
+  listener?: () => unknown;
+  /** Sees each frame as it is sent, as the show would, and may answer it. */
+  onSend?: (frame: Frame, answer: Answer) => void;
+}) {
+  const frames = options.frames ?? [];
+  const answer: Answer = (id, state) => outbox.line(id, state, SHOW);
+  const outbox =
+    options.outbox ??
+    createOutbox({
+      send: (raw) => {
+        const result = parseGameFrame(raw);
+        if (!result.success) throw new Error(`invalid frame: ${raw}`);
+        let frame: Frame;
+        if ("view" in result) {
+          if (result.view.type !== "hilo") {
+            throw new Error(`unexpected view frame: ${raw}`);
+          }
+          frame = { at: Date.now(), raw, kind: "hilo", hilo: result.view };
+        } else {
+          frame = {
+            at: Date.now(),
+            raw,
+            kind: "message",
+            message: result.message,
+          };
+        }
+        frames.push(frame);
+        options.onSend?.(frame, answer);
+      },
+      now: () => Date.now(),
+      newId: (() => {
+        let n = 0;
+        return () => `n${++n}`;
+      })(),
+      timing: options.timing,
+      listener: options.listener,
+    });
+  const ends: { at: number; result: HighLowResult; sent: number }[] = [];
+  const progress: string[] = [];
+  const match = createHighLowMatch({
+    seed: options.seed,
+    style: STYLE,
+    seat: {
+      player: options.player ?? createHighLowRulePlayer(STYLE),
+      usage: options.usage ?? ZERO_USAGE,
+    },
+    outbox,
+    now: () => Date.now(),
+    onProgress: (line) => progress.push(line),
+    onEnd: (result) =>
+      ends.push({ at: Date.now(), result, sent: frames.length }),
+  });
+  return { match, outbox, frames, ends, progress, answer };
+}
+
+/** A show that ends each gated line as it arrives, except those matching `keep`. */
+const answering =
+  (keep?: RegExp) =>
+  (frame: Frame, answer: Answer): void => {
+    if (frame.kind !== "message" || frame.message.type !== "notify") return;
+    const { id, text, urgency, speak } = frame.message;
+    if (speak === false || urgency !== "high" || keep?.test(text)) return;
+    answer(id!, "over");
+  };
+
+/** Advances virtual time in steps until `done` holds. */
+async function advanceUntil(done: () => boolean) {
+  for (let ms = 0; !done(); ms += 100) {
+    if (ms > 1_800_000) throw new Error("advanceUntil: never happened");
+    await vi.advanceTimersByTimeAsync(100);
+  }
+}
+
+async function runToEnd(match: { start(): Promise<void> }) {
+  const done = match.start();
+  await vi.runAllTimersAsync();
+  await done;
+}
+
+const hilos = (frames: Frame[]) =>
+  frames.flatMap((f) => (f.kind === "hilo" ? [f.hilo] : []));
+const hiloTimes = (frames: Frame[], from = 0) =>
+  frames.flatMap((f) => (f.kind === "hilo" ? [f.at - from] : []));
+const notifyOf = (frame: Frame) =>
+  frame.kind === "message" && frame.message.type === "notify"
+    ? frame.message
+    : null;
+const notifyId = (frame: Frame) => notifyOf(frame)?.id ?? "";
+const notifyText = (frame: Frame) => notifyOf(frame)?.text ?? "";
+const isReflex = (f: Frame) => notifyOf(f)?.speak === false;
+/** The index of the first spoken notify whose text matches, or -1. */
+const spokenAt = (frames: Frame[], text: RegExp) =>
+  frames.findIndex((f) => {
+    const notify = notifyOf(f);
+    return notify !== null && notify.speak !== false && text.test(notify.text);
+  });
+/** The index of the first view frame after `from`, or -1. */
+const nextHilo = (frames: Frame[], from: number) =>
+  frames.findIndex((f, i) => i > from && f.kind === "hilo");
+const turns = () => vi.mocked(rankTurn).mock.calls.map(([turn]) => turn);
+/** A turn frame for a decisive turn: no call yet and nothing settled. */
+const isOpenTurn = (f: Frame) =>
+  f.kind === "hilo" &&
+  f.hilo.pending === undefined &&
+  f.hilo.outcome === undefined;
+
+/** Only the canceled view and the canceled state went out. */
+function expectOnlyCanceled(after: Frame[]) {
+  expect(after).toHaveLength(2);
+  expect(after[0].kind === "hilo" && after[0].hilo.status).toBe("canceled");
+  expect(after[1].kind === "message" && after[1].message).toEqual({
+    type: "context",
+    key: "state",
+    text: CANCELED_DECK_STATE_TEXT,
+  });
+}
+
+/** The rule player's run on `seed`: the view frames a correct match sends. */
+async function baselineHilos(seed: number) {
+  const { match, frames } = setup({ seed });
+  await runToEnd(match);
+  vi.mocked(rankTurn).mockClear();
+  return hilos(frames);
+}
+
+/** A player that answers with `override` where it gives an answer, else the rule pick. */
+function overridingPlayer(
+  override: (view: HighLowView, rule: HighLowAction) => HighLowAction | null,
+): HighLowPlayer {
+  const rule = createHighLowRulePlayer(STYLE);
+  return {
+    async decide(view, options) {
+      const pick = await rule.decide(view, options);
+      const action = override(view, pick.action);
+      return action === null ? pick : { action, reason: "mine", by: "llm" };
+    },
+  };
+}
+
+/** A player whose decisive turns wait until the test releases them. */
+function gatedPlayer() {
+  const rule = createHighLowRulePlayer(STYLE);
+  const calls: { signal: AbortSignal; release: () => void }[] = [];
+  const player: HighLowPlayer = {
+    decide(view, options) {
+      if (decisive(view, STYLE) === null) return rule.decide(view, options);
+      return new Promise((resolve) => {
+        calls.push({
+          signal: options.signal,
+          release: () => resolve(rule.decide(view, options)),
+        });
+      });
+    },
+  };
+  return { player, calls };
+}
+
+/** The deck on `seed` played by the rule until `at` holds for the turn view, and the rule's action there. */
+async function turnWhere(seed: number, at: (view: HighLowView) => boolean) {
+  const deck = createHighLow({ seed });
+  const rule = createHighLowRulePlayer(STYLE);
+  while (!at(deck.view())) {
+    deck.apply((await rule.decide(deck.view(), DECIDE)).action);
+  }
+  const view = deck.view();
+  const { action } = await rule.decide(view, DECIDE);
+  return { deck, view, action };
+}
+
+/** The deck on `seed` played by the rule up to its `nth` turn. */
+function turnOf(seed: number, nth: number) {
+  let turn = 0;
+  return turnWhere(seed, () => ++turn === nth);
+}
+
+function settle(deck: ReturnType<typeof createHighLow>, action: HighLowAction) {
+  const result = deck.apply(action);
+  if (!result.ok) throw new Error(`refused: ${result.reason}`);
+  return result.settlement;
+}
+
+const parses = (frame: GameHiLoFrame) =>
+  expect(parseGameFrame(JSON.stringify(frame))).toEqual({
+    success: true,
+    view: frame,
+  });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.mocked(rankTurn).mockClear();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("the frame builders", () => {
+  it("builds a right call's reveal from the call as made, with its new rung", async () => {
+    const { deck, view, action } = await turnOf(RIGHT_THEN_BUST, 1);
+    expect(action).toBe("higher");
+    const settlement = settle(deck, action);
+    expect(settlement.outcome).toBe("correct");
+    if (settlement.outcome === "banked") throw new Error("not a call");
+
+    const reveal = revealFrame(view, action as Call, settlement);
+    expect(reveal).toEqual({
+      type: "hilo",
+      rev: view.revision + 1,
+      status: "playing",
+      run: view.run,
+      left: view.left,
+      card: view.card,
+      higher: view.higher,
+      lower: view.lower,
+      ifHigher: view.ifHigher,
+      ifLower: view.ifLower,
+      rungs: [view.ifHigher],
+      banked: 0,
+      trail: [],
+      pending: "higher",
+      drawn: settlement.drawn,
+      outcome: "correct",
+    });
+    expect(reveal.card).not.toBe(reveal.drawn);
+    parses(reveal);
+
+    const after = deck.view();
+    const next = turnFrame(after, "playing");
+    expect(next).toEqual({
+      type: "hilo",
+      rev: after.revision,
+      status: "playing",
+      run: view.run,
+      left: view.left - 1,
+      card: settlement.drawn,
+      higher: after.higher,
+      lower: after.lower,
+      ifHigher: after.ifHigher,
+      ifLower: after.ifLower,
+      rungs: [view.ifHigher],
+      banked: 0,
+      trail: [view.card],
+    });
+    expect(next.rev).toBeGreaterThanOrEqual(reveal.rev);
+    parses(next);
+  });
+
+  it("builds a bust's reveal with the lost run's rungs and number, and the next run bare", async () => {
+    const { deck, view, action } = await turnOf(RIGHT_THEN_BUST, 2);
+    expect(view.rungs).toHaveLength(1);
+    const settlement = settle(deck, action);
+    expect(settlement.outcome).toBe("bust");
+    if (settlement.outcome === "banked") throw new Error("not a call");
+
+    const reveal = revealFrame(view, action as Call, settlement);
+    expect(reveal).toMatchObject({
+      run: view.run,
+      card: view.card,
+      left: view.left,
+      higher: view.higher,
+      lower: view.lower,
+      rungs: view.rungs,
+      trail: view.trail,
+      pending: action,
+      drawn: settlement.drawn,
+      outcome: "bust",
+      status: "playing",
+    });
+    parses(reveal);
+
+    const next = turnFrame(deck.view(), "playing");
+    expect(next).toMatchObject({
+      run: view.run + 1,
+      card: settlement.drawn,
+      rungs: [],
+      trail: [],
+    });
+    expect(next.pending).toBeUndefined();
+    parses(next);
+  });
+
+  it("builds a push's reveal with the run unchanged", async () => {
+    const { deck, view, action } = await turnOf(BUST_AFTER_PUSH, 1);
+    const settlement = settle(deck, action);
+    expect(settlement.outcome).toBe("push");
+    if (settlement.outcome === "banked") throw new Error("not a call");
+
+    const reveal = revealFrame(view, action as Call, settlement);
+    expect(reveal).toMatchObject({
+      card: view.card,
+      drawn: settlement.drawn,
+      rungs: [],
+      outcome: "push",
+    });
+    parses(reveal);
+    expect(turnFrame(deck.view(), "playing")).toMatchObject({
+      run: view.run,
+      card: settlement.drawn,
+      trail: [view.card],
+    });
+  });
+
+  it("builds a banked frame as its turn frame with the banked rungs and total, and the next run bare", async () => {
+    const { deck, view, action } = await turnOf(POT_CASH_OUT, 5);
+    expect(action).toBe("cash-out");
+    expect(view.rungs).toHaveLength(4);
+    const settlement = settle(deck, action);
+    if (settlement.outcome !== "banked") throw new Error("not a cash-out");
+
+    const banked = bankedFrame(view, settlement);
+    expect(banked).toEqual({
+      ...turnFrame(view, "playing"),
+      rev: view.revision + 1,
+      outcome: "banked",
+      rungs: view.rungs,
+      banked: view.banked + view.rungs[3],
+    });
+    expect(banked.pending).toBeUndefined();
+    expect(banked.drawn).toBeUndefined();
+    parses(banked);
+
+    const next = turnFrame(deck.view(), "playing");
+    expect(next).toMatchObject({
+      run: view.run + 1,
+      card: view.card,
+      left: view.left,
+      rungs: [],
+      trail: [],
+      banked: banked.banked,
+    });
+    parses(next);
+  });
+
+  it("marks the deck's last reveal over, with the run banked as it stands", async () => {
+    const { deck, view, action } = await turnWhere(
+      RIGHT_THEN_BUST,
+      (v) => v.left === 1,
+    );
+    expect(view.left).toBe(1);
+    const settlement = settle(deck, action);
+    if (settlement.outcome === "banked") throw new Error("not a call");
+
+    const reveal = revealFrame(view, action as Call, settlement);
+    expect(reveal.status).toBe("over");
+    expect(reveal.banked).toBe(deck.view().banked);
+    parses(reveal);
+  });
+
+  it("builds a canceled turn frame", async () => {
+    const { view } = await turnOf(RIGHT_THEN_BUST, 4);
+    const canceled = turnFrame(view, "canceled");
+    expect(canceled.status).toBe("canceled");
+    parses(canceled);
+  });
+});
+
+describe("a deck run with no show", () => {
+  it("plays a seeded deck to the end, every frame valid", async () => {
+    const errors = vi.spyOn(console, "error");
+    const { match, frames, ends, progress } = setup({ seed: RIGHT_THEN_BUST });
+    await runToEnd(match);
+
+    expect(ends).toHaveLength(1);
+    expect(hilos(frames).at(-1)?.status).toBe("over");
+    expect(progress.at(-1)).toMatch(/^Over: 51 of 51 cards turned/);
+    expect(errors).not.toHaveBeenCalled();
+    for (const frame of frames) {
+      expect(parseGameFrame(frame.raw).success).toBe(true);
+    }
+    // Revisions never go down within a deck.
+    const revs = hilos(frames).map((h) => h.rev);
+    expect(revs).toEqual([...revs].sort((a, b) => a - b));
+  });
+
+  it("sends the first frame, its state and the deck's first line in the turn of start()", async () => {
+    const { match, frames } = setup({ seed: RIGHT_THEN_BUST });
+    const done = match.start();
+
+    expect(frames).toHaveLength(3);
+    const [first, state, line] = frames;
+    expect(first.kind === "hilo" && first.hilo).toMatchObject({
+      rev: 0,
+      status: "playing",
+      run: 1,
+      left: 51,
+      rungs: [],
+      trail: [],
+      banked: 0,
+    });
+    expect(first.kind === "hilo" && first.hilo.pending).toBeUndefined();
+    expect(state.kind === "message" && state.message.type).toBe("context");
+    expect(notifyText(line)).toMatch(DECK_START);
+    expect(notifyOf(line)?.urgency).toBe("low");
+
+    match.cancel();
+    await done;
+  });
+
+  it("sends a routine turn's frame with its call the cadence after the last frame, and the reveal the pending minimum later", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({ seed: RIGHT_THEN_BUST });
+    const done = match.start();
+
+    await vi.advanceTimersByTimeAsync(moveCadenceMs - 1);
+    expect(hilos(frames)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const [opening, turn] = hilos(frames);
+    expect(turn).toEqual({ ...opening, pending: "higher" });
+    expect(frames.some(isReflex)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(pendingMinShowMs - 1);
+    expect(hilos(frames)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hilos(frames)[2]).toMatchObject({
+      card: opening.card,
+      pending: "higher",
+      outcome: "correct",
+    });
+    // The next turn keeps the cadence after the reveal.
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    expect(hiloTimes(frames, t0)).toEqual([
+      0,
+      moveCadenceMs,
+      moveCadenceMs + pendingMinShowMs,
+      2 * moveCadenceMs + pendingMinShowMs,
+    ]);
+    expect(hilos(frames)[3].pending).toBe("lower");
+
+    match.cancel();
+    await done;
+  });
+
+  it("on the deck's first turn, sends the reflex, the pending frame and the announcement after the opening frame, and reveals the hold after the reflex", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({ seed: CLOSE_FIRST });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + STYLE.hesitationMs);
+
+    // The opening frame already shows the turn, so it is not sent again.
+    expect(frames.filter(isOpenTurn)).toEqual([frames[0]]);
+    const reflexAt = frames.findIndex(isReflex);
+    const pendingAt = nextHilo(frames, 0);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    const revealAt = nextHilo(frames, pendingAt);
+    expect(reflexAt).toBeGreaterThan(0);
+    expect(pendingAt).toBeGreaterThan(reflexAt);
+    expect(announcedAt).toBe(pendingAt + 1);
+    expect(revealAt).toBeGreaterThan(announcedAt);
+
+    const pending = frames[pendingAt];
+    const reveal = frames[revealAt];
+    expect(pending.kind === "hilo" && pending.hilo.pending).toBe("higher");
+    expect(notifyOf(frames[reflexAt])?.affectHint).toBe("nervous");
+    expect(notifyOf(frames[announcedAt])).toMatchObject({
+      urgency: "high",
+      ttlMs: GATED_TTL_MS,
+      affectHint: "nervous",
+    });
+    expect(notifyText(frames[announcedAt])).toMatch(/^It is a close call on/);
+    expect(reveal.kind === "hilo" && reveal.hilo.outcome).toBe("correct");
+    for (const i of [reflexAt, pendingAt, announcedAt]) {
+      expect(frames[i].at - t0).toBe(moveCadenceMs);
+    }
+    expect(reveal.at - frames[reflexAt].at).toBe(STYLE.hesitationMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it("after a reveal, sends a decisive turn's frame with no call before the reflex, and a cash-out's banked frame the hold after it", async () => {
+    const { match, frames } = setup({ seed: POT_CASH_OUT });
+    const done = match.start();
+    await advanceUntil(() => hilos(frames).some((h) => h.outcome === "banked"));
+
+    const reflexAt = frames.findIndex(isReflex);
+    const turn = frames[reflexAt - 1];
+    expect(isOpenTurn(turn)).toBe(true);
+    expect(turn.kind === "hilo" && turn.hilo.rungs).toHaveLength(4);
+    expect(turn.at).toBe(frames[reflexAt].at);
+    const banked = frames[nextHilo(frames, reflexAt)];
+    expect(banked.kind === "hilo" && banked.hilo.outcome).toBe("banked");
+    expect(banked.at - frames[reflexAt].at).toBe(STYLE.hesitationMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it("clamps the hold to the outbox bounds", async () => {
+    const { match, frames } = setup({
+      seed: CLOSE_FIRST,
+      timing: { guessHoldMaxMs: 2_200 },
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const reflexAt = frames.findIndex(isReflex);
+    const revealAt = nextHilo(frames, nextHilo(frames, reflexAt));
+    expect(frames[revealAt].at - frames[reflexAt].at).toBe(2_200);
+
+    match.cancel();
+    await done;
+  });
+
+  it("sends each line after its move's view and state frames", async () => {
+    const { match, frames } = setup({
+      seed: POT_CASH_OUT,
+      timing: { spokenGapMs: 0, stateGapMs: 0, reflexGapMs: 0 },
+    });
+    await runToEnd(match);
+
+    const lines = frames.flatMap((f, i) => {
+      const notify = notifyOf(f);
+      return notify && notify.speak !== false && !ANNOUNCEMENT.test(notify.text)
+        ? [i]
+        : [];
+    });
+    // The deck's first line and one per call or cash-out.
+    expect(lines).toHaveLength(1 + turns().length);
+    for (const i of lines) {
+      const [view, state] = [frames[i - 2], frames[i - 1]];
+      expect(view.kind).toBe("hilo");
+      expect(state.kind === "message" && state.message.type).toBe("context");
+    }
+  });
+});
+
+describe("the announcement", () => {
+  it("holds the card until the show reports it over", async () => {
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: CLOSE_FIRST,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    expect(frames[announcedAt].at - t0).toBe(moveCadenceMs);
+
+    // Past the hold, and short of the start bound.
+    await vi.advanceTimersByTimeAsync(lineStartMs - 1);
+    expect(nextHilo(frames, announcedAt)).toBe(-1);
+    answer(notifyId(frames[announcedAt]), "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const reveal = frames[nextHilo(frames, announcedAt)];
+    expect(reveal.kind === "hilo" && reveal.hilo.outcome).toBe("correct");
+    expect(reveal.at - t0).toBe(moveCadenceMs + lineStartMs - 1);
+
+    match.cancel();
+    await done;
+  });
+
+  it("after a started, holds the card past the start bound, to the speak bound at most", async () => {
+    const t0 = Date.now();
+    const { match, frames, answer } = setup({
+      seed: CLOSE_FIRST,
+      listener: SHOWING,
+    });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + 1_000);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    answer(notifyId(frames[announcedAt]), "started");
+
+    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
+    expect(nextHilo(frames, announcedAt)).toBe(-1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hiloTimes(frames, t0).at(-1)).toBe(
+      moveCadenceMs + 1_000 + lineSpeakMs,
+    );
+
+    match.cancel();
+    await done;
+  });
+
+  it("with a show that never answers, turns the card the start bound after each announcement, and the deck still ends", async () => {
+    const { match, frames, ends } = setup({
+      seed: CLOSE_FIRST,
+      listener: SHOWING,
+    });
+    await runToEnd(match);
+
+    expect(ends).toHaveLength(1);
+    const announced = frames.flatMap((f, i) =>
+      !isReflex(f) && ANNOUNCEMENT.test(notifyText(f)) ? [i] : [],
+    );
+    expect(announced.length).toBeGreaterThan(0);
+    for (const i of announced) {
+      expect(frames[nextHilo(frames, i)].at - frames[i].at).toBe(lineStartMs);
+    }
+  });
+});
+
+describe("the line before a decisive turn", () => {
+  // Seed 1: the deck's first line at 0, then a close call at the cadence.
+  function firstLineStarted() {
+    const t0 = Date.now();
+    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = run.match.start();
+    const line = notifyOf(run.frames[spokenAt(run.frames, DECK_START)])!;
+    run.answer(line.id!, "started");
+    const begun = () =>
+      run.frames.some(
+        (f) =>
+          isReflex(f) ||
+          (f.kind === "hilo" && f.hilo.pending !== undefined) ||
+          ANNOUNCEMENT.test(notifyText(f)),
+      );
+    return { ...run, t0, done, line, begun };
+  }
+
+  it("holds the reflex, the pending frame and the announcement until that line is over", async () => {
+    const { match, frames, answer, t0, done, line, begun } = firstLineStarted();
+    await vi.advanceTimersByTimeAsync(7_400);
+    // Only the opening frame: the first turn shows on it.
+    expect(hiloTimes(frames, t0)).toEqual([0]);
+    expect(begun()).toBe(false);
+
+    answer(line.id!, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const reflexAt = frames.findIndex(isReflex);
+    const announcedAt = spokenAt(frames, ANNOUNCEMENT);
+    expect(frames[reflexAt].at - t0).toBe(7_400);
+    expect(frames[announcedAt - 1].kind).toBe("hilo");
+    expect(frames[announcedAt - 1].at - t0).toBe(7_400);
+    expect(frames[announcedAt].at - t0).toBe(7_400);
+
+    match.cancel();
+    await done;
+  });
+
+  it("begins the speak bound after the report when no over comes", async () => {
+    const { match, frames, t0, done, begun } = firstLineStarted();
+    await vi.advanceTimersByTimeAsync(lineSpeakMs - 1);
+    expect(begun()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(lineSpeakMs);
+    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(lineSpeakMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it("is not waited for when it was sent but not started", async () => {
+    const t0 = Date.now();
+    const { match, frames } = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = match.start();
+    expect(spokenAt(frames, DECK_START)).toBeGreaterThan(-1);
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    expect(frames[frames.findIndex(isReflex)].at - t0).toBe(moveCadenceMs);
+    expect(frames[spokenAt(frames, ANNOUNCEMENT)].at - t0).toBe(moveCadenceMs);
+
+    match.cancel();
+    await done;
+  });
+
+  it.each([
+    ["unanswered", false],
+    ["being spoken", true],
+  ])(
+    "leaves routine calls on their cadence while a routine line is %s",
+    async (_, speaking) => {
+      const t0 = Date.now();
+      const baseline = setup({ seed: LONG_ROUTINE });
+      const baselineDone = baseline.match.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      baseline.match.cancel();
+      await baselineDone;
+      // Up to the first decisive turn's frame, which goes out on the cadence too.
+      const firstDecisive = baseline.frames.findIndex(
+        (f, i) => i > 0 && isOpenTurn(f),
+      );
+      expect(firstDecisive).toBeGreaterThan(0);
+      const expected = hiloTimes(
+        baseline.frames.slice(0, firstDecisive + 1),
+        t0,
+      );
+      // Seven routine calls: a turn frame and a reveal each.
+      expect(expected).toHaveLength(1 + 2 * 7 + 1);
+
+      const t1 = Date.now();
+      const { match, frames } = setup({
+        seed: LONG_ROUTINE,
+        listener: SHOWING,
+        timing: { spokenGapMs: 0 },
+        onSend: (frame, answer) => {
+          const notify = notifyOf(frame);
+          if (speaking && notify && notify.speak !== false) {
+            answer(notify.id!, "started");
+          }
+        },
+      });
+      const done = match.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(hiloTimes(frames, t1).slice(0, expected.length)).toEqual(expected);
+
+      match.cancel();
+      await done;
+    },
+  );
+});
+
+describe("the end of a run", () => {
+  it("holds the next run's first turn frame for the cash-out line, the banked frame staying up", async () => {
+    const { match, frames, answer } = setup({
+      seed: POT_CASH_OUT,
+      listener: SHOWING,
+      onSend: answering(CASH_OUT_LINE),
+    });
+    const done = match.start();
+    await advanceUntil(() => spokenAt(frames, CASH_OUT_LINE) > -1);
+    const lineAt = spokenAt(frames, CASH_OUT_LINE);
+    const line = frames[lineAt];
+    const banked = frames[lineAt - 2];
+    expect(banked.kind === "hilo" && banked.hilo.outcome).toBe("banked");
+    expect(banked.kind === "hilo" && banked.hilo.pending).toBeUndefined();
+    expect(banked.at).toBe(line.at);
+    expect(notifyOf(line)).toMatchObject({
+      urgency: "high",
+      affectHint: "happy",
+    });
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    answer(notifyId(line), "over");
+    const answeredAt = Date.now();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs - 1);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    await vi.advanceTimersByTimeAsync(1);
+    const next = frames[nextHilo(frames, lineAt)];
+    expect(next.at - answeredAt).toBe(moveCadenceMs);
+    expect(next.kind === "hilo" && next.hilo).toMatchObject({
+      run: 2,
+      card: banked.kind === "hilo" ? banked.hilo.card : "",
+      rungs: [],
+      trail: [],
+    });
+
+    match.cancel();
+    await done;
+  });
+
+  it("holds the next run's first turn frame for the line of a bust after a right call, its reveal staying up", async () => {
+    const { match, frames, answer } = setup({
+      seed: RIGHT_THEN_BUST,
+      listener: SHOWING,
+      onSend: answering(BUST_LINE),
+    });
+    const done = match.start();
+    await advanceUntil(() => spokenAt(frames, BUST_LINE) > -1);
+    const lineAt = spokenAt(frames, BUST_LINE);
+    const line = frames[lineAt];
+    const reveal = frames[lineAt - 2];
+    expect(reveal.kind === "hilo" && reveal.hilo.outcome).toBe("bust");
+    expect(reveal.kind === "hilo" && reveal.hilo.rungs).toHaveLength(1);
+    expect(notifyOf(line)).toMatchObject({
+      urgency: "high",
+      affectHint: "sad",
+    });
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(nextHilo(frames, lineAt)).toBe(-1);
+    answer(notifyId(line), "over");
+    const answeredAt = Date.now();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    const next = frames[nextHilo(frames, lineAt)];
+    expect(next.at - answeredAt).toBe(moveCadenceMs);
+    expect(next.kind === "hilo" && next.hilo).toMatchObject({
+      run: 2,
+      card: reveal.kind === "hilo" ? reveal.hilo.drawn : "",
+      rungs: [],
+      trail: [],
+    });
+
+    match.cancel();
+    await done;
+  });
+
+  it.each([
+    ["on the run's first call", BUST_FIRST_CALL],
+    ["after a push", BUST_AFTER_PUSH],
+  ])("holds nothing for a bust before any right call, %s", async (_, seed) => {
+    // No spoken gap, so the routine bust line goes out with its reveal.
+    const { match, frames } = setup({
+      seed,
+      listener: SHOWING,
+      timing: { spokenGapMs: 0 },
+    });
+    const done = match.start();
+    await advanceUntil(() => hilos(frames).some((h) => h.outcome === "bust"));
+    const bustAt = frames.findIndex(
+      (f) => f.kind === "hilo" && f.hilo.outcome === "bust",
+    );
+    const bust = frames[bustAt];
+    expect(bust.kind === "hilo" && bust.hilo.rungs).toEqual([]);
+    const line = frames.slice(bustAt).find((f) => notifyOf(f) !== null);
+    expect(notifyText(line!)).toMatch(/bust before any right call/);
+    expect(notifyOf(line!)?.urgency).toBe("low");
+
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    const next = frames[nextHilo(frames, bustAt)];
+    expect(next.at - bust.at).toBe(moveCadenceMs);
+    expect(next.kind === "hilo" && next.hilo.run).toBe(2);
+
+    match.cancel();
+    await done;
+  });
+});
+
+describe("the end of a deck", () => {
+  it("reports the deck's totals and the seat's usage once, in the turn of the last call", async () => {
+    // The rule's run, replayed on its own deck.
+    const deck = createHighLow({ seed: RIGHT_THEN_BUST });
+    const rule = createHighLowRulePlayer(STYLE);
+    let busts = 0;
+    let cashOuts = 0;
+    let lastBusted = false;
+    while (deck.view().status === "playing") {
+      const settlement = settle(
+        deck,
+        (await rule.decide(deck.view(), DECIDE)).action,
+      );
+      if (settlement.outcome === "bust") busts++;
+      if (settlement.outcome === "banked") cashOuts++;
+      lastBusted = settlement.outcome === "bust";
+    }
+
+    const start = Date.now();
+    const { match, frames, ends } = setup({
+      seed: RIGHT_THEN_BUST,
+      usage: () => ({ llmCalls: 2, tokens: 300 }),
+    });
+    await runToEnd(match);
+
+    expect(ends).toHaveLength(1);
+    const [end] = ends;
+    expect(busts).toBeGreaterThan(0);
+    expect(end.result).toEqual({
+      banked: deck.view().banked,
+      // Each bust or cash-out ends a run; a bust on the last call starts none.
+      runs: busts + cashOuts + (lastBusted ? 0 : 1),
+      busts,
+      cashOuts,
+      durationMs: end.at - start,
+      llmCalls: 2,
+      playerTokens: 300,
+    });
+    const last = frames.findIndex(
+      (f) => f.kind === "hilo" && f.hilo.status === "over",
+    );
+    expect(frames[last].at).toBe(end.at);
+    expect(last).toBeLessThan(end.sent);
+    expect(hilos(frames).at(-1)?.banked).toBe(end.result.banked);
+  });
+
+  it("sends the end line with the last call", async () => {
+    const { match, frames, ends } = setup({ seed: RIGHT_THEN_BUST });
+    await runToEnd(match);
+
+    const [end] = ends;
+    const lineAt = spokenAt(frames, END_LINE);
+    expect(lineAt).toBeGreaterThan(-1);
+    expect(lineAt).toBeLessThan(end.sent);
+    expect(frames[lineAt].at).toBe(end.at);
+    expect(notifyOf(frames[lineAt])?.urgency).toBe("high");
+    expect(frames.filter((f) => END_LINE.test(notifyText(f)))).toHaveLength(1);
+  });
+
+  it("ignores a cancel after the end", async () => {
+    const { match, frames, ends } = setup({ seed: RIGHT_THEN_BUST });
+    await runToEnd(match);
+    const sent = frames.length;
+
+    match.cancel();
+    await vi.runAllTimersAsync();
+    expect(frames.length).toBe(sent);
+    expect(ends).toHaveLength(1);
+  });
+});
+
+/** A deck run to its end on a show that leaves the end line unanswered. */
+async function endedDeck() {
+  const frames: Frame[] = [];
+  const first = setup({
+    seed: RIGHT_THEN_BUST,
+    listener: SHOWING,
+    frames,
+    onSend: answering(END_LINE),
+  });
+  const done = first.match.start();
+  await advanceUntil(() => first.ends.length > 0);
+  await done;
+  expect(first.outbox.endPending()).toBe(true);
+  const endId = notifyId(frames[spokenAt(frames, END_LINE)]);
+  const next = (seed = CLOSE_FIRST) =>
+    setup({ seed, outbox: first.outbox, frames });
+  return { frames, answer: first.answer, endId, next };
+}
+
+describe("the opening", () => {
+  it("of a second deck waits for the last deck's end line", async () => {
+    const { frames, answer, endId, next } = await endedDeck();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(frames.length).toBe(sent);
+
+    answer(endId, "over");
+    await vi.advanceTimersByTimeAsync(0);
+    const first = frames[sent];
+    expect(first.kind === "hilo" && first.hilo.rev).toBe(0);
+    expect(first.at).toBe(Date.now());
+
+    second.match.cancel();
+    await done;
+  });
+});
+
+describe("the player", () => {
+  it("falls back to the rule pick when the player throws", async () => {
+    const expected = await baselineHilos(CLOSE_FIRST);
+    const player: HighLowPlayer = {
+      decide: () => Promise.reject(new Error("upstream said sk-test-secret")),
+    };
+    const warn = vi.mocked(console.warn);
+    const { match, frames, ends } = setup({ seed: CLOSE_FIRST, player });
+    await runToEnd(match);
+
+    expect(ends).toHaveLength(1);
+    expect(hilos(frames)).toEqual(expected);
+    expect(turns().every((t) => t.decision.by === "fallback")).toBe(true);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("sk-test-secret");
+    expect(frames.some((f) => f.raw.includes("sk-test-secret"))).toBe(false);
+  });
+
+  it("replaces a cash-out before a right call with the rule pick", async () => {
+    const expected = await baselineHilos(CLOSE_FIRST);
+    const player = overridingPlayer((view) =>
+      view.rungs.length === 0 ? "cash-out" : null,
+    );
+    const { match, frames } = setup({ seed: CLOSE_FIRST, player });
+    await runToEnd(match);
+
+    expect(hilos(frames)).toEqual(expected);
+    const [first] = turns();
+    expect(first.kind).toBe("close");
+    expect(first.decision).toMatchObject({ action: "higher", by: "fallback" });
+    const fresh = turns().filter((t) => t.view.rungs.length === 0);
+    expect(fresh.every((t) => t.decision.by === "fallback")).toBe(true);
+  });
+
+  it("replaces any answer but the rule's on a routine turn", async () => {
+    const expected = await baselineHilos(RIGHT_THEN_BUST);
+    let replaced = 0;
+    const player = overridingPlayer((view, rule) => {
+      if (decisive(view, STYLE) !== null) return null;
+      replaced++;
+      return rule === "higher" ? "lower" : "higher";
+    });
+    const { match, frames } = setup({ seed: RIGHT_THEN_BUST, player });
+    await runToEnd(match);
+
+    expect(replaced).toBeGreaterThan(0);
+    expect(hilos(frames)).toEqual(expected);
+    const routine = turns().filter((t) => t.kind === null);
+    expect(routine).toHaveLength(replaced);
+    expect(routine.every((t) => t.decision.by === "fallback")).toBe(true);
+  });
+
+  it("keeps a legal answer that is not the rule's on a decisive turn", async () => {
+    const player = overridingPlayer((view) =>
+      decisive(view, STYLE) === null ? null : "lower",
+    );
+    const { match, frames } = setup({ seed: CLOSE_FIRST, player });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+
+    const pending = hilos(frames).find((h) => h.pending !== undefined);
+    expect(pending?.pending).toBe("lower");
+    await vi.advanceTimersByTimeAsync(STYLE.hesitationMs);
+    expect(turns()[0].decision).toMatchObject({ action: "lower", by: "llm" });
+
+    match.cancel();
+    await done;
+  });
+
+  it("sends nothing for a decision that resolves after a cancel", async () => {
+    const { player, calls } = gatedPlayer();
+    const { match, frames, ends } = setup({ seed: CLOSE_FIRST, player });
+    const done = match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs);
+    expect(calls).toHaveLength(1);
+    const before = frames.length;
+
+    match.cancel();
+    expect(calls[0].signal.aborted).toBe(true);
+    calls[0].release();
+    await vi.runAllTimersAsync();
+    await done;
+
+    expectOnlyCanceled(frames.slice(before));
+    expect(ends).toEqual([]);
+  });
+});
+
+describe("a cancel during a wait", () => {
+  async function expectCanceledRun(
+    run: { match: { cancel(): void }; frames: Frame[]; ends: unknown[] },
+    done: Promise<void>,
+  ) {
+    const before = run.frames.length;
+    run.match.cancel();
+    await vi.runAllTimersAsync();
+    await done;
+    expectOnlyCanceled(run.frames.slice(before));
+    expect(run.ends).toEqual([]);
+  }
+
+  /** No frame yet: the finished deck stays on screen, so nothing is sent. */
+  async function expectSilentCancel(
+    run: { match: { cancel(): void }; frames: Frame[]; ends: unknown[] },
+    done: Promise<void>,
+  ) {
+    const before = run.frames.length;
+    run.match.cancel();
+    await vi.runAllTimersAsync();
+    await done;
+    expect(run.frames.slice(before)).toEqual([]);
+    expect(run.ends).toEqual([]);
+  }
+
+  it("for the last deck's end line", async () => {
+    const { frames, next } = await endedDeck();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(frames.length).toBe(sent);
+    await expectSilentCancel(second, done);
+  });
+
+  it("for the move cadence", async () => {
+    const run = setup({ seed: RIGHT_THEN_BUST });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs / 2);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the pending minimum of a routine call", async () => {
+    const run = setup({ seed: RIGHT_THEN_BUST });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + pendingMinShowMs / 2);
+    expect(hilos(run.frames).at(-1)?.pending).toBe("higher");
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the line she is speaking before a decisive turn", async () => {
+    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = run.match.start();
+    run.answer(
+      notifyId(run.frames[spokenAt(run.frames, DECK_START)]),
+      "started",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.frames.some(isReflex)).toBe(false);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the hold before a cash-out", async () => {
+    const run = setup({ seed: POT_CASH_OUT });
+    const done = run.match.start();
+    await advanceUntil(() => run.frames.some(isReflex));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hilos(run.frames).some((h) => h.outcome === "banked")).toBe(false);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the hold before a call's card turns, with no show", async () => {
+    const run = setup({ seed: CLOSE_FIRST });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + 1_000);
+    const reflexAt = run.frames.findIndex(isReflex);
+    expect(reflexAt).toBeGreaterThan(-1);
+    expect(hilos(run.frames).at(-1)?.pending).toBe("higher");
+    expect(hilos(run.frames).some((h) => h.outcome !== undefined)).toBe(false);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for the announcement", async () => {
+    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + 5_000);
+    expect(spokenAt(run.frames, ANNOUNCEMENT)).toBeGreaterThan(-1);
+    await expectCanceledRun(run, done);
+  });
+
+  it("for a run-end line", async () => {
+    const run = setup({ seed: RIGHT_THEN_BUST, listener: SHOWING });
+    const done = run.match.start();
+    await advanceUntil(() => spokenAt(run.frames, BUST_LINE) > -1);
+    const lineAt = spokenAt(run.frames, BUST_LINE);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(nextHilo(run.frames, lineAt)).toBe(-1);
+    await expectCanceledRun(run, done);
+  });
+
+  it("right after a report that ends the opening's wait", async () => {
+    const { frames, answer, endId, next } = await endedDeck();
+    const second = next();
+    const sent = frames.length;
+    const done = second.match.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(frames.length).toBe(sent);
+    answer(endId, "over");
+    await expectSilentCancel(second, done);
+  });
+
+  it("right after a report that ends the wait before a decisive turn", async () => {
+    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = run.match.start();
+    const lineId = notifyId(run.frames[spokenAt(run.frames, DECK_START)]);
+    run.answer(lineId, "started");
+    await vi.advanceTimersByTimeAsync(5_000);
+    run.answer(lineId, "over");
+    await expectCanceledRun(run, done);
+    expect(run.frames.some(isReflex)).toBe(false);
+    expect(spokenAt(run.frames, ANNOUNCEMENT)).toBe(-1);
+  });
+
+  it("right after a report that ends the announcement's wait", async () => {
+    const run = setup({ seed: CLOSE_FIRST, listener: SHOWING });
+    const done = run.match.start();
+    await vi.advanceTimersByTimeAsync(moveCadenceMs + 5_000);
+    const announcedAt = spokenAt(run.frames, ANNOUNCEMENT);
+    run.answer(notifyId(run.frames[announcedAt]), "over");
+    await expectCanceledRun(run, done);
+    expect(hilos(run.frames).some((h) => h.outcome !== undefined)).toBe(false);
+  });
+
+  it("right after a report that ends a run-end line's wait", async () => {
+    const run = setup({ seed: RIGHT_THEN_BUST, listener: SHOWING });
+    const done = run.match.start();
+    await advanceUntil(() => spokenAt(run.frames, BUST_LINE) > -1);
+    const lineAt = spokenAt(run.frames, BUST_LINE);
+    run.answer(notifyId(run.frames[lineAt]), "over");
+    await expectCanceledRun(run, done);
+    expect(hilos(run.frames.slice(lineAt)).map((h) => h.status)).toEqual([
+      "canceled",
+    ]);
+  });
+});
