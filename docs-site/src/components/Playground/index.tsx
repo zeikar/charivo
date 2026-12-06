@@ -22,7 +22,7 @@ import {
 import { createLinePlayer, LINES, type VoiceLine } from "./lines";
 import styles from "./styles.module.css";
 
-type CharacterId = "Twin" | "Mint";
+type CharacterId = "Twin" | "Mint" | "Stella";
 
 // Mint's model is full body; here she is framed waist up so her face reads.
 // Model units, centre and size, +y up: y 350 to 1950 runs from her waist to
@@ -39,6 +39,7 @@ const CHARACTERS: Record<
     view: MINT_VIEW,
     gazeOrigin: { x: 0.5, y: 0.125 },
   },
+  Stella: { file: "/stella.iki", gazeOrigin: { x: 0.5, y: 0.321 } },
 };
 
 // The web demo's Reactions: matched on id and description, so a model whose
@@ -98,6 +99,7 @@ export default function Playground(): ReactNode {
   const modelUrls: Record<CharacterId, string> = {
     Twin: useBaseUrl(CHARACTERS.Twin.file),
     Mint: useBaseUrl(CHARACTERS.Mint.file),
+    Stella: useBaseUrl(CHARACTERS.Stella.file),
   };
 
   const stopLine = () => {
@@ -438,10 +440,7 @@ export default function Playground(): ReactNode {
           ))}
         </Section>
 
-        <Section
-          title="Lines"
-          helper="Pre-recorded, AI-generated voice (Gemini TTS)."
-        >
+        <Section title="Lines" helper="Pre-recorded, AI-generated voice.">
           {lines.map((line) => (
             <Pill
               key={line.file}

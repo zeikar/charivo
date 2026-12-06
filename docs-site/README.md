@@ -40,16 +40,22 @@ served using any static contents hosting service.
 ## Playground
 
 `src/pages/playground.tsx` (served at `/playground/`) drives an Iki character
-with no API key or LLM. Its `.iki` models are the web demo's own copies in
-`examples/web/public/iki`, served from the site root through
-`staticDirectories` rather than copied here.
+with no API key or LLM. Twin's and Mint's `.iki` models are the web demo's own
+copies in `examples/web/public/iki`, served from the site root through
+`staticDirectories` rather than copied here. Stella is playground-only:
+`static/stella.iki` is an original character whose picture was drawn by an
+image model for this page, then cut and rigged with
+[Iki](https://github.com/zeikar/iki)'s illustration import; her file is not in
+the Iki repository.
 
-Its voice lines are `static/voice/*.m4a` (AAC, mono), AI-generated with Gemini
-TTS: Twin's hello, laugh and sad lines with `gemini-3.8-flash-tts`, the rest
-with `gemini-3.1-flash-tts-preview`. `src/components/Playground/lines.ts` lists
-each file with the transcript it is spoken as; a line plays through
-`@charivo/tts` with a player that fetches its file, so lip-sync comes from the
-recording. Re-record a line by replacing its file and updating its `text`.
+Its voice lines are `static/voice/*.m4a` (AAC, mono), AI-generated: Twin's
+hello, laugh and sad lines with Gemini TTS `gemini-3.8-flash-tts`, Twin's and
+Mint's other lines with `gemini-3.1-flash-tts-preview`, and Stella's with
+Qwen3-TTS 1.7B (voice Serena) on the local server `examples/vtuber` runs.
+`src/components/Playground/lines.ts` lists each file with the transcript it is
+spoken as; a line plays through `@charivo/tts` with a player that fetches its
+file, so lip-sync comes from the recording. Re-record a line by replacing its
+file and updating its `text`.
 
 ## Deployment
 

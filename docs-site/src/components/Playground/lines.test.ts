@@ -5,18 +5,17 @@ import { createLinePlayer, LINES } from "./lines";
 
 const urlFor = (file: string) => `/base${file}`;
 
-// The playground serves examples/web's models; read the ids each declares.
-const MODEL_FILES = { Twin: "hero.iki", Mint: "mint.iki" } as const;
+// The playground serves examples/web's Twin and Mint and its own Stella; read
+// the ids each declares.
+const WEB_MODELS = "../../../../examples/web/public/iki";
+const MODEL_FILES = {
+  Twin: `${WEB_MODELS}/hero.iki`,
+  Mint: `${WEB_MODELS}/mint.iki`,
+  Stella: "../../../static/stella.iki",
+} as const;
 function expressionIds(character: keyof typeof MODEL_FILES): string[] {
   const model = JSON.parse(
-    readFileSync(
-      path.join(
-        __dirname,
-        "../../../../examples/web/public/iki",
-        MODEL_FILES[character],
-      ),
-      "utf8",
-    ),
+    readFileSync(path.join(__dirname, MODEL_FILES[character]), "utf8"),
   ) as { expressions: { id: string }[] };
   return model.expressions.map((e) => e.id);
 }

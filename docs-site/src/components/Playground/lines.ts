@@ -1,7 +1,7 @@
 import type { TTSPlayer } from "@charivo/core";
 
 export interface VoiceLine {
-  character: "Twin" | "Mint";
+  character: "Twin" | "Mint" | "Stella";
   /** A short pill label; `text` is what the recording says. */
   label: string;
   text: string;
@@ -11,7 +11,8 @@ export interface VoiceLine {
   file: string;
 }
 
-// Pre-recorded with Gemini TTS; each text is the transcript of its file.
+// Pre-recorded with Gemini TTS (Stella's with Qwen3-TTS); each text is the
+// transcript of its file.
 export const LINES: VoiceLine[] = [
   {
     character: "Twin",
@@ -68,6 +69,34 @@ export const LINES: VoiceLine[] = [
     text: "This one is long enough to interrupt. Go on, press a reaction. I'll keep talking right through it, and my mouth keeps moving even when my face changes.",
     expression: "smile",
     file: "/voice/mint-try.m4a",
+  },
+  {
+    character: "Stella",
+    label: "Hi, I'm Stella",
+    text: "Hi, I'm Stella! I was just counting the stars. Want to join me?",
+    expression: "smile",
+    file: "/voice/stella-hello.m4a",
+  },
+  {
+    character: "Stella",
+    label: "Funniest all week",
+    text: "Wait, really? That's the funniest thing I've heard all week!",
+    expression: "laugh",
+    file: "/voice/stella-laugh.m4a",
+  },
+  {
+    character: "Stella",
+    label: "You're staring",
+    text: "Um... you've been staring at me for a while, you know.",
+    expression: "nervous",
+    file: "/voice/stella-shy.m4a",
+  },
+  {
+    character: "Stella",
+    label: "Talk over me",
+    text: "Go ahead, press a reaction while I'm talking. My face will change, but I'll keep right on going, and my mouth keeps moving the whole time.",
+    expression: "smile",
+    file: "/voice/stella-try.m4a",
   },
 ];
 
