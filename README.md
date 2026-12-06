@@ -22,6 +22,8 @@ rewriting the whole stack.
 - Live2D web app — https://charivo.vercel.app/
 - Companion (Realtime voice + cross-session memory) — https://charivo-companion.vercel.app/
 
+<a href="https://zeikar.dev/charivo/playground/"><img src="./docs/images/playground-stella.gif" width="400" alt="Stella in the Playground: her eyes follow the cursor, then she speaks a recorded line with a smile and laughs through another, with lip sync" /></a>
+
 ## Documentation
 
 - [https://zeikar.dev/charivo/](https://zeikar.dev/charivo/)
