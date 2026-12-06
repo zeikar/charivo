@@ -25,8 +25,9 @@ const config: Config = {
 
   onBrokenLinks: "throw",
 
-  // The playground's Iki models are served from the web demo's copies, so
-  // there is one file per model in the repo (served at /charivo/<name>.iki).
+  // The playground's Twin and Mint are served from the web demo's copies, so
+  // there is one file per model in the repo (served at /charivo/<name>.iki);
+  // Stella, playground-only, lives in static/.
   staticDirectories: ["static", "../examples/web/public/iki"],
 
   // scripts doesn't get baseUrl prepended, so the path is written out.
