@@ -22,7 +22,7 @@ import {
 import { createLinePlayer, LINES, type VoiceLine } from "./lines";
 import styles from "./styles.module.css";
 
-type CharacterId = "Twin" | "Mint" | "Stella";
+type CharacterId = "Stella" | "Twin" | "Mint";
 
 // Mint's model is full body; here she is framed waist up so her face reads.
 // Model units, centre and size, +y up: y 350 to 1950 runs from her waist to
@@ -33,13 +33,13 @@ const CHARACTERS: Record<
   CharacterId,
   { file: string; view?: IkiView; gazeOrigin?: { x: number; y: number } }
 > = {
+  Stella: { file: "/stella.iki", gazeOrigin: { x: 0.5, y: 0.321 } },
   Twin: { file: "/hero.iki", gazeOrigin: { x: 0.5, y: 0.431 } },
   Mint: {
     file: "/mint.iki",
     view: MINT_VIEW,
     gazeOrigin: { x: 0.5, y: 0.125 },
   },
-  Stella: { file: "/stella.iki", gazeOrigin: { x: 0.5, y: 0.321 } },
 };
 
 // The web demo's Reactions: matched on id and description, so a model whose
@@ -80,7 +80,7 @@ function findExpression(catalog: AvatarControlCatalog, pattern: RegExp) {
 export default function Playground(): ReactNode {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [engine, setEngine] = useState<Engine>();
-  const [character, setCharacter] = useState<CharacterId>("Twin");
+  const [character, setCharacter] = useState<CharacterId>("Stella");
   const [catalog, setCatalog] = useState<AvatarControlCatalog>();
   const [error, setError] = useState<string>();
   const [claims, setClaims] = useState<SentClaim[]>([]);
@@ -97,9 +97,9 @@ export default function Playground(): ReactNode {
   const lineHandle = useRef<PerformanceHandle>(undefined);
   const { withBaseUrl } = useBaseUrlUtils();
   const modelUrls: Record<CharacterId, string> = {
+    Stella: useBaseUrl(CHARACTERS.Stella.file),
     Twin: useBaseUrl(CHARACTERS.Twin.file),
     Mint: useBaseUrl(CHARACTERS.Mint.file),
-    Stella: useBaseUrl(CHARACTERS.Stella.file),
   };
 
   const stopLine = () => {
