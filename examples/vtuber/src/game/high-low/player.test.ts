@@ -320,15 +320,15 @@ describe("Haru's style on seeds 1 to 1,000", () => {
     // Literals from the first run: the means of whole counts over 1,000 decks
     // are exact in thousandths, so any change to the rules or the style shows.
     expect(figures).toEqual({
-      close: 2.169,
-      pot: 1.551,
-      decisive: 3.72,
-      overCap: 0.014,
-      cashOuts: 1.551,
-      bustsAfterRight: 3.668,
-      bustsBeforeRight: 1.42,
-      routine: 21.831,
-      banked: 759.406,
+      close: 0.879,
+      pot: 0.512,
+      decisive: 1.391,
+      overCap: 0,
+      cashOuts: 0.512,
+      bustsAfterRight: 1.463,
+      bustsBeforeRight: 0.642,
+      routine: 9.121,
+      banked: 349.244,
     });
   });
 });

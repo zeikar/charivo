@@ -129,12 +129,11 @@ const fairOdds = (higher: number, lower: number, side: number) =>
 
 /**
  * The calls a deck makes by default; the rest of the 52 stay face down and
- * still count in the odds. Sized in Haru's style (`talkEvery` 3) by the fit
- * test in high-low-timing.simulation.test.ts: the largest count whose longest
- * deck over seeds 1 to 200 ends a minute before its segment does. A style
- * that talks more can overrun the segment, which cancels the deck.
+ * still count in the odds. A short round, so several play back to back in
+ * one segment: sized in Haru's style (`talkEvery` 3) together with High-Low's
+ * `nextTaskFitMs`, by the rounds sweep in high-low-timing.simulation.test.ts.
  */
-export const HIGH_LOW_CALLS = 24;
+export const HIGH_LOW_CALLS = 10;
 
 export function createHighLow({
   seed,

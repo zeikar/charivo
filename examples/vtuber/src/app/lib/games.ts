@@ -70,9 +70,11 @@ export const GAMES = {
     plan: HIGH_LOW_SHOW_PLAN,
     segment: HIGH_LOW_SEGMENT,
     viewType: "hilo",
-    // Provisional: the longest 24-call deck pinned (471.9 s) plus 60 s, so no
-    // second 24-call deck starts. The rounds sweep sets it with the call count.
-    nextTaskFitMs: 531_900,
+    // About the 90th percentile of a 10-call deck on the slow line model
+    // (182.6 s), rounded up: the rounds sweep in
+    // high-low-timing.simulation.test.ts pins what it gives, no deck canceled
+    // and the dead time at the segment's end.
+    nextTaskFitMs: 190_000,
     restNote:
       "You have finished playing High-Low for now: that was the last deck, and no other one starts. The stream goes on, so you keep chatting with the viewers.",
     defaultSettings: {},
