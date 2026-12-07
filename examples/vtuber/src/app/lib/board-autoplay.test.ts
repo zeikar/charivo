@@ -8,6 +8,7 @@ import {
   type AgentCard,
 } from "../../game/a2a";
 import { DEFAULT_OUTBOX_TIMING } from "../../game/outbox";
+import type { GameHiLoFrame } from "../../game/protocol";
 import { HARU_PLAY_STYLE } from "./character";
 import { GAMES } from "./games";
 import {
@@ -15,6 +16,7 @@ import {
   NEXT_BOARD_DELAY_MS,
   inBoardSegment,
   nextStartAt,
+  restAfterState,
   stepAutoplay,
   autoplayRules,
   type AutoplayAction,
@@ -295,14 +297,55 @@ describe("stepAutoplay with a fit for the next task", () => {
     expect(s.rounds()).toEqual([1, 2]);
   });
 
-  it("starts no next deck with 1 ms less than the fit left, on any step to the segment's end", () => {
+  it("rests where a deck seen ended that late is due with 1 ms less than the fit left, and on every step to the segment's end", () => {
     const s = stepper();
     playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS + 1);
+    expect(s.step(true, done("d1"), END - FIT, rules, START)).toBe("none");
     for (let now = END - FIT + 1; now <= END; now += 1_000) {
-      expect(s.step(true, done("d1"), now, rules, START)).toBe("none");
+      expect(s.step(true, done("d1"), now, rules, START)).toBe("rest");
     }
-    expect(s.step(true, done("d1"), END, rules, START)).toBe("none");
+    expect(s.step(true, done("d1"), END, rules, START)).toBe("rest");
+    // No attempt stamped: the first deck's start is still the last.
+    expect(s.state().lastStartAt).toBe(START);
     expect(s.rounds()).toEqual([1]);
+  });
+
+  it("never rests while a task is live or a Start is pending", () => {
+    const s = stepper();
+    playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS + 1);
+    expect(s.step(true, working("hand"), END - FIT + 1, rules, START)).toBe(
+      "none",
+    );
+    expect(s.step(true, PENDING, END - 10_000, rules, START)).toBe("none");
+    expect(s.actions.map(({ action }) => action)).toEqual(["start"]);
+  });
+
+  it("never rests outside the segment", () => {
+    const s = stepper();
+    playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS + 1);
+    for (const now of [END - FIT + 1, END, END + 60_000]) {
+      expect(s.step(false, done("d1"), now, rules, START)).toBe("none");
+    }
+  });
+
+  it("never rests with a null fit, whatever time is left", () => {
+    const s = stepper();
+    playFirst(s, "b1", END - NEXT_BOARD_DELAY_MS, boards);
+    for (const now of [END, END + 60_000]) {
+      expect(s.step(true, done("b1"), now, boards, START)).toBe("none");
+    }
+  });
+
+  it("never rests before a task has ended in this visit", () => {
+    const fresh = stepper();
+    expect(fresh.step(true, controllerState(), END, rules, START)).toBe("none");
+    // A task that ended before the segment is not one of this visit.
+    const old = stepper();
+    old.step(false, done("old"), START - 60_000, rules, null);
+    expect(old.step(true, done("old"), END, rules, START)).toBe("none");
+    expect(old.step(true, done("old"), END + 60_000, rules, START)).toBe(
+      "none",
+    );
   });
 
   it("starts nothing once the segment's time is up, the first deck included", () => {
@@ -316,12 +359,13 @@ describe("stepAutoplay with a fit for the next task", () => {
     }
   });
 
-  it("with no segment start known, starts the first deck and no later one", () => {
+  it("with no segment start known, starts the first deck and rests once the next is due", () => {
     const s = stepper();
     expect(s.step(true, controllerState(), 0, rules, null)).toBe("start");
     s.step(true, working("d1"), 100, rules, null);
-    for (const now of [10_000, 27_000, 100_000, 1_000_000]) {
-      expect(s.step(true, done("d1"), now, rules, null)).toBe("none");
+    expect(s.step(true, done("d1"), 10_000, rules, null)).toBe("none");
+    for (const now of [27_000, 100_000, 1_000_000]) {
+      expect(s.step(true, done("d1"), now, rules, null)).toBe("rest");
     }
     expect(s.rounds()).toEqual([1]);
   });
@@ -353,14 +397,20 @@ describe("stepAutoplay with a fit for the next task", () => {
     ).toBe("start");
     expect(s.rounds()).toEqual([1, 2, 2]);
 
-    // Due with exactly the fit left, refused, and the retry no longer fits.
+    // Due with exactly the fit left, refused, and the retry no longer fits:
+    // it rests where the retry is due.
     const late = stepper();
     playFirst(late, "d1", END - FIT - NEXT_BOARD_DELAY_MS);
     expect(late.step(true, done("d1"), END - FIT, rules, START)).toBe("start");
     late.step(true, PENDING, END - FIT, rules, START);
-    for (let now = END - FIT + 100; now <= END; now += 1_000) {
+    const retry = END - FIT + NEXT_BOARD_DELAY_MS;
+    for (let now = END - FIT + 100; now < retry; now += 1_000) {
       expect(late.step(true, rejected, now, rules, START)).toBe("none");
     }
+    for (let now = retry; now <= END; now += 1_000) {
+      expect(late.step(true, rejected, now, rules, START)).toBe("rest");
+    }
+    expect(late.state().lastStartAt).toBe(END - FIT);
     expect(late.rounds()).toEqual([1, 2]);
   });
 
@@ -417,6 +467,79 @@ describe("stepAutoplay with a fit for the next task", () => {
     };
     expect(steps(rules)).toEqual([1]);
     expect(steps(boards)).toEqual([1, 2]);
+  });
+});
+
+describe("restAfterState", () => {
+  const FIT = 200_000;
+  const rules: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: FIT };
+  const START = 1_000_000;
+  const END = START + 540_000;
+  // The latest the last deck can end and the next still fit at its start.
+  const LAST_FIT = END - FIT - NEXT_BOARD_DELAY_MS;
+  const deck = (status: GameHiLoFrame["status"]): GameHiLoFrame => ({
+    type: "hilo",
+    rev: 9,
+    status,
+    run: 0,
+    left: 0,
+    calls: 0,
+    card: "7H",
+    higher: 0,
+    lower: 0,
+    ifHigher: 0,
+    ifLower: 0,
+    rungs: [],
+    banked: 0,
+    trail: [],
+  });
+  const rest = (
+    overrides: Partial<Parameters<typeof restAfterState>[0]> = {},
+  ) =>
+    restAfterState({
+      active: true,
+      rules,
+      segmentStartedAt: START,
+      view: deck("over"),
+      now: LAST_FIT + 1,
+      ...overrides,
+    });
+
+  it.each(["over", "canceled"] as const)(
+    "holds in the segment after the deck's %s frame when the next deck's earliest start leaves under the fit",
+    (status) => {
+      expect(rest({ view: deck(status) })).toBe(true);
+    },
+  );
+
+  it("holds when the next deck's earliest start falls past the segment's end", () => {
+    expect(rest({ now: END - NEXT_BOARD_DELAY_MS + 1 })).toBe(true);
+    expect(rest({ now: END + 1_000 })).toBe(true);
+  });
+
+  it("holds for a deck that ends 1 ms before the segment's end", () => {
+    expect(rest({ now: END - 1 })).toBe(true);
+  });
+
+  it("holds when the segment's start is not known", () => {
+    expect(rest({ segmentStartedAt: null, now: START })).toBe(true);
+  });
+
+  it("does not hold with exactly the fit left at the next deck's start", () => {
+    expect(rest({ now: LAST_FIT })).toBe(false);
+  });
+
+  it("does not hold while the deck plays, before any frame, or outside the segment", () => {
+    expect(rest({ view: deck("playing") })).toBe(false);
+    expect(rest({ view: null })).toBe(false);
+    expect(rest({ active: false })).toBe(false);
+  });
+
+  it("does not hold with a null fit or no rules", () => {
+    expect(
+      rest({ rules: { segmentMs: 540_000, nextTaskFitMs: null }, now: END }),
+    ).toBe(false);
+    expect(rest({ rules: null, now: END })).toBe(false);
   });
 });
 

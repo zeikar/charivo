@@ -7,8 +7,11 @@ import {
   autoplayRules,
   inBoardSegment,
   nextStartAt,
+  restAfterState,
   stepAutoplay,
+  type AutoplayRules,
 } from "../lib/board-autoplay";
+import { GAMES, gameOfPlan } from "../lib/games";
 import type { GameLink } from "./useGameLink";
 import type { VtuberShow } from "./useVtuberShow";
 
@@ -21,21 +24,34 @@ export function useBoardAutoplay({
     VtuberShow,
     "lifecycle" | "snapshot" | "plan" | "segmentStartedAt"
   >;
-  game: Pick<GameLink, "task" | "start" | "cancelTask">;
+  game: Pick<
+    GameLink,
+    "task" | "start" | "cancelTask" | "noteState" | "followState"
+  >;
 }): void {
   const stateRef = useRef(INITIAL_AUTOPLAY_STATE);
   // Bumped by the delay timer, so the effect steps again when the wait ends.
   const [wake, setWake] = useState(0);
+  // What the state follower reads when a game state arrives, between renders.
+  const followedRef = useRef<{
+    active: boolean;
+    rules: AutoplayRules | null;
+    segmentStartedAt: number | null;
+    restNote: string | null;
+  }>({ active: false, rules: null, segmentStartedAt: null, restNote: null });
   // `stopping` already counts as off, so Stop cancels before the Director settles.
   const active =
     show.lifecycle === "running" && inBoardSegment(show.snapshot, show.plan);
   const rules = useMemo(() => autoplayRules(show.plan), [show.plan]);
+  const gameId = gameOfPlan(show.plan);
+  const restNote = gameId === null ? null : GAMES[gameId].restNote;
   const { segmentStartedAt } = show;
-  const { task, start, cancelTask } = game;
+  const { task, start, cancelTask, noteState, followState } = game;
 
   // Re-runs on every task change; the controller emits one when a Start
   // settles, which is when an owed cancel can be sent.
   useEffect(() => {
+    followedRef.current = { active, rules, segmentStartedAt, restNote };
     const now = Date.now();
     const step = stepAutoplay(stateRef.current, {
       active,
@@ -48,10 +64,35 @@ export function useBoardAutoplay({
     stateRef.current = state;
     if (step.action === "start") start(step.round);
     else if (step.action === "cancel") cancelTask();
+    // A start refused after the follower found room; the link writes it once.
+    else if (step.action === "rest" && restNote !== null) noteState(restNote);
 
     const due = nextStartAt(state);
     if (!active || due === null || due <= now) return;
     const timer = setTimeout(() => setWake((n) => n + 1), due - now);
     return () => clearTimeout(timer);
-  }, [active, task, start, cancelTask, wake, rules, segmentStartedAt]);
+  }, [
+    active,
+    task,
+    start,
+    cancelTask,
+    wake,
+    rules,
+    segmentStartedAt,
+    restNote,
+    noteState,
+  ]);
+
+  // The note goes right behind the deck's last state, in the call that
+  // delivers it, so the game's state can never land after it.
+  useEffect(() => {
+    followState((view) => {
+      const { restNote: note, ...input } = followedRef.current;
+      return note !== null &&
+        restAfterState({ ...input, view, now: Date.now() })
+        ? note
+        : null;
+    });
+    return () => followState(null);
+  }, [followState]);
 }

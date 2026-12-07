@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { A2ATask, A2ATaskState } from "../../game/a2a";
 import { parseHighLowStyle } from "../../game/high-low/style";
-import type {
-  GameBoardFrame,
-  GameHiLoFrame,
-  GameViewFrame,
+import {
+  GAME_MAX_TEXT_LENGTH,
+  type GameBoardFrame,
+  type GameHiLoFrame,
+  type GameViewFrame,
 } from "../../game/protocol";
 import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "./character";
 import type { GameTaskControllerState } from "./game-task-controller";
@@ -117,6 +118,17 @@ describe("GAMES", () => {
     expect(HIGH_LOW_SEGMENT).toMatchObject({ durationMs: 540_000 });
     expect(fit).toBeGreaterThan(0);
     expect(fit).toBeLessThan(540_000);
+  });
+
+  it("gives High-Low a note for when no further round fits, and Minesweeper none", () => {
+    expect(GAMES["high-low"].restNote).toBe(
+      "You have finished playing High-Low for now: that was the last deck, and no other one starts. The stream goes on, so you keep chatting with the viewers.",
+    );
+    // It is written into the game's state slot, so the game's own cap holds.
+    expect([...(GAMES["high-low"].restNote ?? "")].length).toBeLessThanOrEqual(
+      GAME_MAX_TEXT_LENGTH,
+    );
+    expect(GAMES.minesweeper.restNote).toBeNull();
   });
 
   it("carries the round in High-Low's start command, past the first", () => {

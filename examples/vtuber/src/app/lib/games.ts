@@ -31,6 +31,12 @@ export interface GameEntry<S> {
    * minutes, so one started late would be canceled as the segment ends.
    */
   nextTaskFitMs: number | null;
+  /**
+   * The state the app writes when no further task fits the segment; null for
+   * a game that repeats to the segment's end. It says the stream goes on, so
+   * an honest reply is neither a promise of another round nor a goodbye.
+   */
+  restNote: string | null;
   /** What the operator can set for this game, as it starts. */
   defaultSettings: S;
   /**
@@ -51,6 +57,7 @@ export const GAMES = {
     segment: MINESWEEPER_SEGMENT,
     viewType: "board",
     nextTaskFitMs: null,
+    restNote: null,
     defaultSettings: { difficulty: "intermediate" },
     startRequest: ({ difficulty }) => ({
       text: `start board ${difficulty}`,
@@ -66,6 +73,8 @@ export const GAMES = {
     // Provisional: the longest 24-call deck pinned (471.9 s) plus 60 s, so no
     // second 24-call deck starts. The rounds sweep sets it with the call count.
     nextTaskFitMs: 531_900,
+    restNote:
+      "You have finished playing High-Low for now: that was the last deck, and no other one starts. The stream goes on, so you keep chatting with the viewers.",
     defaultSettings: {},
     // Round 1 stays the plain command the panel's Start has always sent.
     startRequest: (_, round = 1) => ({

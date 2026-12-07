@@ -4,9 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameFeedEvent } from "../../adapters/charivo-game-source";
 import type { DirectorSnapshot, Line } from "../../director";
 import type { A2ATask, A2ATaskState, AgentCard } from "../../game/a2a";
-import type { GameHiLoFrame } from "../../game/protocol";
+import type {
+  GameHiLoFrame,
+  GameMessage,
+  GameViewFrame,
+} from "../../game/protocol";
 import { HARU_HIGH_LOW_STYLE, HARU_PLAY_STYLE } from "../lib/character";
 import type { GameClientOptions } from "../lib/game-client";
 import type { GameStartRequest } from "../lib/game-task-client";
@@ -131,6 +136,28 @@ function adopt(pick: GameId): GameId {
   });
   return adopted;
 }
+
+function mount() {
+  root = createRoot(document.createElement("div"));
+  act(() => root!.render(<Probe />));
+}
+
+// In act, as adopt is: a message is also appended to the activity.
+function deliver(message: GameMessage) {
+  act(() => fake.socket!.onMessage(message));
+}
+
+/** Everything the show's feed hears, in order. */
+function feed(): GameFeedEvent[] {
+  const events: GameFeedEvent[] = [];
+  link.bridge.subscribe((event) => events.push(event));
+  return events;
+}
+
+const state = (text: string): GameFeedEvent => ({
+  kind: "message",
+  message: { type: "context", key: "state", text },
+});
 
 async function mountConnected() {
   root = createRoot(document.createElement("div"));
@@ -329,6 +356,108 @@ describe("the line reports", () => {
       ["show", true],
       ["floor", true],
       ["floor", false],
+    ]);
+  });
+});
+
+describe("the app's own state", () => {
+  const OVER: GameHiLoFrame = { ...DECK, rev: 9, status: "over" };
+  const NOTIFY: GameMessage = {
+    type: "notify",
+    id: "n1",
+    sentAt: Date.now(),
+    urgency: "normal",
+    ttlMs: 10_000,
+    text: "The deck is over.",
+  };
+
+  it("reaches every feed subscriber as a state, connected or not, and sends nothing to the game", async () => {
+    mount();
+    const first = feed();
+    const second = feed();
+    link.noteState("Play is done.");
+    expect(first).toEqual([state("Play is done.")]);
+    expect(second).toEqual([state("Play is done.")]);
+
+    act(() => fake.socket!.onStatus("connected"));
+    await flush();
+    link.noteState("Still done.");
+    expect(first).toEqual([state("Play is done."), state("Still done.")]);
+    expect(fake.reports).toEqual([]);
+    expect(fake.starts).toEqual([]);
+  });
+
+  it("follows a game state with the follower's text in the same call, handing it the latest frame", async () => {
+    await mountConnected();
+    const events = feed();
+    const seen: (GameViewFrame | null)[] = [];
+    link.followState((view) => {
+      seen.push(view);
+      return "Play is done.";
+    });
+    act(() => fake.socket!.onView(OVER));
+    let during: GameFeedEvent[] = [];
+    act(() => {
+      fake.socket!.onMessage({ type: "context", key: "state", text: "Over." });
+      during = [...events];
+    });
+    expect(during).toEqual([state("Over."), state("Play is done.")]);
+    expect(seen).toEqual([OVER]);
+
+    deliver(NOTIFY);
+    expect(events).toEqual([
+      state("Over."),
+      state("Play is done."),
+      { kind: "message", message: NOTIFY },
+    ]);
+  });
+
+  it("adds nothing for a follower's null, asks it on no notify, and drops it on followState(null)", async () => {
+    await mountConnected();
+    const events = feed();
+    const follower = vi.fn<(view: GameViewFrame | null) => string | null>(
+      () => null,
+    );
+    link.followState(follower);
+    deliver({ type: "context", key: "state", text: "Card 7." });
+    expect(events).toEqual([state("Card 7.")]);
+    deliver(NOTIFY);
+    expect(follower).toHaveBeenCalledTimes(1);
+
+    follower.mockReturnValue("Play is done.");
+    link.followState(null);
+    deliver({ type: "context", key: "state", text: "Over." });
+    expect(follower).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      state("Card 7."),
+      { kind: "message", message: NOTIFY },
+      state("Over."),
+    ]);
+  });
+
+  it("writes a note the feed's last state already has only once a game state has come between", async () => {
+    await mountConnected();
+    const events = feed();
+    link.followState(() => "Play is done.");
+    deliver({ type: "context", key: "state", text: "Over." });
+    link.noteState("Play is done.");
+    expect(events).toEqual([state("Over."), state("Play is done.")]);
+
+    link.followState(null);
+    deliver({ type: "context", key: "state", text: "No deck is running." });
+    link.noteState("Play is done.");
+    link.noteState("Play is done.");
+    expect(events.slice(2)).toEqual([
+      state("No deck is running."),
+      state("Play is done."),
+    ]);
+
+    // The game source puts its offline note in the slot.
+    act(() => fake.socket!.onStatus("disconnected"));
+    link.noteState("Play is done.");
+    expect(events.slice(4)).toEqual([
+      { kind: "offline" },
+      state("Play is done."),
     ]);
   });
 });

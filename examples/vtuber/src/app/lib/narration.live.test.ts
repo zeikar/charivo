@@ -16,12 +16,17 @@ import { createCharivo, type LLMClient, type TTSManager } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { describe, expect, it } from "vitest";
 import { createCharivoCascadePort } from "../../adapters/charivo-cascade-port";
-import { agentEventInput, directorCueInput } from "../../director/line-input";
+import {
+  agentEventInput,
+  directorCueInput,
+  viewerChatInput,
+} from "../../director/line-input";
 import type { LineInput } from "../../director/types";
 import { HIGH_LOW_SEGMENT } from "./show-plan";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import { POST } from "../api/chat/route";
 import { HARU_CHARACTER } from "./character";
+import { GAMES } from "./games";
 import { createReplyReview } from "./reply-review";
 
 const live =
@@ -213,6 +218,11 @@ const LATER_ROUND_END_EVENT =
 const LATER_ROUND_EVENT =
   "You still have time for one more round of High-Low, so you started round 2.";
 
+// Mirrors deckStateText's over view, after the deck LATER_ROUND_END_EVENT ends.
+const OVER_STATE = "Your deck is over: you banked 450 points.";
+// Mirrors the Director's idle cue in a topic segment.
+const HIGH_LOW_IDLE_CUE = `Chat is quiet. Keep the current topic, "${HIGH_LOW_SEGMENT.title}", going with one short new thought.`;
+
 describe.skipIf(!live)("Haru narrates game events in the first person", () => {
   for (const [name, text] of Object.entries(EVENTS)) {
     it(`event: ${name}`, async () => {
@@ -287,4 +297,38 @@ describe.skipIf(!live)("Haru narrates game events in the first person", () => {
       expect(result.text.length).toBeGreaterThan(0);
     }, 60_000);
   }
+
+  // No phrase check: "no next round tonight" is right and a goodbye is wrong,
+  // and no word list tells those apart, so the read judges it.
+  it("play is done", async () => {
+    const restNote = GAMES["high-low"].restNote;
+    if (restNote === null) throw new Error("High-Low has no rest note");
+    for (let i = 0; i < RUNS; i += 1) {
+      const { brain, port } = setup();
+      // The show's order: the deck's last state, the app's note right behind
+      // it, then the end line she answers.
+      for (const text of [OVER_STATE, restNote]) {
+        await brain.submit({
+          kind: "event",
+          source: "game",
+          text,
+          respond: "silent",
+          history: { replaceKey: "game:state" },
+        }).done;
+      }
+      const inputs: [string, LineInput][] = [
+        ["end", agentEventInput("game", LATER_ROUND_END_EVENT)],
+        ["idle", directorCueInput(HIGH_LOW_IDLE_CUE)],
+        [
+          "viewer",
+          viewerChatInput("mika", "One more round please! Play another deck?"),
+        ],
+      ];
+      for (const [step, input] of inputs) {
+        const result = await port.speak(input);
+        console.log(`[narration:play-done:${step}#${i + 1}] ${result.text}`);
+        expect(result.text.length).toBeGreaterThan(0);
+      }
+    }
+  }, 300_000);
 });

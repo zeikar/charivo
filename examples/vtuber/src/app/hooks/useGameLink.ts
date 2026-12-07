@@ -7,7 +7,12 @@ import type {
   GameFeedEvent,
   GameSourceReport,
 } from "../../adapters/charivo-game-source";
-import { GAME_EVENTS_PATH, GAME_HOST, GAME_PORT } from "../../game/protocol";
+import {
+  GAME_CONTEXT_KEY,
+  GAME_EVENTS_PATH,
+  GAME_HOST,
+  GAME_PORT,
+} from "../../game/protocol";
 import type { GameMessage, GameViewFrame } from "../../game/protocol";
 import {
   createGameClient,
@@ -96,8 +101,22 @@ export interface GameLink {
    */
   start(round?: number): void;
   cancelTask(): void;
+  /**
+   * Writes the app's own `state` into the show's feed, replacing the last
+   * one as the game's own state does; nothing is sent to the game. A text the feed's last
+   * `state` already has is not written again.
+   */
+  noteState(text: string): void;
+  /**
+   * Sets the one follower, or removes it with null: right after each game
+   * `state`, in the same call, it is handed the latest view frame, and the
+   * text it returns is noted. So its note lands behind the game's state.
+   */
+  followState(follower: StateFollower | null): void;
   bridge: GameBridge;
 }
+
+export type StateFollower = (view: GameViewFrame | null) => string | null;
 
 export function useGameLink(): GameLink {
   const [enabled, setEnabledState] = useState(false);
@@ -119,6 +138,10 @@ export function useGameLink(): GameLink {
   // Beside their state, so the show reads them at the moment it starts.
   const gameRef = useRef<GameId>("minesweeper");
   const viewRef = useRef<GameViewFrame | null>(null);
+  const followerRef = useRef<StateFollower | null>(null);
+  // What the feed's state slot was last given; null once the feed went
+  // offline, since the game source then writes its own note there.
+  const lastStateRef = useRef<string | null>(null);
 
   // Lazy state, not useMemo: the show's startShow depends on the bridge, so
   // it must never be rebuilt.
@@ -170,6 +193,21 @@ export function useGameLink(): GameLink {
     };
   });
 
+  const noteState = useCallback((text: string) => {
+    if (text === lastStateRef.current) return;
+    lastStateRef.current = text;
+    const event: GameFeedEvent = {
+      kind: "message",
+      message: { type: "context", key: GAME_CONTEXT_KEY, text },
+    };
+    // A copy: a listener may unsubscribe while being called.
+    for (const listener of [...listenersRef.current]) listener(event);
+  }, []);
+
+  const followState = useCallback((follower: StateFollower | null) => {
+    followerRef.current = follower;
+  }, []);
+
   useEffect(() => {
     const listeners = listenersRef.current;
     const fan = (event: GameFeedEvent) => {
@@ -195,11 +233,18 @@ export function useGameLink(): GameLink {
         }
         // In this same call, so the adapter replaces the live state before
         // the scripted fallback, which reads isConnected(), can emit.
-        if (wasConnected && next !== "connected") fan({ kind: "offline" });
+        if (wasConnected && next !== "connected") {
+          lastStateRef.current = null;
+          fan({ kind: "offline" });
+        }
       },
       onMessage: (message) => {
         appendActivity({ kind: "message", message });
+        if (message.type === "context") lastStateRef.current = message.text;
         fan({ kind: "message", message });
+        if (message.type !== "context") return;
+        const note = followerRef.current?.(viewRef.current) ?? null;
+        if (note !== null) noteState(note);
       },
       onView: (frame) => {
         viewRef.current = frame;
@@ -221,7 +266,7 @@ export function useGameLink(): GameLink {
       if (clientRef.current === client) clientRef.current = null;
       if (controllerRef.current === controller) controllerRef.current = null;
     };
-  }, [appendActivity]);
+  }, [appendActivity, noteState]);
 
   const setEnabled = useCallback((next: boolean) => {
     enabledRef.current = next;
@@ -266,6 +311,8 @@ export function useGameLink(): GameLink {
     setSettings,
     start,
     cancelTask,
+    noteState,
+    followState,
     bridge,
   };
 }
