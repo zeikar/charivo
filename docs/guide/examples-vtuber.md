@@ -51,10 +51,11 @@ It is local-only: it has no live demo, and its scripts bind to `127.0.0.1`.
   the same socket when each line about it starts and ends. Minesweeper waits
   for her at decisive moments (a guess's click, a big cascade, the next task);
   High-Low waits for each line she speaks about it, talks about a routine card
-  only every few cards (the style's `talkEvery`), turns no card while she is
-  speaking, and plays a fixed number of calls from its 52-card shuffle. It takes tasks
-  over a hand-written, A2A-shaped JSON-RPC control plane, and the operator
-  picks the game in the Director panel
+  only every few cards (the style's `talkEvery`), turns no card while any
+  line is being spoken or waits in the Director's queue, and plays short rounds
+  of 10 calls from its 52-card shuffle, back to back through its segment. It
+  takes tasks over a hand-written, A2A-shaped JSON-RPC control plane, and the
+  operator picks the game in the Director panel
 - Typed inputs for the three kinds of cue (`user` for viewer chat, `direction`
   for stage directions, `event` for game events) instead of text tags, and a
   `review` hook on the brain that withholds a reply echoing a stage direction,
@@ -209,8 +210,9 @@ pnpm --filter ./examples/vtuber game
 Then turn on Live game in the Director panel, pick Minesweeper or High-Low, and
 press Start board or Start deck there. With it on, the show plans its game segment
 around the pick, or around the game already in play when it starts, and that
-segment also starts the game's tasks by itself (one deck per High-Low
-segment). The pick is locked while a task
+segment also starts the game's tasks by itself; High-Low starts its first deck
+as the segment begins and each next one 17 s after the last ends, while 190 s of
+the segment is left. The pick is locked while a task
 the page started is live, while a show is starting, and while a show runs on a
 game's plan. Node 22.13 or newer is required; the script uses
 `--experimental-strip-types`.
