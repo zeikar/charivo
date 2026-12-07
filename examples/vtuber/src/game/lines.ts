@@ -17,6 +17,14 @@ export const SPOKEN_TTL_MS = 20_000;
  * game still waits for it or never.
  */
 export const GATED_TTL_MS = 10_000;
+/**
+ * The TTL of a line the game waits for until it is over. Above the Director's
+ * 14 s failure backoff, which admission counts from the failed line's start,
+ * or a line sent just after a failed one is refused as expired; and above the
+ * wait behind a viewer's reply it may not cut. The outbox waits TTL plus its
+ * margin for such a line to start.
+ */
+export const WAITED_TTL_MS = 18_000;
 
 /** A notify before the outbox gives it an `id` and `sentAt`. */
 export type NotifyDraft = Omit<GameNotifyMessage, "type" | "id" | "sentAt">;
@@ -74,7 +82,8 @@ export function gated(
 
 /**
  * A line the game waits for until it is over, keeping its urgency, and expires
- * before the game stops waiting for the show to start it. Only High-Low sends
+ * before the game stops waiting for the show to start it (the outbox waits
+ * its TTL plus a margin). Only High-Low sends
  * one, and only with no line in flight or queued, so its urgency decides only
  * against a line that arrives after it.
  */
@@ -86,6 +95,6 @@ export function waited(
     ...candidate,
     gate,
     toEnd: true,
-    draft: { ...candidate.draft, ttlMs: GATED_TTL_MS },
+    draft: { ...candidate.draft, ttlMs: WAITED_TTL_MS },
   };
 }

@@ -5,7 +5,7 @@ import {
   type Outbox,
   type OutboxTiming,
 } from "./outbox.ts";
-import { GATED_TTL_MS, waited } from "./lines.ts";
+import { GATED_TTL_MS, WAITED_TTL_MS, waited } from "./lines.ts";
 import { parseGameFrame } from "./protocol.ts";
 import type { GameBoardFrame, GameMessage } from "./protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "./salience.ts";
@@ -30,7 +30,11 @@ function candidate(
     score,
     draft: { urgency, ttlMs: 20_000, text },
   };
-  if (gate !== undefined) out.gate = gate;
+  // A gated line expires before the game stops waiting for it to start.
+  if (gate !== undefined) {
+    out.gate = gate;
+    out.draft.ttlMs = GATED_TTL_MS;
+  }
   return out;
 }
 
@@ -513,15 +517,15 @@ describe("a waited line", () => {
     expect(messages()[1]).toMatchObject({
       id: "n2",
       urgency: "low",
-      ttlMs: GATED_TTL_MS,
+      ttlMs: WAITED_TTL_MS,
       text: "card",
     });
   });
 
-  it("ends its wait lineStartMs after the send with no report", async () => {
+  it("ends its wait a margin after its TTL, with no report", async () => {
     const { outbox } = listening();
     const settled = track(outbox.settled(outbox.offer([card()]), live()));
-    await vi.advanceTimersByTimeAsync(11_999);
+    await vi.advanceTimersByTimeAsync(WAITED_TTL_MS + 1_999);
     expect(settled.done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(settled.done).toBe(true);
@@ -785,7 +789,7 @@ describe("a waited line across reset", () => {
     outbox.reset();
     expect(outbox.endPending()).toBe(true);
     const ended = track(outbox.ended(live()));
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(WAITED_TTL_MS - 1);
     expect(ended.done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(ended.done).toBe(true);

@@ -435,6 +435,15 @@ describe("the app's own state", () => {
     ]);
   });
 
+  it("writes the same note again only when forced, as the history window may have dropped it", async () => {
+    await mountConnected();
+    const events = feed();
+    link.noteState("Play is done.");
+    link.noteState("Play is done.");
+    link.noteState("Play is done.", { force: true });
+    expect(events).toEqual([state("Play is done."), state("Play is done.")]);
+  });
+
   it("writes a note the feed's last state already has only once a game state has come between", async () => {
     await mountConnected();
     const events = feed();

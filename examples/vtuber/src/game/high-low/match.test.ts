@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HARU_HIGH_LOW_STYLE } from "../../app/lib/character";
-import { GATED_TTL_MS } from "../lines.ts";
+import { WAITED_TTL_MS } from "../lines.ts";
 import {
   createOutbox,
   DEFAULT_OUTBOX_TIMING,
@@ -55,8 +55,10 @@ const LONG_ROUTINE = 31;
 // call, a push and another routine right call.
 const ROUTINE_AROUND_CLOSE = 51;
 
-const { moveCadenceMs, pendingMinShowMs, lineStartMs, lineSpeakMs } =
-  DEFAULT_OUTBOX_TIMING;
+const { moveCadenceMs, pendingMinShowMs, lineSpeakMs } = DEFAULT_OUTBOX_TIMING;
+// A High-Low line is waited for a margin past its TTL, longer than the
+// outbox's default start wait.
+const lineStartMs = WAITED_TTL_MS + 2_000;
 const DECK_START = /^You started a new deck/;
 const ANNOUNCEMENT = /^(It is a close call on|You let your big pot)/;
 const CASH_OUT_LINE = /^You cashed out/;
@@ -520,7 +522,7 @@ describe("a deck run with no show", () => {
     expect(first.kind === "hilo" && first.hilo.pending).toBeUndefined();
     expect(state.kind === "message" && state.message.type).toBe("context");
     expect(notifyText(line)).toMatch(DECK_START);
-    expect(notifyOf(line)?.urgency).toBe("low");
+    expect(notifyOf(line)?.urgency).toBe("high");
 
     match.cancel();
     await done;
@@ -583,7 +585,7 @@ describe("a deck run with no show", () => {
     expect(notifyOf(frames[reflexAt])?.affectHint).toBe("nervous");
     expect(notifyOf(frames[announcedAt])).toMatchObject({
       urgency: "high",
-      ttlMs: GATED_TTL_MS,
+      ttlMs: WAITED_TTL_MS,
       affectHint: "nervous",
     });
     expect(notifyText(frames[announcedAt])).toMatch(/^It is a close call on/);
@@ -1168,7 +1170,7 @@ describe("the end of a run", () => {
     ["on the run's first call", BUST_FIRST_CALL],
     ["after a push", BUST_AFTER_PUSH],
   ])(
-    "holds the next run's first turn frame for the low line of a bust before any right call, %s",
+    "holds the next run's first turn frame for the line of a bust before any right call, %s",
     async (_, seed) => {
       const EMPTY_BUST = /bust before any right call/;
       const { match, frames, answer } = setup({
@@ -1187,7 +1189,7 @@ describe("the end of a run", () => {
       // push was a silent card.
       const line = frames.slice(bustAt).find(isSpoken)!;
       expect(notifyText(line)).toMatch(EMPTY_BUST);
-      expect(notifyOf(line)?.urgency).toBe("low");
+      expect(notifyOf(line)?.urgency).toBe("high");
       expect(line.at).toBe(bust.at);
       expect(
         revealLines(frames)

@@ -19,6 +19,14 @@ import { GAMES, gameOfPlan, gameOfSegment } from "./games";
  */
 export const NEXT_BOARD_DELAY_MS = 17_000;
 
+/**
+ * How often the rest note is forced again while the game rests. The history
+ * keeps the last 40 messages and each answered line adds two or one, 9 s
+ * apart at the soonest, so no note is dropped in under 180 s; a minute keeps
+ * it in the prompt for the rest of a segment.
+ */
+export const REST_NOTE_REFRESH_MS = 60_000;
+
 export interface AutoplayState {
   wasActive: boolean;
   /** The last task seen ended, so its end is stamped once. */
@@ -51,17 +59,19 @@ export interface AutoplayRules {
   /** The game segment's length. */
   segmentMs: number;
   nextTaskFitMs: number | null;
+  /** The view frames the game's tasks publish. */
+  viewType: GameViewFrame["type"];
 }
 
 /** The rules of the game a show on `plan` runs; null on a plan with no game. */
 export function autoplayRules(plan: ShowPlan): AutoplayRules | null {
   const id = gameOfPlan(plan);
   if (id === null) return null;
-  const { segment, nextTaskFitMs } = GAMES[id];
+  const { segment, nextTaskFitMs, viewType } = GAMES[id];
   if (segment.kind === "ending") {
     throw new Error(`${id}'s segment is the ending, which has no length`);
   }
-  return { segmentMs: segment.durationMs, nextTaskFitMs };
+  return { segmentMs: segment.durationMs, nextTaskFitMs, viewType };
 }
 
 export interface AutoplayInput {
@@ -72,11 +82,18 @@ export interface AutoplayInput {
   rules?: AutoplayRules | null;
   /** When the show's current segment started; null when unknown. */
   segmentStartedAt: number | null;
+  /**
+   * When the last task's final frame arrived, as the rest note's follower
+   * read it; null when it did not. The next task's wait runs from that time
+   * rather than from the poll's later sighting of the end; the fit is checked
+   * when the start is sent.
+   */
+  endedAt?: number | null;
 }
 
 /**
  * `rest`: a later task is due and does not fit, so the hook writes the game's
- * rest note. It recurs on each step after; the link writes a note once.
+ * rest note. It recurs on each step after; the link skips an identical one.
  */
 export type AutoplayAction = "start" | "cancel" | "rest" | "none";
 
@@ -99,6 +116,18 @@ export function inBoardSegment(
     snapshot.segmentIndex !== null &&
     gameOfSegment(plan.segments[snapshot.segmentIndex]) !== null
   );
+}
+
+/**
+ * Whether autoplay controls play: a running show is in a game's segment. The
+ * panel's manual Start is off then, as it would bypass the fit and the round.
+ */
+export function autoplayControls(
+  lifecycle: string,
+  snapshot: DirectorSnapshot | null,
+  plan: ShowPlan,
+): boolean {
+  return lifecycle === "running" && inBoardSegment(snapshot, plan);
 }
 
 /** When the delay since the last end and the last attempt has run out; null if neither happened. */
@@ -135,13 +164,17 @@ export interface RestInput {
   /** The latest view frame. */
   view: GameViewFrame | null;
   now: number;
+  /** Autoplay has played a task in this visit, so it counts the one that ended. */
+  tracked: boolean;
 }
 
 /**
  * Whether the game's rest note follows the game `state` that arrives now: in
  * the segment, the latest frame has ended, and the next task would not fit at
- * its earliest start. A state behind an ended frame is a task's last, so the
- * fit rule is asked with one task ended.
+ * its earliest start. Only a frame of the show's game counts, and only for a
+ * task autoplay played this visit, since it counts that one as ended. A state
+ * behind an ended frame is a task's last, so the fit rule is asked with one
+ * task ended.
  */
 export function restAfterState({
   active,
@@ -149,9 +182,15 @@ export function restAfterState({
   segmentStartedAt,
   view,
   now,
+  tracked,
 }: RestInput): boolean {
-  if (!active || view === null || view.status === "playing") return false;
+  if (!active || !tracked || view === null || view.status === "playing") {
+    return false;
+  }
   if (rules === null || rules.nextTaskFitMs === null) return false;
+  // Another game's finished frame is no task of the show's game, which
+  // autoplay still starts.
+  if (view.type !== rules.viewType) return false;
   const leftMs =
     segmentStartedAt === null
       ? null
@@ -167,12 +206,16 @@ export function stepAutoplay(
     now,
     rules = null,
     segmentStartedAt,
+    endedAt = null,
   }: AutoplayInput,
 ): AutoplayStep {
   const { task } = controller;
   const live = task !== null && !isTerminalTaskState(task.status.state);
   const state: AutoplayState = { ...previous, wasActive: active };
-  if (active && !previous.wasActive) state.endedInSegment = 0;
+  if (active && !previous.wasActive) {
+    state.endedInSegment = 0;
+    state.playedTaskId = null;
+  }
   if (active && live) state.playedTaskId = task.id;
 
   // A rejected Start ran no board; the attempt's own stamp spaces the retry.
@@ -183,7 +226,15 @@ export function stepAutoplay(
     task.id !== state.endedTaskId
   ) {
     state.endedTaskId = task.id;
-    state.lastEndAt = now;
+    // The 17 s wait runs from the final frame when the follower read it, not
+    // from the poll's later sighting; a frame before the last start is an
+    // earlier task's. The fit is still checked at the moment of the start.
+    state.lastEndAt =
+      endedAt !== null &&
+      endedAt <= now &&
+      endedAt >= (state.lastStartAt ?? -Infinity)
+        ? endedAt
+        : now;
     if (task.id === state.playedTaskId) state.endedInSegment += 1;
   }
 

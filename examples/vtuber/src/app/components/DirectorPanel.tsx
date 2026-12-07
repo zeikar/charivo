@@ -288,14 +288,21 @@ function describeGameActivity(activity: GameActivity): EntryView {
   }
 }
 
-function GameSection({
+export function GameSection({
   game,
   gameLock,
+  autoplay,
 }: {
   game: GameLink;
   gameLock: GameLock | null;
+  autoplay: boolean;
 }) {
   const lockHintId = useId();
+  const startHintId = useId();
+  // Only High-Low's decks are paced by the fit; a board may still be started
+  // by hand between Minesweeper's automatic ones.
+  const autoStart = autoplay && game.game === "high-low";
+  const startable = game.task.canStart && !autoStart;
   const status = GAME_STATUS_STYLES[game.status];
   const { task } = game;
   const picked = GAMES[game.game];
@@ -373,14 +380,20 @@ function GameSection({
         )}
         <button
           type="button"
-          aria-disabled={!task.canStart}
+          aria-disabled={!startable}
+          aria-describedby={autoStart ? startHintId : undefined}
           onClick={() => {
-            if (task.canStart) game.start();
+            if (startable) game.start();
           }}
           className={`cursor-pointer rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:from-blue-600 hover:to-blue-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
         >
           Start {picked.taskNoun}
         </button>
+        {autoStart && (
+          <span id={startHintId} className="text-slate-500">
+            starts automatically while the show is on its game
+          </span>
+        )}
         <button
           type="button"
           aria-disabled={!task.canCancel}
@@ -452,6 +465,8 @@ type DirectorPanelProps = {
   game: GameLink;
   /** Why the Game select is locked; null when it is not. */
   gameLock: GameLock | null;
+  /** The show's autoplay runs the game; High-Low's Start is off then. */
+  autoplay: boolean;
 };
 
 export function DirectorPanel({
@@ -464,6 +479,7 @@ export function DirectorPanel({
   onScriptedGameEventsChange,
   game,
   gameLock,
+  autoplay,
 }: DirectorPanelProps) {
   const pausedHintId = useId();
   const events = useMemo(() => eventsByLine(log), [log]);
@@ -592,7 +608,7 @@ export function DirectorPanel({
           ))}
         </dl>
 
-        <GameSection game={game} gameLock={gameLock} />
+        <GameSection game={game} gameLock={gameLock} autoplay={autoplay} />
 
         <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3">
           <Toggle

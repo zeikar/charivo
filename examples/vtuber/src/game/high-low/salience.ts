@@ -119,9 +119,9 @@ export function rankTurn({
 
   const called = `You called ${decision.action} on ${cardName(view.card)} and ${drawn} came up`;
   // An announced call's result is `high` as its announcement is, whatever it
-  // turns up: a viewer's message that arrives after it would otherwise be
-  // answered first and leave the result to go stale in the queue.
-  const urgency = kind === null ? "low" : "high";
+  // turns up, and so is every bust: a viewer's message that arrives after it
+  // would otherwise be answered first and leave the result to go stale in the
+  // queue. Only a routine right call and a routine push stay `low`.
   if (settlement.outcome === "correct") {
     const text = `${called}: right, a ${streak} for ${won(rungs)}.`;
     return [
@@ -137,11 +137,11 @@ export function rankTurn({
       rungs.length > 0
         ? `${called}: a push, so your ${won(rungs)} stand.`
         : `${called}: a push, with ${NOTHING_WON}.`;
-    return [waited(spoken(SCORE_PUSH, urgency, text))];
+    return [waited(spoken(SCORE_PUSH, kind === null ? "low" : "high", text))];
   }
   if (rungs.length === 0) {
     const text = `${called}: bust before any right call, so you lose nothing.`;
-    return [waited(spoken(SCORE_EMPTY_BUST, urgency, text))];
+    return [waited(spoken(SCORE_EMPTY_BUST, "high", text))];
   }
   const text = `${called}: bust, losing ${won(rungs)}, and your banked total stays ${points(banked)}.`;
   return [waited(spoken(SCORE_BUST, "high", text, "sad"))];
@@ -151,7 +151,8 @@ const callsLeft = (calls: number) =>
   calls === 1 ? "1 call" : `${calls} calls`;
 
 /**
- * The deck's first line, a low one. A later round names none of the deck's
+ * The deck's first line, `high` like every line the game always sends. A
+ * later round names none of the deck's
  * facts: going on is its one fact, and the `state` sent just before it has
  * the card.
  */
@@ -160,7 +161,7 @@ export function deckStartLine(view: HighLowView, round = 1): SalienceCandidate {
     round === 1
       ? `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`
       : `You still have time for one more round of High-Low, so you started round ${round}.`;
-  return waited(spoken(SCORE_START, "low", text));
+  return waited(spoken(SCORE_START, "high", text));
 }
 
 /** The face-only reflex sent when a decisive turn begins; it is never spoken. */

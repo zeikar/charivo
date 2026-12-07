@@ -104,9 +104,10 @@ export interface GameLink {
   /**
    * Writes the app's own `state` into the show's feed, replacing the last
    * one as the game's own state does; nothing is sent to the game. A text the feed's last
-   * `state` already has is not written again.
+   * `state` already has is not written again, unless `force` is set: the
+   * history window may have dropped it, though the slot still names it.
    */
-  noteState(text: string): void;
+  noteState(text: string, options?: { force?: boolean }): void;
   /**
    * Sets the one follower, or removes it with null: right after each game
    * `state`, in the same call, it is handed the latest view frame, and the
@@ -193,16 +194,19 @@ export function useGameLink(): GameLink {
     };
   });
 
-  const noteState = useCallback((text: string) => {
-    if (text === lastStateRef.current) return;
-    lastStateRef.current = text;
-    const event: GameFeedEvent = {
-      kind: "message",
-      message: { type: "context", key: GAME_CONTEXT_KEY, text },
-    };
-    // A copy: a listener may unsubscribe while being called.
-    for (const listener of [...listenersRef.current]) listener(event);
-  }, []);
+  const noteState = useCallback(
+    (text: string, options?: { force?: boolean }) => {
+      if (text === lastStateRef.current && !options?.force) return;
+      lastStateRef.current = text;
+      const event: GameFeedEvent = {
+        kind: "message",
+        message: { type: "context", key: GAME_CONTEXT_KEY, text },
+      };
+      // A copy: a listener may unsubscribe while being called.
+      for (const listener of [...listenersRef.current]) listener(event);
+    },
+    [],
+  );
 
   const followState = useCallback((follower: StateFollower | null) => {
     followerRef.current = follower;

@@ -26,7 +26,7 @@ import {
 } from "../../adapters/charivo-game-source";
 import { A2A_METHOD_SEND_MESSAGE, A2A_VERSION } from "../../game/a2a";
 import { createGameBrain, type GameModule } from "../../game/brain";
-import { GATED_TTL_MS } from "../../game/lines";
+import { GATED_TTL_MS, WAITED_TTL_MS } from "../../game/lines";
 import {
   parseGameFrame,
   type GameNotifyMessage,
@@ -311,7 +311,8 @@ export function runGame<K extends string>(
   // Until the last task's end line has had every chance to be spoken; that
   // tail runs on whatever segment the show is in by then.
   async function settle() {
-    const settleMs = GATED_TTL_MS + LONGEST_LINE_MS;
+    // The longer of the games' TTLs: a High-Low line may wait out its own.
+    const settleMs = Math.max(GATED_TTL_MS, WAITED_TTL_MS) + LONGEST_LINE_MS;
     const from = ends.length > 0 ? ends[ends.length - 1].at : Date.now();
     while (Date.now() < from + settleMs) {
       await vi.advanceTimersByTimeAsync(5_000);

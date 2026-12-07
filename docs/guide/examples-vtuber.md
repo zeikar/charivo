@@ -212,7 +212,10 @@ press Start board or Start deck there. With it on, the show plans its game segme
 around the pick, or around the game already in play when it starts, and that
 segment also starts the game's tasks by itself; High-Low starts its first deck
 as the segment begins and each next one 17 s after the last ends, while 190 s of
-the segment is left. The pick is locked while a task
+the segment is left. While a running show is in its game segment the panel's
+Start deck is off (Cancel stays on; Start board stays on), since a manual deck
+would bypass that fit. The
+pick is locked while a task
 the page started is live, while a show is starting, and while a show runs on a
 game's plan. Node 22.13 or newer is required; the script uses
 `--experimental-strip-types`.

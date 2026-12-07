@@ -36,6 +36,9 @@ export interface OutboxTiming {
   stateGapMs: number;
 }
 
+/** How long after a line's TTL the game stops waiting for it to start. */
+const LINE_START_MARGIN_MS = 2_000;
+
 export const DEFAULT_OUTBOX_TIMING: OutboxTiming = {
   moveCadenceMs: 1_200,
   cascadePauseMs: 2_000,
@@ -177,6 +180,7 @@ export function createOutbox({
     id: string,
     gate: SalienceCandidate["gate"],
     toEnd: boolean,
+    ttlMs: number,
   ): void {
     const owner = listener?.() ?? null;
     if (gate === "end") endLine = null;
@@ -193,7 +197,13 @@ export function createOutbox({
     };
     lines.set(id, line);
     if (line.gated) {
-      line.timer = setTimeout(() => finish(line), timing.lineStartMs);
+      // The game stops waiting only after the line has expired, so a line
+      // that outlives `lineStartMs` is still waited for until it does.
+      const startMs = Math.max(
+        timing.lineStartMs,
+        ttlMs + LINE_START_MARGIN_MS,
+      );
+      line.timer = setTimeout(() => finish(line), startMs);
     }
     if (gate === "end") endLine = line;
   }
@@ -242,7 +252,7 @@ export function createOutbox({
     const raw = validated(message);
     if (raw === null) return null;
     // Followed before it is sent, so a report the send itself triggers finds it.
-    if (spoken) follow(message.id, spoken.gate, spoken.toEnd);
+    if (spoken) follow(message.id, spoken.gate, spoken.toEnd, message.ttlMs);
     send(raw);
     return message.id;
   }

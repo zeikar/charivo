@@ -6,7 +6,7 @@ import {
   parseGameFrame,
 } from "../protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "../lines.ts";
-import { GATED_TTL_MS } from "../lines.ts";
+import { WAITED_TTL_MS } from "../lines.ts";
 import type {
   Call,
   Card,
@@ -155,7 +155,7 @@ function expectRoutine(
   expect(candidate.gate).toBe("move");
   expect(candidate.toEnd).toBe(true);
   expect(candidate.draft.urgency).toBe(urgency);
-  expect(candidate.draft.ttlMs).toBe(GATED_TTL_MS);
+  expect(candidate.draft.ttlMs).toBe(WAITED_TTL_MS);
   expect(candidate.draft.speak).toBeUndefined();
 }
 
@@ -163,7 +163,7 @@ function expectGated(candidate: SalienceCandidate, gate: "move" | "end") {
   expect(candidate.gate).toBe(gate);
   expect(candidate.toEnd).toBe(true);
   expect(candidate.draft.urgency).toBe("high");
-  expect(candidate.draft.ttlMs).toBe(GATED_TTL_MS);
+  expect(candidate.draft.ttlMs).toBe(WAITED_TTL_MS);
   expect(candidate.draft.speak).toBeUndefined();
 }
 
@@ -288,7 +288,7 @@ describe("rankTurn", () => {
     expectRoutine(only(rankTurn(turn(push(), { kind: null }))), "low");
   });
 
-  it("tells a bust before any right call high after a decisive call, and low after a routine one", () => {
+  it("tells a bust before any right call high, after a decisive call or a routine one", () => {
     const decisive = only(
       rankTurn(turn(bust([]), { kind: "close" }, { rungs: [], trail: [] })),
     );
@@ -299,7 +299,7 @@ describe("rankTurn", () => {
     const routine = only(
       rankTurn(turn(bust([]), { kind: null }, { rungs: [], trail: [] })),
     );
-    expectRoutine(routine, "low");
+    expectGated(routine, "move");
     expect(decisive.score).toBe(routine.score);
   });
 
@@ -328,12 +328,12 @@ describe("rankTurn", () => {
     );
   });
 
-  it("leaves a bust before any right call routine and low, on the first call and after a push", () => {
+  it("tells a bust before any right call high on the first call and after a push, as every bust is", () => {
     const first = turn(bust([]), {}, { rungs: [], trail: [] });
     const afterPush = turn(bust([]), {}, { rungs: [], trail: ["9D"] });
     for (const t of [first, afterPush]) {
       const line = only(rankTurn(t));
-      expectRoutine(line, "low");
+      expectGated(line, "move");
       expect(line.draft.text).toBe(
         "You called higher on the nine of clubs and the four of spades came up: bust before any right call, so you lose nothing.",
       );
@@ -424,7 +424,7 @@ describe("rankTurn", () => {
 });
 
 describe("deckStartLine", () => {
-  it("is a routine, low line on the first face-up card", () => {
+  it("is a high line on the first face-up card", () => {
     const line = deckStartLine(
       turnView({
         run: 1,
@@ -435,7 +435,7 @@ describe("deckStartLine", () => {
         banked: 0,
       }),
     );
-    expectRoutine(line, "low");
+    expectGated(line, "move");
     expect(line.draft.text).toBe(
       "You started a new deck on the nine of clubs, with 51 calls to make.",
     );
@@ -465,7 +465,7 @@ describe("deckStartLine", () => {
       }),
       2,
     );
-    expectRoutine(line, "low");
+    expectGated(line, "move");
     expect(line.draft.text).toBe(
       "You still have time for one more round of High-Low, so you started round 2.",
     );

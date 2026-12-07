@@ -24,6 +24,7 @@ import { createRulePlayer } from "./player.ts";
 import type { MinesweeperPlayer } from "./player.ts";
 import { GAME_EVENTS_PATH, parseGameFrame } from "./protocol.ts";
 import { GATED_TTL_MS } from "./salience.ts";
+import { WAITED_TTL_MS } from "./lines.ts";
 import { createGameServer } from "./server.ts";
 import type { GameServer } from "./server.ts";
 
@@ -191,7 +192,7 @@ function gatedIds(frames: string[]): string[] {
     const message = parsed.message;
     return message.type === "notify" &&
       message.speak !== false &&
-      message.ttlMs === GATED_TTL_MS
+      (message.ttlMs === GATED_TTL_MS || message.ttlMs === WAITED_TTL_MS)
       ? [message.id]
       : [];
   });

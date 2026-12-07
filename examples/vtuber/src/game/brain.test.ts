@@ -35,6 +35,7 @@ import type {
   GameNotifyMessage,
 } from "./protocol";
 import { GATED_TTL_MS } from "./salience";
+import { WAITED_TTL_MS } from "./lines";
 
 const STYLE: PlayStyle = {
   digest: "Careful.",
@@ -230,7 +231,7 @@ const gated = (frames: Frame[]): GameNotifyMessage[] =>
     f.kind === "message" &&
     f.message.type === "notify" &&
     f.message.speak !== false &&
-    f.message.ttlMs === GATED_TTL_MS
+    (f.message.ttlMs === GATED_TTL_MS || f.message.ttlMs === WAITED_TTL_MS)
       ? [f.message]
       : [],
   );

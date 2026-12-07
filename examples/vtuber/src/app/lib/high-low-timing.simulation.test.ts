@@ -17,7 +17,7 @@ import {
   TURN_REASON,
 } from "../../game/high-low/player";
 import type { HighLowStyle } from "../../game/high-low/style";
-import { GATED_TTL_MS } from "../../game/lines";
+import { WAITED_TTL_MS } from "../../game/lines";
 import {
   LLM_PLAYER_TIMEOUT_MS,
   MAX_LLM_CALLS_PER_TASK,
@@ -50,7 +50,7 @@ const SEGMENT = HIGH_LOW_SHOW_PLAN.segments.indexOf(HIGH_LOW_SEGMENT);
 
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
 
-const { moveCadenceMs, pendingMinShowMs, lineStartMs } = DEFAULT_OUTBOX_TIMING;
+const { moveCadenceMs, pendingMinShowMs } = DEFAULT_OUTBOX_TIMING;
 
 // 2.7 s to the first audio (the reply and the local voice); 2 s more for a
 // line with no game affect hint, which the show classifies first (the top of
@@ -649,8 +649,11 @@ describe("the shortest gap between two High-Low lines", () => {
     expect(
       pendingMinShowMs - SHOW_DIRECTOR_CONFIG.agentCooldownMs,
     ).toBeGreaterThanOrEqual(200);
-    // A waited line starts while the game still waits for it, or never.
-    expect(lineStartMs - GATED_TTL_MS).toBeGreaterThanOrEqual(2_000);
+    // A waited line is refused as expired after a failed line unless its TTL
+    // clears the Director's failure backoff.
+    expect(WAITED_TTL_MS).toBeGreaterThan(
+      SHOW_DIRECTOR_CONFIG.failedLineBackoffMs,
+    );
   });
 });
 

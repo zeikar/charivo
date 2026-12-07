@@ -14,6 +14,7 @@ import { useBroadcastView } from "./hooks/useBroadcastView";
 import { useGaze } from "./hooks/useGaze";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
+import { autoplayControls } from "./lib/board-autoplay";
 import { broadcastScene } from "./lib/broadcast-scene";
 import { gameLocked, visibleView } from "./lib/games";
 
@@ -26,6 +27,7 @@ export default function Home() {
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
+  const autoplay = autoplayControls(show.lifecycle, show.snapshot, show.plan);
   const gameLock = gameLocked(game.task, show.lifecycle, show.plan);
   const { broadcast, enter, exit } = useBroadcastView();
   const view = visibleView(game.view, game.game);
@@ -107,6 +109,7 @@ export default function Home() {
             onScriptedGameEventsChange={show.setScriptedGameEvents}
             game={game}
             gameLock={gameLock}
+            autoplay={autoplay}
           />
         </div>
       </main>

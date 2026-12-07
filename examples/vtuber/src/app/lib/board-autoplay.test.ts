@@ -8,7 +8,7 @@ import {
   type AgentCard,
 } from "../../game/a2a";
 import { DEFAULT_OUTBOX_TIMING } from "../../game/outbox";
-import type { GameHiLoFrame } from "../../game/protocol";
+import type { GameBoardFrame, GameHiLoFrame } from "../../game/protocol";
 import { HARU_PLAY_STYLE } from "./character";
 import { GAMES } from "./games";
 import {
@@ -79,6 +79,7 @@ function stepper() {
       now: number,
       rules?: AutoplayRules | null,
       segmentStartedAt: number | null = null,
+      endedAt: number | null = null,
     ) {
       const result = stepAutoplay(state, {
         active,
@@ -86,6 +87,7 @@ function stepper() {
         now,
         rules,
         segmentStartedAt,
+        endedAt,
       });
       state = result.state;
       if (result.action === "start") {
@@ -221,18 +223,28 @@ describe("stepAutoplay with a fit for the next task", () => {
     expect(autoplayRules(HIGH_LOW_SHOW_PLAN)).toEqual({
       segmentMs: 540_000,
       nextTaskFitMs: GAMES["high-low"].nextTaskFitMs,
+      viewType: "hilo",
     });
     expect(autoplayRules(MINESWEEPER_SHOW_PLAN)).toEqual({
       segmentMs: 540_000,
       nextTaskFitMs: null,
+      viewType: "board",
     });
     expect(autoplayRules(DEFAULT_SHOW_PLAN)).toBeNull();
   });
 
   // Own values, so the behaviour holds whatever fit the game is given.
   const FIT = 200_000;
-  const rules: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: FIT };
-  const boards: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: null };
+  const rules: AutoplayRules = {
+    segmentMs: 540_000,
+    nextTaskFitMs: FIT,
+    viewType: "hilo",
+  };
+  const boards: AutoplayRules = {
+    segmentMs: 540_000,
+    nextTaskFitMs: null,
+    viewType: "board",
+  };
   const START = 1_000_000;
   const END = START + 540_000;
   const done = (id: string) => ended(id, "TASK_STATE_COMPLETED");
@@ -243,11 +255,12 @@ describe("stepAutoplay with a fit for the next task", () => {
     id: string,
     endAt: number,
     with_: AutoplayRules = rules,
+    frameAt: number | null = null,
   ) {
     expect(s.step(true, controllerState(), START, with_, START)).toBe("start");
     s.step(true, PENDING, START, with_, START);
     s.step(true, working(id), START + 100, with_, START);
-    expect(s.step(true, done(id), endAt, with_, START)).toBe("none");
+    expect(s.step(true, done(id), endAt, with_, START, frameAt)).toBe("none");
   }
 
   it("starts the first deck however late the game is ready, with less than the fit left too", () => {
@@ -295,6 +308,123 @@ describe("stepAutoplay with a fit for the next task", () => {
     playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS);
     expect(s.step(true, done("d1"), END - FIT, rules, START)).toBe("start");
     expect(s.rounds()).toEqual([1, 2]);
+  });
+
+  it("runs the next deck's wait from the terminal frame, and starts at the end of it with the fit left", () => {
+    const frameAt = END - FIT - NEXT_BOARD_DELAY_MS;
+    const seenAt = frameAt + 1_000;
+    const s = stepper();
+    playFirst(s, "d1", seenAt, rules, frameAt);
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        frameAt + NEXT_BOARD_DELAY_MS,
+        rules,
+        START,
+        frameAt,
+      ),
+    ).toBe("start");
+    expect(s.rounds()).toEqual([1, 2]);
+  });
+
+  it("never starts with less than the fit left at the moment it is sent, after a normal poll delay", () => {
+    // The frame predicted a fit; the start, 1 s on, finds 1 s less than it.
+    const frameAt = END - FIT - NEXT_BOARD_DELAY_MS;
+    const s = stepper();
+    playFirst(s, "d1", frameAt + 1_000, rules, frameAt);
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        frameAt + NEXT_BOARD_DELAY_MS + 1_000,
+        rules,
+        START,
+        frameAt,
+      ),
+    ).toBe("rest");
+    expect(s.rounds()).toEqual([1]);
+  });
+
+  it("never starts with less than the fit left when the controller became ready late", () => {
+    const frameAt = END - FIT - NEXT_BOARD_DELAY_MS;
+    const s = stepper();
+    expect(s.step(true, controllerState(), START, rules, START)).toBe("start");
+    s.step(true, PENDING, START, rules, START);
+    s.step(true, working("d1"), START + 100, rules, START);
+    // The end is seen with the controller not ready, so the start waits.
+    const away = controllerState({
+      task: task("d1", "TASK_STATE_COMPLETED"),
+      canStart: false,
+    });
+    expect(s.step(true, away, frameAt + 1_000, rules, START, frameAt)).toBe(
+      "none",
+    );
+    // Ready 5 s from the segment's end: the fit is checked now, not at the frame.
+    expect(s.step(true, done("d1"), END - 5_000, rules, START, frameAt)).toBe(
+      "rest",
+    );
+    expect(s.rounds()).toEqual([1]);
+  });
+
+  it("ignores a final frame from before the last start, waiting from the poll's sighting", () => {
+    const seenAt = START + 50_000;
+    const s = stepper();
+    s.step(true, controllerState(), START, rules, START);
+    s.step(true, PENDING, START, rules, START);
+    s.step(true, working("d1"), START + 100, rules, START);
+    const stale = START - 1_000;
+    expect(s.step(true, done("d1"), seenAt, rules, START, stale)).toBe("none");
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        seenAt + NEXT_BOARD_DELAY_MS - 1,
+        rules,
+        START,
+        stale,
+      ),
+    ).toBe("none");
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        seenAt + NEXT_BOARD_DELAY_MS,
+        rules,
+        START,
+        stale,
+      ),
+    ).toBe("start");
+  });
+
+  it("ignores a final frame stamped after now, waiting from the poll's sighting", () => {
+    const seenAt = START + 50_000;
+    const s = stepper();
+    s.step(true, controllerState(), START, rules, START);
+    s.step(true, PENDING, START, rules, START);
+    s.step(true, working("d1"), START + 100, rules, START);
+    const future = seenAt + 5_000;
+    expect(s.step(true, done("d1"), seenAt, rules, START, future)).toBe("none");
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        seenAt + NEXT_BOARD_DELAY_MS,
+        rules,
+        START,
+        future,
+      ),
+    ).toBe("start");
+  });
+
+  it("forgets the last visit's played task on entering the segment again", () => {
+    const s = stepper();
+    s.step(true, controllerState(), START, rules, START);
+    s.step(true, working("d1"), START + 100, rules, START);
+    expect(s.state().playedTaskId).toBe("d1");
+    s.step(false, done("d1"), START + 200, rules, START);
+    s.step(true, done("d1"), START + 300, rules, START);
+    expect(s.state().playedTaskId).toBeNull();
   });
 
   it("rests where a deck seen ended that late is due with 1 ms less than the fit left, and on every step to the segment's end", () => {
@@ -472,7 +602,11 @@ describe("stepAutoplay with a fit for the next task", () => {
 
 describe("restAfterState", () => {
   const FIT = 200_000;
-  const rules: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: FIT };
+  const rules: AutoplayRules = {
+    segmentMs: 540_000,
+    nextTaskFitMs: FIT,
+    viewType: "hilo",
+  };
   const START = 1_000_000;
   const END = START + 540_000;
   // The latest the last deck can end and the next still fit at its start.
@@ -502,6 +636,7 @@ describe("restAfterState", () => {
       segmentStartedAt: START,
       view: deck("over"),
       now: LAST_FIT + 1,
+      tracked: true,
       ...overrides,
     });
 
@@ -535,9 +670,30 @@ describe("restAfterState", () => {
     expect(rest({ active: false })).toBe(false);
   });
 
+  it("does not hold for a task autoplay did not track, which it will not count as a round", () => {
+    expect(rest({ tracked: false })).toBe(false);
+  });
+
+  it("does not hold after another game's finished frame, which autoplay does not count", () => {
+    const board: GameBoardFrame = {
+      type: "board",
+      rev: 3,
+      cols: 2,
+      rows: 1,
+      mines: 1,
+      cells: "1.",
+      status: "won",
+    };
+    expect(rest({ view: board, now: LAST_FIT + 1 })).toBe(false);
+    expect(rest({ view: deck("over"), now: LAST_FIT + 1 })).toBe(true);
+  });
+
   it("does not hold with a null fit or no rules", () => {
     expect(
-      rest({ rules: { segmentMs: 540_000, nextTaskFitMs: null }, now: END }),
+      rest({
+        rules: { segmentMs: 540_000, nextTaskFitMs: null, viewType: "hilo" },
+        now: END,
+      }),
     ).toBe(false);
     expect(rest({ rules: null, now: END })).toBe(false);
   });

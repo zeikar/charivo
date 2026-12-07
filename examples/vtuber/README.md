@@ -133,13 +133,17 @@ exported in your shell wins over the file, so unset it if you want the file's
 key. Then turn on **Live game** in the Director panel (off by default), pick the
 game (Minesweeper by default, or High-Low) and, for Minesweeper, a difficulty
 (intermediate by default), and use **Start board** or **Start deck** and
-**Cancel** there. With it off or the game not running, the show behaves as
-before; with it on and connected, Start runs that game's show plan, whose long
+**Cancel** there. **Start deck** is off, with a hint beside it, while a running
+show is in its game segment, since the segment starts the decks itself and a
+manual one would bypass the fit and the round count; Cancel stays on, and
+**Start board** stays on. With it off or the
+game not running, the show behaves as before; with it on and connected, Start runs that game's show plan, whose long
 game segment starts the game's tasks by itself (see
 [Game Brain](#game-brain)). A game already in play when the show starts decides
 over the pick, and the select then follows it: a page reloaded mid-deck shows
 Minesweeper in the select, but the server replays the live deck's frame, so the
-show runs High-Low's plan. The Game select is locked while a Start or Cancel is
+show runs High-Low's plan. The page shows that deck but does not track it, so
+autoplay does not count it as a round or cancel it at the segment's end. The Game select is locked while a Start or Cancel is
 in flight or a task this page started is live, while a show is starting, and
 while a show on a game's plan runs or stops. A task started from elsewhere
 (another page, or a direct request to the game) locks nothing and is not
@@ -181,7 +185,7 @@ moments, before a guess's click, after a big cascade, and before the next task (
 | File                    | Role                                                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `brain.ts` | The A2A task lifecycle: hosts the game modules, one game per task and one task at a time; the first module that claims a start command runs it |
-| `lines.ts` | The game-neutral line both games offer: the draft, the candidate with its `gate` and `toEnd`, the spoken and gated TTLs, and the helpers that build them (`gated` for a `high` line the game waits for, `waited` for one that keeps its urgency and is waited for until it is over) |
+| `lines.ts` | The game-neutral line both games offer: the draft, the candidate with its `gate` and `toEnd`, the spoken, gated and waited TTLs, and the helpers that build them (`gated` for a `high` line the game waits for, `waited` for one that keeps its urgency and is waited for until it is over) |
 | `rng.ts` | The seeded PRNG both games use, for the mines and the shuffle. Imports nothing |
 | `player.ts` | The `PlayerBrain` interface and the hybrid player, shared by both games; Minesweeper's `certainMove` and rule player |
 | `llm-choice.ts` | One model call that picks among numbered options, for both games' LLM players: the request, its timeout, the per-task and per-process caps, and the usage log. The only game file with the key and the network call |
@@ -412,7 +416,7 @@ follow one rule:
 | Guess, before the reflex                          | the game line she is speaking when the turn begins, routine commentary included | 0                 | 17 s from that line's `started` report |
 | Guess, before the click                           | the announcement                                                                | 12 s              | 29 s                                   |
 | Cascade of 15 cells or more, before the next move | the line naming the cascade                                                     | 12 s              | 29 s                                   |
-| Next board or deck, before its first frame | the last finished task's end line, of either game | 12 s from the end | 29 s from the end |
+| Next board or deck, before its first frame | the last finished task's end line, of either game | 12 s from the end, 20 s after a deck | 29 s from the end, until over after a deck (the end line is waited for until the show reports it over) |
 
 The cascade pause follows the cascade's wait. An end line's wait is one of two
 that outlive a task: a cancel ends the canceled task's other waits and keeps it,
@@ -427,9 +431,8 @@ waits in the Director's queue. How much she says is a knob of the style, `talkEv
 separate from which are waited for.
 
 *Which cards get a line.* Always spoken, and waited for: the deck's first line,
-a decisive call's announcement and its result, a cash-out, every bust (one
-before any right call on a routine turn keeps its `low` priority), and the
-deck's end. A routine
+a decisive call's announcement and its result, a cash-out, every bust,
+and the deck's end. A routine
 card, a routine turn that comes up right or pushes, gets its line only when it
 is the `talkEvery`-th routine card since the deck's last line of any kind. Haru's
 `talkEvery` is 3, so two cards in a row turn silently and the third is spoken
@@ -439,26 +442,30 @@ deck's last call always has its end line.
 
 *The deck's opening line.* It has two wordings, picked by the round in the
 start request: round 1's for a plain `start high-low`, which the panel's Start
-and the segment's first deck send, and a later round's when autoplay starts the
+and the segment's first deck send (the panel's Start deck is off while the
+show is in its game segment), and a later round's when autoplay starts the
 segment's next deck. Round 1's names the face-up card and the calls to make ("You
 started a new deck on the seven of hearts, with 10 calls to make."). A later
 round's names no fact of the deck, since the `state` sent just before it has
 the card, and says only that she goes on ("You still have time for one more
 round of High-Low, so you started round 2."); that claim is the sender's, and
-the game never measures the show. Either is `low`, offered on a quiet floor as
-the deck shows, and waited for before the first turn.
+the game never measures the show. Either is `high`, so a viewer's message that
+arrives just after it is answered after it, offered on a quiet floor as the deck
+shows, and waited for before the first turn.
 
-*Which lines are urgent.* Five are `high`: the announcement, the result of the
-call it announced, whatever that turns up, a cash-out, the bust of a run with a
-right call, and the deck's end. The rest keep `low` (a routine right call, a
-push, a bust before any right call, the deck's first line). Every High-Low line
-is sent on a quiet floor, so none cuts a line in flight, and `high` puts none
-ahead of a viewer's message already waiting, since none is sent then. It keeps
-the line's place against a message that arrives after it: answered first, that
-message would leave the line to go stale in the queue. Making the routine lines
-`high` would put a line on most turns ahead of chat for the whole deck. Every
-High-Low line has `GATED_TTL_MS`, and the outbox sends it at once, whatever the
-spoken gap says.
+*Which lines are urgent.* Every line the game always sends is `high`: the
+deck's first line, the announcement, the result of the call it announced,
+whatever that turns up, a cash-out, every bust, and the deck's end. Only a
+routine right call and a routine push keep `low`. Every High-Low line is sent
+on a quiet floor, so none cuts a line in flight, and `high` puts none ahead of a
+viewer's message already waiting, since none is sent then. It keeps the line's
+place against a message that arrives after it: answered first, that message
+would leave the line to go stale in the queue, as an opener and an empty bust
+did when they were `low`. Making the routine lines `high` would put a line on
+most turns ahead of chat for the whole deck. Every High-Low line has
+`WAITED_TTL_MS` (18 s), above the Director's 14 s failure backoff, so a line
+sent just after a failed one is not refused as expired, and the outbox sends it
+at once, whatever the spoken gap says.
 
 *A card turns only on a quiet floor.* The game process sees only its own lines,
 and a viewer's answer can start between two silent cards. So the show reports
@@ -482,12 +489,12 @@ she speaks 48% of a deck at `talkEvery` 3 against 65% at 1. With idle talk at
 | Moment | Waits on | A silent show | Longest |
 | --- | --- | --- | --- |
 | The deck's first line, before it is offered | a quiet floor: round 1 opens behind the segment's cue, a later round behind whatever holds the floor 17 s after the last deck's end, often a viewer's answer, and its line would run out its TTL in the queue | 0 | until the floor frees |
-| Every turn, before the move cadence | the last game line sent, of any kind | 12 s | until the show reports it over |
+| Every turn, before the move cadence | the last game line sent, of any kind | 20 s | until the show reports it over |
 | A decisive call's announcement, before it is offered | a quiet floor | 0 | until the floor frees |
-| A decisive call's card | the announcement, then a quiet floor | 12 s | until the line is over |
+| A decisive call's card | the announcement, then a quiet floor | 20 s | until the line is over |
 | A cash-out, before its frame and line | a quiet floor | 0 | until the floor frees |
 | Every call's card | a quiet floor, whoever holds it | 0 | until the floor frees |
-| The next task's first frame | the last end line, and a line a canceled deck left being spoken | 12 s from the end | until over |
+| The next task's first frame | the last end line, and a line a canceled deck left being spoken | 20 s from the end | until over |
 
 A cash-out turns no card, so it has no announcement to wait for; it waits for a
 quiet floor after the hold, and its line holds the next turn. A cash-out and a bust of a right call end a
@@ -506,7 +513,9 @@ on, and she may still be speaking. With no show (no socket, or only pages with
 no running show) the game follows no line and every wait ends at once, so moves
 and view frames keep the timing below.
 
-High-Low keeps the start wait and has no speak wait. The speak wait runs from
+High-Low keeps the start wait, 2 s above its own 18 s TTL (20 s; the TTL
+clears the Director's 14 s failure backoff, which would refuse a line sent just
+after a failed one as expired), and has no speak wait. The speak wait runs from
 the Director's `line-start`, which comes before the reply, the classification
 and the audio, so a slow but healthy line could outlast it and be cut by the
 next `high` line. A line that never reports over, then, holds the deck until the
@@ -554,12 +563,13 @@ the floor in time still expires, as **Floor-gated play** describes:
 | Guess hold | 2,000 to 3,000 ms | The style's hesitation, before a guess's click or a decisive call's card turns |
 | Pending highlight | at least 1,000 ms | Always seen before the reveal                      |
 | Spoken gap        | 11,000 ms         | Minesweeper's routine pacing: its routine line waits this long after the last spoken notify. High-Low does not use it, and it is no longer tied to the Director's cooldown |
-| Line start wait   | up to 12,000 ms   | A waited line's wait until `started`, in both games |
+| Line start wait   | up to 12,000 ms   | A gated line's wait until `started`; a waited line's is its TTL plus 2,000 ms (20,000 ms) |
 | Line speak wait   | up to 17,000 ms   | After `started`, until `over`; Minesweeper only    |
 | Reflex gap        | 4,000 ms          | Between face-only notifies                         |
 | `state` gap       | 3,000 ms          | Latest state wins                                  |
 | Spoken `ttlMs`    | 20,000 ms         | A late Minesweeper routine result is dropped, not spoken stale |
-| Gated `ttlMs`     | 10,000 ms         | A line the game waits for, below the line start wait |
+| Gated `ttlMs`     | 10,000 ms         | A line Minesweeper waits for, below the line start wait |
+| Waited `ttlMs`    | 18,000 ms         | A High-Low line, above the Director's failure backoff and below its start wait |
 | Next task | 17,000 ms | The show's wait after a board or a deck ends |
 
 A task's end line is never held: it goes out with the final move, and the next
@@ -698,8 +708,8 @@ On the first model, the one that matched the live show's lines, the same shows
 finish 3.535 decks a show on the rule seat and 3.165 on the late riding one,
 with 157.6 s and 149.2 s of dead time on average, measured, not pinned: that is
 what a live show should look like. Live, the dead time can run a little longer
-than in the simulation, since the app sees a deck's end through its 1.5 s task
-poll before the 17 s starts. And since the sweep's closest deck ended only
+than in the simulation: the 17 s wait runs from the deck's final frame, but
+the start is sent on the app's next step and the fit is checked then. And since the sweep's closest deck ended only
 6.8 s before its segment, live a last deck can still be canceled now and then.
 
 No game line was left unspoken in the sweep: it pins that for every
@@ -709,7 +719,7 @@ always-sent line and every routine one on both line models and both seats,
 a viewer's message waiting in the queue with no line in flight (see *A card
 turns only on a quiet floor*): while the floor report covered lines in flight
 only, the game read a free floor then and sent; the message tied or outranked
-the line, was answered first, and the line's 10 s TTL ran out behind it.
+the line, was answered first, and the line's 10 s TTL (since 18 s) ran out behind it.
 Counting queued lines closed most of that; the rest were the results of
 announced calls sent just before a viewer's message arrived and outranked
 them, which making that result `high` closed. What can still expire live is
@@ -818,12 +828,17 @@ The game's view, the board or the High-Low table, sits beside the stage from the
   writes one `state` of its own through the game feed (`restNote` in
   `src/app/lib/games.ts`), saying play is finished for now and the stream goes
   on, so a reply is neither a promise of another round nor a goodbye. It is
-  fanned right behind the game's own final `state` for the deck, in the same
+  written only after a frame of the show's game (a finished Minesweeper board in
+  a High-Low show gets none), right behind the game's own final `state` for the deck, in the same
   call, so the game's state can never land after it and it is in place before
-  the deck's end line is answered. The app sees a deck's end up to one 1.5 s
-  poll late and a rejected start retries, so a due start can still be refused
-  later; the note is written then. A deck started by hand replaces it with its
-  own state, and a deck canceled as the segment ends gets none and keeps the
+  the deck's end line is answered. A start the follower expected to fit can
+  still be refused when it is sent, and then the note is written. While the game rests, the note
+  is written again every 60 s while the feed is connected, since the history
+  window keeps only the last messages and viewers' answers could push it out
+  before the segment ends; offline, it is not written over the offline note. It
+  is written only after a deck autoplay played this visit, since it counts that
+  one as a round. A deck started from elsewhere replaces it with its own state
+  (the panel's Start deck is off in the segment), and a deck canceled as the segment ends gets none and keeps the
   game's cancel state.
 - The feed going offline (a dropped socket, or the toggle): if this show wrote a
   game state, that history slot is replaced with one silent note that the feed
@@ -922,9 +937,11 @@ the task's artifact reaches the panel.
 The operator can start and cancel a task of the picked game from the panel.
 During a show on a game's plan, the show also starts that game's tasks itself
 while it is in the game's segment. The first always starts, however late in
-the segment; each next one starts 17 s after the last ends, while the game's fit
-is left of the segment (190 s for High-Low, sent as the segment's next round),
-counted from the Director's own segment start. Nothing starts once the segment's
+the segment; each next one starts 17 s after the last one's final frame (not after the
+app's up-to-1.5 s later sighting of it), while the game's fit is left of the
+segment (190 s for High-Low, sent as the segment's next round),
+counted from the Director's own segment start and checked when the start is
+sent, so a start never goes out with less than the fit left. Nothing starts once the segment's
 time is up, a rejected start is retried 17 s later as the same round, and
 Minesweeper, which has no fit, repeats boards to the segment's end. When
 the show leaves that segment, by its end or by Stop, it cancels the task
