@@ -991,7 +991,15 @@ and the panel sat on "deck over" for the rest of the segment while she spoke of
 a next deck; and a cash-out line praised the move like a commentator. Rounds,
 the announcing cue, the round line, the rest note, the held floor and the
 persona change have not been watched in a live show. The narration probe's
-High-Low cases (`src/app/lib/narration.live.test.ts`) have not been run.
+High-Low cases (`src/app/lib/narration.live.test.ts`) were run on 2026-12-07
+on `gpt-5.6-terra`, and every reply was read. The cue's announcement, the
+later round as one more and the cash-out as her own move each passed 3 of 3:
+she announced the game without naming a card, opened the later round as a new
+round, and spoke of the cash-out as her own bank with no verdict on it. In the
+nine "play is done" replies she closed the deck in her own voice, talked about
+the game, and told the viewer who asked for another round that it was the last
+deck; none promised another round or said goodbye. The later-round replies
+said "new round" or "round two" but none said there was time left for one.
 
 ## The chat route
 
