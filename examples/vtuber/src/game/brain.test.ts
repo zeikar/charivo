@@ -726,6 +726,43 @@ describe("a High-Low deck", () => {
     }
   });
 
+  it("starts round 2 from `start high-low round 2`, opening with the round-2 line", async () => {
+    const { send, frames, deckStyles } = setup({ seeds: [DECK] });
+    const task = taskOf(send("start high-low round 2", DECK_STYLE));
+    expect(task.status.state).toBe("TASK_STATE_WORKING");
+    expect(deckStyles).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spokenTexts(frames)[0]).toBe(
+      "You still have time for one more round of High-Low, so you started round 2.",
+    );
+  });
+
+  it("opens with today's line for `start high-low` and `start high-low round 1`", async () => {
+    for (const text of ["start high-low", "start high-low round 1"]) {
+      const { send, frames } = setup({ seeds: [DECK] });
+      const task = taskOf(send(text, DECK_STYLE));
+      expect(task.status.state).toBe("TASK_STATE_WORKING");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spokenTexts(frames)[0]).toMatch(/^You started a new deck on /);
+    }
+  });
+
+  it("does not recognise a round outside 1 to 99 or not written as an integer", () => {
+    const { send, deckStyles } = setup();
+    for (const text of [
+      "start high-low round 0",
+      "start high-low round 100",
+      "start high-low round two",
+      "start high-low round 2 now",
+    ]) {
+      const task = taskOf(send(text, DECK_STYLE));
+      expect(task.status.state).toBe("TASK_STATE_REJECTED");
+      expect(statusText(task)).toContain('"start board beginner"');
+      expect(statusText(task)).toContain('"start high-low"');
+    }
+    expect(deckStyles).toEqual([]);
+  });
+
   it("completes on the last call with the result in the high-low-result artifact", async () => {
     const { startDeck, call, frames } = setup({ seeds: [DECK] });
     const start = Date.now();

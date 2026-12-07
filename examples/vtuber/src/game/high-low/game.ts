@@ -1,13 +1,15 @@
 // High-Low as a game module: one deck per task, started by "start high-low"
-// with one High-Low style data part.
+// or "start high-low round <n>" (n from 1 to 99) with one High-Low style data
+// part. The round is only told in the deck's opening line.
 import type { GameModule } from "../brain.ts";
 import { createHighLowMatch } from "./match.ts";
 import type { HighLowResult, HighLowSeat } from "./match.ts";
 import { parseHighLowStyle } from "./style.ts";
 import type { HighLowStyle } from "./style.ts";
 
-const START_COMMAND = "start high-low";
-const START_HINT = 'Say "start high-low" with one High-Low style data part.';
+const START_COMMAND = /^start high-low(?: round ([1-9]\d?))?$/;
+const START_HINT =
+  'Say "start high-low", or "start high-low round <n>" for a later round (n from 1 to 99), with one High-Low style data part.';
 
 export interface HighLowGameOptions {
   /** The player for one deck, built from the style that started it. */
@@ -34,7 +36,9 @@ export function createHighLowGame(options: HighLowGameOptions): GameModule {
       tags: ["game"],
     },
     command(text, data) {
-      if (text !== START_COMMAND) return null;
+      const matched = START_COMMAND.exec(text);
+      if (!matched) return null;
+      const round = matched[1] === undefined ? 1 : Number(matched[1]);
       if (data.length !== 1) {
         return {
           reject: `"start high-low" needs exactly one High-Low style data part. ${START_HINT}`,
@@ -52,6 +56,7 @@ export function createHighLowGame(options: HighLowGameOptions): GameModule {
         begin: (context) =>
           createHighLowMatch({
             seed: context.seed,
+            round,
             style,
             seat: options.createSeat(style),
             outbox: context.outbox,

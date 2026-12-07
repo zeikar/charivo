@@ -403,6 +403,37 @@ describe("deckStartLine", () => {
       "You started a new deck on the nine of clubs, with 51 calls to make.",
     );
   });
+
+  it("is today's line for round 1, given or not", () => {
+    const view = turnView({
+      run: 1,
+      left: 51,
+      calls: 51,
+      rungs: [],
+      trail: [],
+      banked: 0,
+    });
+    expect(deckStartLine(view, 1)).toEqual(deckStartLine(view));
+  });
+
+  it("opens a later round as one more, naming no card and no call count", () => {
+    const line = deckStartLine(
+      turnView({
+        run: 1,
+        left: 51,
+        calls: 51,
+        rungs: [],
+        trail: [],
+        banked: 0,
+      }),
+      2,
+    );
+    expectRoutine(line, "low");
+    expect(line.draft.text).toBe(
+      "You still have time for one more round of High-Low, so you started round 2.",
+    );
+    expect(line.draft.affectHint).toBeUndefined();
+  });
 });
 
 describe("decisivePendingDraft", () => {
@@ -549,6 +580,10 @@ describe("text bounds", () => {
       const start = deckStartLine(big(card)).draft;
       fits(start.text, [face, "51 calls"]);
       expect(notifyFrame(start).success).toBe(true);
+
+      const later = deckStartLine(big(card), 99).draft;
+      fits(later.text, ["round 99"]);
+      expect(notifyFrame(later).success).toBe(true);
 
       const states: [string, string[]][] = [
         [

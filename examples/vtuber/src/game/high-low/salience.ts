@@ -8,6 +8,9 @@
 // the line about the last one is over, or was never started. Each keeps its
 // own urgency, so a routine line waits without jumping a viewer's chat. The
 // deck's end line outlives the task.
+//
+// A later round's start line is told from the start request's round, and its
+// words about time are the sender's claim: the game never measures the show.
 
 import type { PlayerDecision } from "../player.ts";
 import { spoken, waited } from "../lines.ts";
@@ -143,15 +146,17 @@ export function rankTurn({
 const callsLeft = (calls: number) =>
   calls === 1 ? "1 call" : `${calls} calls`;
 
-/** The deck's first line, a low one, on its first face-up card. */
-export function deckStartLine(view: HighLowView): SalienceCandidate {
-  return waited(
-    spoken(
-      SCORE_START,
-      "low",
-      `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`,
-    ),
-  );
+/**
+ * The deck's first line, a low one. A later round names none of the deck's
+ * facts: going on is its one fact, and the `state` sent just before it has
+ * the card.
+ */
+export function deckStartLine(view: HighLowView, round = 1): SalienceCandidate {
+  const text =
+    round === 1
+      ? `You started a new deck on ${cardName(view.card)}, with ${callsLeft(view.calls)} to make.`
+      : `You still have time for one more round of High-Low, so you started round ${round}.`;
+  return waited(spoken(SCORE_START, "low", text));
 }
 
 /** The face-only reflex sent when a decisive turn begins; it is never spoken. */

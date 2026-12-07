@@ -73,7 +73,9 @@ const EVENTS: Record<string, string> = {
 
 type AssertedCase = {
   name: string;
-  // Sent as silent events first, in the show's order, then the event to answer.
+  // Events she answers and keeps, sent first, in the show's order.
+  answered?: LineInput[];
+  // Then sent as silent events, in the show's order, then the event to answer.
   silent: string[];
   input: LineInput;
   // Every reply must pass it.
@@ -90,6 +92,7 @@ async function runAsserted(c: AssertedCase) {
   const replies: string[] = [];
   for (let i = 0; i < RUNS; i += 1) {
     const { brain, port } = setup();
+    for (const input of c.answered ?? []) await port.speak(input);
     for (const text of c.silent) {
       await brain.submit({
         kind: "event",
@@ -178,6 +181,23 @@ describe("announcement shape checks", () => {
   });
 });
 
+const ANOTHER_ROUND_WORD =
+  /\b(one more|another|again|round|next|keep going)\b/i;
+
+// The strict check is the cash-out's: no verdict, and no "you" before her move.
+const laterRoundStrict = cashOutStrict;
+const laterRoundWanted = (reply: string) => ANOTHER_ROUND_WORD.test(reply);
+
+describe("later-round shape checks", () => {
+  it("wanted accepts a reply that goes on to another round", () => {
+    expect(laterRoundWanted("Time for one more round, here we go!")).toBe(true);
+  });
+
+  it("wanted rejects a reply that starts as if it were the first deck", () => {
+    expect(laterRoundWanted("Let's play High-Low, a fresh deck!")).toBe(false);
+  });
+});
+
 // Mirrors deckStateText's first view of a deck.
 const ANNOUNCE_STATE =
   "You are on run 1 with 51 calls left: the nine of clubs is face up, nothing won on this run yet, and 0 points banked.";
@@ -186,6 +206,12 @@ const CASH_OUT_STATE =
   "You are on run 2 with 6 calls left: the king of spades is face up, nothing won on this run yet, and 450 points banked.";
 const CASH_OUT_EVENT =
   "You cashed out a streak of 3 on the queen of hearts and banked 150 points, for a total of 450 points.";
+
+// Mirrors rankTurn's deck end line and deckStartLine's round 2.
+const LATER_ROUND_END_EVENT =
+  "That deck is over: your last call, higher, turned up the five of hearts: right, so your streak of 3 banks 150 points as it stands. You banked 450 in all.";
+const LATER_ROUND_EVENT =
+  "You still have time for one more round of High-Low, so you started round 2.";
 
 describe.skipIf(!live)("Haru narrates game events in the first person", () => {
   for (const [name, text] of Object.entries(EVENTS)) {
@@ -223,6 +249,17 @@ describe.skipIf(!live)("Haru narrates game events in the first person", () => {
       input: agentEventInput("game", CASH_OUT_EVENT),
       strict: cashOutStrict,
       wanted: cashOutWanted,
+    });
+  }, 180_000);
+
+  it("a later round is one more", async () => {
+    await runAsserted({
+      name: "later-round",
+      answered: [agentEventInput("game", LATER_ROUND_END_EVENT)],
+      silent: [ANNOUNCE_STATE],
+      input: agentEventInput("game", LATER_ROUND_EVENT),
+      strict: laterRoundStrict,
+      wanted: laterRoundWanted,
     });
   }, 180_000);
 

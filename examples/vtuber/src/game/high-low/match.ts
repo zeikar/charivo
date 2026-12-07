@@ -53,6 +53,8 @@ export interface HighLowResult {
 
 export interface HighLowMatchOptions {
   seed: number;
+  /** Which round of the show this deck is; 1 when omitted. */
+  round?: number;
   style: HighLowStyle;
   seat: HighLowSeat;
   outbox: Outbox;
@@ -144,6 +146,7 @@ function progressLine(view: HighLowView): string {
 
 export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
   const { seed, style, seat, outbox, now, onProgress, onEnd } = options;
+  const round = options.round ?? 1;
   const { timing } = outbox;
   const deck = createHighLow({ seed });
   const rule = createHighLowRulePlayer(style);
@@ -277,7 +280,7 @@ export function createHighLowMatch(options: HighLowMatchOptions): HighLowMatch {
     // answer too: offered then, its line would run out its TTL in the queue.
     await outbox.free(signal);
     if (token !== runToken || signal.aborted) return;
-    let id = outbox.offer([deckStartLine(first)]);
+    let id = outbox.offer([deckStartLine(first, round)]);
 
     while (token === runToken) {
       let revision = deck.view().revision;

@@ -80,6 +80,7 @@ const DECIDE = { signal: new AbortController().signal, deadlineAt: 0 };
 
 function setup(options: {
   seed: number;
+  round?: number;
   /** Haru's by default. */
   style?: HighLowStyle;
   player?: HighLowPlayer;
@@ -129,6 +130,7 @@ function setup(options: {
   const style = options.style ?? STYLE;
   const match = createHighLowMatch({
     seed: options.seed,
+    round: options.round,
     style,
     seat: {
       player: options.player ?? createHighLowRulePlayer(style),
@@ -1317,6 +1319,29 @@ describe("the opening", () => {
 
     run.match.cancel();
     await done;
+  });
+
+  it("offers the round's line first for a match created with a round, today's for none", async () => {
+    const t0 = Date.now();
+    const later = setup({ seed: LONG_ROUTINE, round: 3 });
+    later.outbox.floor(true, SHOW);
+    const doneLater = later.match.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const line = later.frames.filter(isSpoken)[0];
+    expect(notifyText(line)).toBe(
+      "You still have time for one more round of High-Low, so you started round 3.",
+    );
+    expect(line.at).toBe(t0);
+    later.match.cancel();
+    await doneLater;
+
+    const plain = setup({ seed: LONG_ROUTINE });
+    plain.outbox.floor(true, SHOW);
+    const donePlain = plain.match.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notifyText(plain.frames.filter(isSpoken)[0])).toMatch(DECK_START);
+    plain.match.cancel();
+    await donePlain;
   });
 
   it("with no show, holds the deck's first line for no busy report", async () => {
