@@ -5,9 +5,10 @@
 // is never read.
 //
 // The game waits for every line, to its end: the next turn begins only once
-// the line about the last one is over, or was never started. Each keeps its
-// own urgency, so a routine line waits without jumping a viewer's chat. The
-// deck's end line outlives the task.
+// the line about the last one is over, or was never started. A game line is
+// sent only with no line in flight or queued, so urgency decides only against
+// a line that arrives after it, and `high` keeps the line's place. The deck's
+// end line outlives the task.
 //
 // A later round's start line is told from the start request's round, and its
 // words about time are the sender's claim: the game never measures the show.
@@ -117,13 +118,17 @@ export function rankTurn({
   }
 
   const called = `You called ${decision.action} on ${cardName(view.card)} and ${drawn} came up`;
+  // An announced call's result is `high` as its announcement is, whatever it
+  // turns up: a viewer's message that arrives after it would otherwise be
+  // answered first and leave the result to go stale in the queue.
+  const urgency = kind === null ? "low" : "high";
   if (settlement.outcome === "correct") {
     const text = `${called}: right, a ${streak} for ${won(rungs)}.`;
     return [
       waited(
         kind === null
           ? spoken(SCORE_RIGHT, "low", text)
-          : spoken(SCORE_DECISIVE_RIGHT, "normal", text, "relieved"),
+          : spoken(SCORE_DECISIVE_RIGHT, "high", text, "relieved"),
       ),
     ];
   }
@@ -132,12 +137,11 @@ export function rankTurn({
       rungs.length > 0
         ? `${called}: a push, so your ${won(rungs)} stand.`
         : `${called}: a push, with ${NOTHING_WON}.`;
-    return [waited(spoken(SCORE_PUSH, "low", text))];
+    return [waited(spoken(SCORE_PUSH, urgency, text))];
   }
   if (rungs.length === 0) {
-    // Loses nothing, so it stays low: it waits without jumping a viewer's chat.
     const text = `${called}: bust before any right call, so you lose nothing.`;
-    return [waited(spoken(SCORE_EMPTY_BUST, "low", text))];
+    return [waited(spoken(SCORE_EMPTY_BUST, urgency, text))];
   }
   const text = `${called}: bust, losing ${won(rungs)}, and your banked total stays ${points(banked)}.`;
   return [waited(spoken(SCORE_BUST, "high", text, "sad"))];

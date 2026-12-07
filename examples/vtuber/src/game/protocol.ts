@@ -138,7 +138,7 @@ export interface GameLineFrame {
   state: "started" | "over";
 }
 
-/** Whether any line of the show, the game's or not, holds the floor now. */
+/** Whether any line of the show, the game's or not, is in flight or waiting in the Director's queue now. */
 export interface GameFloorFrame {
   type: "floor";
   busy: boolean;

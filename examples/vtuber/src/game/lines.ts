@@ -73,9 +73,10 @@ export function gated(
 }
 
 /**
- * A line the game waits for until it is over, keeping its urgency: it waits
- * without jumping a viewer's chat in the Director's queue, and expires before
- * the game stops waiting for the show to start it.
+ * A line the game waits for until it is over, keeping its urgency, and expires
+ * before the game stops waiting for the show to start it. Only High-Low sends
+ * one, and only with no line in flight or queued, so its urgency decides only
+ * against a line that arrives after it.
  */
 export function waited(
   candidate: SalienceCandidate,

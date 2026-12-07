@@ -241,10 +241,10 @@ describe("rankTurn", () => {
     );
   });
 
-  it("is relieved after a decisive call that came up right, still routine", () => {
+  it("is a relieved high line after a decisive call that came up right", () => {
     for (const kind of ["close", "pot"] as const) {
       const line = only(rankTurn(turn(right(), { kind })));
-      expectRoutine(line, "normal");
+      expectGated(line, "move");
       expect(line.draft.affectHint).toBe("relieved");
       expect(line.draft.text).toBe(
         "You called higher on the nine of clubs and the queen of hearts came up: right, a streak of 3 for 900 points.",
@@ -264,6 +264,43 @@ describe("rankTurn", () => {
     expect(fresh.draft.text).toBe(
       "You called higher on the nine of clubs and the nine of hearts came up: a push, with nothing won on this run yet.",
     );
+  });
+
+  it("tells a push high after a decisive call, and low after a routine one", () => {
+    for (const kind of ["close", "pot"] as const) {
+      const line = only(rankTurn(turn(push(), { kind })));
+      expectGated(line, "move");
+      expect(line.draft.text).toBe(
+        "You called higher on the nine of clubs and the nine of hearts came up: a push, so your 450 points stand.",
+      );
+    }
+    // A close call on a fresh run: a pot turn always has a right call.
+    const fresh = only(
+      rankTurn(turn(push([]), { kind: "close" }, { rungs: [] })),
+    );
+    expectGated(fresh, "move");
+    expect(fresh.draft.text).toBe(
+      "You called higher on the nine of clubs and the nine of hearts came up: a push, with nothing won on this run yet.",
+    );
+    expect(fresh.score).toBe(
+      rankTurn(turn(push([]), {}, { rungs: [] }))[0].score,
+    );
+    expectRoutine(only(rankTurn(turn(push(), { kind: null }))), "low");
+  });
+
+  it("tells a bust before any right call high after a decisive call, and low after a routine one", () => {
+    const decisive = only(
+      rankTurn(turn(bust([]), { kind: "close" }, { rungs: [], trail: [] })),
+    );
+    expectGated(decisive, "move");
+    expect(decisive.draft.text).toBe(
+      "You called higher on the nine of clubs and the four of spades came up: bust before any right call, so you lose nothing.",
+    );
+    const routine = only(
+      rankTurn(turn(bust([]), { kind: null }, { rungs: [], trail: [] })),
+    );
+    expectRoutine(routine, "low");
+    expect(decisive.score).toBe(routine.score);
   });
 
   it("never claims points are held on a run with no right call", () => {

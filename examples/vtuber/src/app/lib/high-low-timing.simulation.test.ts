@@ -405,18 +405,20 @@ describe("High-Low's turn-by-turn play against the show's Director", () => {
       }),
       "a card held past its pending minimum by a line that was not the game's",
     ).toBe(true);
+  });
 
-    expect(
-      shows.some((show) =>
-        show.fates.some(
-          (fate) =>
-            fate.start === null &&
-            fate.dropped?.reason === "stale" &&
-            frameAfter(show.run, fate.sentIndex) !== null,
-        ),
-      ),
-      "a game line that went unspoken behind another line, the deck going on",
-    ).toBe(true);
+  it("leaves no game line unspoken", () => {
+    for (const show of shows) {
+      for (const fate of show.fates) {
+        expect(fate.start, `${label(show)}: ${fate.message.text}`).not.toBe(
+          null,
+        );
+        expect(
+          fate.end?.result.status,
+          `${label(show)}: ${fate.message.text}`,
+        ).toBe("completed");
+      }
+    }
   });
 });
 
@@ -469,11 +471,11 @@ describe("how much Haru talks through a deck", () => {
   }, 120_000);
 });
 
-// The first of seeds 1 to 8 with such a pair; seed 1 has none.
-const SHORTEST_GAP_SEED = 3;
+// The first of seeds 1 to 8 with such a pair; seeds 6 and 7 have none.
+const SHORTEST_GAP_SEED = 1;
 
 describe("the shortest gap between two High-Low lines", () => {
-  it("lets a low or normal result follow its announcement within 2 s, and refuses neither", async () => {
+  it("lets a result follow its announcement within 2 s, and refuses neither", async () => {
     // Every line 1,500 ms long, so an announcement that starts at once is
     // over before a late decision's pending minimum is.
     const show = await virtually(() =>
@@ -483,7 +485,6 @@ describe("the shortest gap between two High-Low lines", () => {
       const result = show.fates[i + 1];
       return fate.kind === "announcement" &&
         result !== undefined &&
-        result.message.urgency !== "high" &&
         result.message.sentAt - fate.message.sentAt < 2_000
         ? [result]
         : [];

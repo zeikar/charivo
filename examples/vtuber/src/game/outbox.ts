@@ -83,7 +83,7 @@ export interface Outbox {
   wait(ms: number, signal: AbortSignal): Promise<void>;
   /** A show's report on a followed line; ignored unless `from` is the listener it was sent under. */
   line(id: string, state: LineState, from: unknown): void;
-  /** A show's report of its floor: whether any line of it, the game's or not, is in flight. Kept until `from` is released. */
+  /** A show's report of its floor: whether any line of it, the game's or not, is in flight or waiting in the Director's queue. Kept until `from` is released. */
   floor(busy: boolean, from: unknown): void;
   /** Ends the owner's waits and forgets its lines and its floor, as when its show stops or its socket closes. */
   release(owner: unknown): void;

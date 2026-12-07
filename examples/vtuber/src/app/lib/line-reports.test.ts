@@ -19,11 +19,13 @@ function setup({
   plan = EMPTY_PLAN,
   port: portOptions,
   idleAfterMs = 600_000,
+  minLineIntervalMs = 0,
   reports: shared,
 }: {
   plan?: ShowPlan;
   port?: FakePortOptions;
   idleAfterMs?: number;
+  minLineIntervalMs?: number;
   reports?: { lineReports: LineReports; calls: Report[]; floors: boolean[] };
 } = {}) {
   const calls: Report[] = shared?.calls ?? [];
@@ -42,7 +44,7 @@ function setup({
   const director = createDirector({
     port,
     plan,
-    config: { ...DEFAULT_DIRECTOR_CONFIG, idleAfterMs },
+    config: { ...DEFAULT_DIRECTOR_CONFIG, idleAfterMs, minLineIntervalMs },
     sources: [source],
   });
   const entries: DirectorLogEntry[] = [];
@@ -378,6 +380,87 @@ describe("reporting the floor", () => {
     expect(stage.floors).toEqual([true]);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(stage.floors).toEqual([true, false]);
+  });
+
+  // The show's pacing: a line pushed just after one ended waits out the
+  // interval in the queue, with no line in flight.
+  const INTERVAL = { port: { durationMs: 1_000 }, minLineIntervalMs: 9_000 };
+
+  it("reports busy while a viewer's message waits out the line interval, and free once its line ends", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.game("task-1:1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+
+    stage.chat("ann");
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [expect.objectContaining({ source: "chat" })],
+    });
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stage.director.getSnapshot().inFlight?.source).toBe("chat");
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [],
+    });
+    expect(stage.floors).toEqual([true, false, true, false]);
+  });
+
+  it("reports free only once the last of two queued messages' lines ends", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.game("task-1:1");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    stage.chat("ann");
+    stage.chat("bob");
+    expect(stage.director.getSnapshot().queue).toHaveLength(2);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    // The first answer is over, with the second still waiting.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(stage.director.getSnapshot()).toMatchObject({ inFlight: null });
+    expect(stage.director.getSnapshot().queue).toHaveLength(1);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_999);
+    expect(stage.floors).toEqual([true, false, true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stage.floors).toEqual([true, false, true, false]);
+  });
+
+  it("reports free when a queued line is dropped stale with nothing in flight", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.chat("ann");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // Fresh at bob's start, so the Director accepts it; stale by the next one.
+    stage.chat("bob");
+    stage.game("task-1:1", { expiresAt: Date.now() + 9_000 });
+    expect(stage.floors).toEqual([true, false, true]);
+
+    // Bob's answer is over; the game line still waits, with nothing in flight.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(stage.director.getSnapshot()).toMatchObject({ inFlight: null });
+    expect(stage.director.getSnapshot().queue).toHaveLength(1);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stage.entries).toContainEqual(
+      expect.objectContaining({ kind: "line-dropped", reason: "stale" }),
+    );
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [],
+    });
+    expect(stage.floors).toEqual([true, false, true, false]);
   });
 
   it("reports only a change, so snapshots with a line still in flight make no call", async () => {

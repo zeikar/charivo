@@ -10,8 +10,9 @@ export interface LineReportsOptions {
   /** The show started running, or stopped running. */
   show(running: boolean): void;
   /**
-   * A line of any source went in flight, or the floor emptied; reported on
-   * change while the show runs. A stopped show frees the floor game-side.
+   * A line of any source is in flight or waiting in the Director's queue, or
+   * neither any more; reported on change while the show runs. A stopped show
+   * frees the floor game-side.
    */
   floor?(busy: boolean): void;
 }
@@ -82,9 +83,12 @@ export function createLineReports({ line, show, floor }: LineReportsOptions) {
         show(true);
       }
       for (const entry of entries) follow(entry);
-      const inFlight = snapshot.inFlight !== null;
-      if (inFlight !== busy) {
-        busy = inFlight;
+      // A queued line counts: a viewer's message waits out the line interval
+      // with nothing in flight, and a game line sent then would be answered
+      // after it, or go stale behind it.
+      const taken = snapshot.inFlight !== null || snapshot.queue.length > 0;
+      if (taken !== busy) {
+        busy = taken;
         floor?.(busy);
       }
     },
