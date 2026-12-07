@@ -60,11 +60,15 @@ export const MINESWEEPER_SHOW_PLAN: ShowPlan = {
   ],
 };
 
-/** While the show is in this segment, the app starts decks on the live game. */
+/**
+ * While the show is in this segment, the app starts decks on the live game. The
+ * cue is the segment's first line and only announces the game; the deck's own
+ * opening line follows it.
+ */
 export const HIGH_LOW_SEGMENT: Segment = {
   kind: "topic",
   title: "Playing High-Low",
-  cue: "Time for High-Low. You are playing your own deck on stream now, calling whether each next card is higher or lower and banking points before a run busts, so talk the viewers through how it is going, based on the latest game update.",
+  cue: "Time for High-Low. Tell the viewers you are about to play it, on stream, and how it goes: on each turn you call, higher or lower, what the next card will be, and you bank your points before a run busts. Only announce the game; do not mention any card, or say how it is going yet.",
   durationMs: 540_000,
 };
 

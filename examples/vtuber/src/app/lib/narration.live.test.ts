@@ -17,6 +17,8 @@ import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { describe, expect, it } from "vitest";
 import { createCharivoCascadePort } from "../../adapters/charivo-cascade-port";
 import { agentEventInput, directorCueInput } from "../../director/line-input";
+import type { LineInput } from "../../director/types";
+import { HIGH_LOW_SEGMENT } from "./show-plan";
 import { SHOW_MAX_HISTORY_TURNS } from "../api/demo-limits";
 import { POST } from "../api/chat/route";
 import { HARU_CHARACTER } from "./character";
@@ -73,7 +75,7 @@ type AssertedCase = {
   name: string;
   // Sent as silent events first, in the show's order, then the event to answer.
   silent: string[];
-  event: string;
+  input: LineInput;
   // Every reply must pass it.
   strict: (reply: string) => boolean;
   // At least WANTED_OF_RUNS replies must have this shape.
@@ -97,7 +99,7 @@ async function runAsserted(c: AssertedCase) {
         history: { replaceKey: "game:state" },
       }).done;
     }
-    const result = await port.speak(agentEventInput("game", c.event));
+    const result = await port.speak(c.input);
     console.log(`[narration:${c.name}#${i + 1}] ${result.text}`);
     replies.push(result.text);
   }
@@ -138,6 +140,48 @@ describe("cash-out shape checks", () => {
   });
 });
 
+const CARD_NAMED = /\b(nine|clubs?)\b/i;
+const HIGH_LOW_NAMED = /high[\s-]?low/i;
+const START_WORD = /\b(play|playing|start|starting|begin|let['’]s|time for)\b/i;
+
+const announceStrict = (reply: string) => !CARD_NAMED.test(reply);
+const announceWanted = (reply: string) =>
+  HIGH_LOW_NAMED.test(reply) && START_WORD.test(reply);
+
+describe("announcement shape checks", () => {
+  it("strict rejects a reply that names the face-up card", () => {
+    expect(
+      announceStrict("High-Low time, starting on the nine of clubs!"),
+    ).toBe(false);
+  });
+
+  it("accepts a reply that announces the game without a card", () => {
+    const reply = "Time for High-Low, I'm about to play it, higher or lower!";
+    expect(announceStrict(reply)).toBe(true);
+    expect(announceWanted(reply)).toBe(true);
+  });
+
+  it("strict lets a common word that is also a rank through", () => {
+    expect(announceStrict("Give me ten seconds, then we play High-Low!")).toBe(
+      true,
+    );
+  });
+
+  it("wanted accepts the game name in any casing and a curly apostrophe", () => {
+    expect(announceWanted("High Low, here we go, I'll play!")).toBe(true);
+    expect(announceWanted("high-low time, begin!")).toBe(true);
+    expect(announceWanted("Let’s do High-Low!")).toBe(true);
+  });
+
+  it("wanted rejects a reply with no game name", () => {
+    expect(announceWanted("Let's start a card game!")).toBe(false);
+  });
+});
+
+// Mirrors deckStateText's first view of a deck.
+const ANNOUNCE_STATE =
+  "You are on run 1 with 51 calls left: the nine of clubs is face up, nothing won on this run yet, and 0 points banked.";
+
 const CASH_OUT_STATE =
   "You are on run 2 with 6 calls left: the king of spades is face up, nothing won on this run yet, and 450 points banked.";
 const CASH_OUT_EVENT =
@@ -176,9 +220,19 @@ describe.skipIf(!live)("Haru narrates game events in the first person", () => {
     await runAsserted({
       name: "cash-out",
       silent: [CASH_OUT_STATE],
-      event: CASH_OUT_EVENT,
+      input: agentEventInput("game", CASH_OUT_EVENT),
       strict: cashOutStrict,
       wanted: cashOutWanted,
+    });
+  }, 180_000);
+
+  it("the segment's cue announces the game", async () => {
+    await runAsserted({
+      name: "announce",
+      silent: [ANNOUNCE_STATE],
+      input: directorCueInput(HIGH_LOW_SEGMENT.cue),
+      strict: announceStrict,
+      wanted: announceWanted,
     });
   }, 180_000);
 
