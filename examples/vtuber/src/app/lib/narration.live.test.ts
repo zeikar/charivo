@@ -1,7 +1,11 @@
 // Live check, off by default: sends second-person game events through the real
 // prompt path (Charivo, LLM manager, cascade brain, the /api/chat route) and
-// logs what Haru says, to be read for first-person narration. It asserts only
-// that a reply exists; the reading is the test. Every case is one paid call.
+// logs what Haru says, to be read for first-person narration; the reading is
+// the test. Every case is one paid call. Most cases assert only that a reply
+// exists. The asserted cases also check the shape of the reply, and since
+// replies vary they replay three times: the strict check must hold for every
+// reply, the wanted shape for at least two of three. They are three paid calls
+// each.
 //
 //   env -u OPENAI_API_KEY RUN_VTUBER_LIVE=1 VTUBER_LLM_PROVIDER=openai \
 //     OPENAI_LOG=off node --env-file=examples/vtuber/.env.local \
@@ -65,6 +69,80 @@ const EVENTS: Record<string, string> = {
   win: "That board is over: you revealed the last safe cell and cleared the whole board. You won.",
 };
 
+type AssertedCase = {
+  name: string;
+  // Sent as silent events first, in the show's order, then the event to answer.
+  silent: string[];
+  event: string;
+  // Every reply must pass it.
+  strict: (reply: string) => boolean;
+  // At least WANTED_OF_RUNS replies must have this shape.
+  wanted: (reply: string) => boolean;
+};
+
+const RUNS = 3;
+const WANTED_OF_RUNS = 2;
+
+// Each run is a fresh setup, so no history carries from one reply to the next.
+async function runAsserted(c: AssertedCase) {
+  const replies: string[] = [];
+  for (let i = 0; i < RUNS; i += 1) {
+    const { brain, port } = setup();
+    for (const text of c.silent) {
+      await brain.submit({
+        kind: "event",
+        source: "game",
+        text,
+        respond: "silent",
+        history: { replaceKey: "game:state" },
+      }).done;
+    }
+    const result = await port.speak(agentEventInput("game", c.event));
+    console.log(`[narration:${c.name}#${i + 1}] ${result.text}`);
+    replies.push(result.text);
+  }
+  expect(replies.filter((r) => !c.strict(r))).toEqual([]);
+  // The replies ride in the object so a failure shows what was said.
+  expect({
+    replies,
+    wanted: replies.filter(c.wanted).length >= WANTED_OF_RUNS,
+  }).toMatchObject({ wanted: true });
+}
+
+const VERDICT =
+  /\b(smart|wise|clever|well played|well done|(good|nice|great) (call|move|play|job|choice|idea|one))\b/i;
+const YOU_BEFORE_MOVE =
+  /\byou(r)?\s+(\w+\s+)?(cashed|banked|called|call|streak|pot)\b/i;
+const FIRST_PERSON = /\b(I|I'm|I've|my|me)\b/i;
+
+const cashOutStrict = (reply: string) =>
+  !VERDICT.test(reply) && !YOU_BEFORE_MOVE.test(reply);
+const cashOutWanted = (reply: string) => FIRST_PERSON.test(reply);
+
+// Not live: pins the shape checks so an edit cannot quietly loosen them.
+describe("cash-out shape checks", () => {
+  it.each([
+    "Smart to cash out that streak of six!",
+    "I think it was smart to cash out",
+    "You cashed out!",
+  ])("strict rejects %j", (reply) => {
+    expect(cashOutStrict(reply)).toBe(false);
+  });
+
+  it.each([
+    "I cashed out my streak of six, phew!",
+    "One more call and I'd have lost it all",
+  ])("accepts %j as strict and wanted", (reply) => {
+    expect(cashOutStrict(reply)).toBe(true);
+    expect(cashOutWanted(reply)).toBe(true);
+  });
+});
+
+const CASH_OUT_STATE =
+  "You are on run 2 with 6 calls left: the king of spades is face up, nothing won on this run yet, and 450 points banked.";
+const CASH_OUT_EVENT =
+  "You cashed out a streak of 3 on the queen of hearts and banked 150 points, for a total of 450 points.";
+
 describe.skipIf(!live)("Haru narrates game events in the first person", () => {
   for (const [name, text] of Object.entries(EVENTS)) {
     it(`event: ${name}`, async () => {
@@ -93,4 +171,29 @@ describe.skipIf(!live)("Haru narrates game events in the first person", () => {
     console.log(`[narration:idle] ${result.text}`);
     expect(result.text.length).toBeGreaterThan(0);
   }, 60_000);
+
+  it("a cash-out is her own move", async () => {
+    await runAsserted({
+      name: "cash-out",
+      silent: [CASH_OUT_STATE],
+      event: CASH_OUT_EVENT,
+      strict: cashOutStrict,
+      wanted: cashOutWanted,
+    });
+  }, 180_000);
+
+  const LOGGED: Record<string, string> = {
+    "bust loses a right call":
+      "You called lower on the seven of clubs and the king of spades came up: bust, losing 100 points, and your banked total stays 200 points.",
+    "decisive call announced":
+      "You let your big pot of 400 points ride and call higher on the nine of diamonds.",
+  };
+  for (const [name, text] of Object.entries(LOGGED)) {
+    it(`event: ${name}`, async () => {
+      const { port } = setup();
+      const result = await port.speak(agentEventInput("game", text));
+      console.log(`[narration:${name}] ${result.text}`);
+      expect(result.text.length).toBeGreaterThan(0);
+    }, 60_000);
+  }
 });
