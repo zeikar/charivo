@@ -17,7 +17,10 @@ export function useBoardAutoplay({
   show,
   game,
 }: {
-  show: Pick<VtuberShow, "lifecycle" | "snapshot" | "plan">;
+  show: Pick<
+    VtuberShow,
+    "lifecycle" | "snapshot" | "plan" | "segmentStartedAt"
+  >;
   game: Pick<GameLink, "task" | "start" | "cancelTask">;
 }): void {
   const stateRef = useRef(INITIAL_AUTOPLAY_STATE);
@@ -27,25 +30,28 @@ export function useBoardAutoplay({
   const active =
     show.lifecycle === "running" && inBoardSegment(show.snapshot, show.plan);
   const rules = useMemo(() => autoplayRules(show.plan), [show.plan]);
+  const { segmentStartedAt } = show;
   const { task, start, cancelTask } = game;
 
   // Re-runs on every task change; the controller emits one when a Start
   // settles, which is when an owed cancel can be sent.
   useEffect(() => {
     const now = Date.now();
-    const { state, action } = stepAutoplay(stateRef.current, {
+    const step = stepAutoplay(stateRef.current, {
       active,
       task,
       now,
       rules,
+      segmentStartedAt,
     });
+    const { state } = step;
     stateRef.current = state;
-    if (action === "start") start();
-    else if (action === "cancel") cancelTask();
+    if (step.action === "start") start(step.round);
+    else if (step.action === "cancel") cancelTask();
 
     const due = nextStartAt(state);
     if (!active || due === null || due <= now) return;
     const timer = setTimeout(() => setWake((n) => n + 1), due - now);
     return () => clearTimeout(timer);
-  }, [active, task, start, cancelTask, wake, rules]);
+  }, [active, task, start, cancelTask, wake, rules, segmentStartedAt]);
 }

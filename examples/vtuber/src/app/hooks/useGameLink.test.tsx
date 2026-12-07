@@ -192,6 +192,26 @@ describe("the pick", () => {
     });
   });
 
+  it("carries the round it is given in High-Low's start, and none without one", async () => {
+    await mountConnected();
+    act(() => link.setGame("high-low"));
+    act(() => link.start(2));
+    expect(fake.starts[0].request).toEqual({
+      text: "start high-low round 2",
+      data: HARU_HIGH_LOW_STYLE,
+    });
+    await act(async () =>
+      fake.starts[0].reply.resolve(task("TASK_STATE_REJECTED")),
+    );
+    await flush();
+
+    act(() => link.start());
+    expect(fake.starts[1].request).toEqual({
+      text: "start high-low",
+      data: HARU_HIGH_LOW_STYLE,
+    });
+  });
+
   it("keeps the difficulty while High-Low is picked", async () => {
     await mountConnected();
     act(() => link.setSettings("minesweeper", { difficulty: "beginner" }));

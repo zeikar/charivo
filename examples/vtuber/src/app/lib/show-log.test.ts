@@ -5,6 +5,7 @@ import {
   appendToShowLog,
   buildTranscript,
   EMPTY_SHOW_LOG,
+  latestSegmentStart,
   type ShowLog,
 } from "./show-log";
 
@@ -162,5 +163,35 @@ describe("appendToShowLog", () => {
     const second = appendToShowLog(first, entries.slice(3, 6), 4);
     expect(second.entries).toEqual(entries.slice(2, 6));
     expect(second.dropped).toBe(2);
+  });
+});
+
+describe("latestSegmentStart", () => {
+  const segment = (at: number, index: number): DirectorLogEntry => ({
+    kind: "segment",
+    at,
+    index,
+    segment: { kind: "topic", title: "T", cue: "Talk.", durationMs: 1 },
+  });
+
+  it("keeps the value it was handed when no segment entry was logged", () => {
+    expect(latestSegmentStart(entries.slice(1), 500)).toBe(500);
+    expect(latestSegmentStart([], null)).toBeNull();
+  });
+
+  it("gives the segment entry's time", () => {
+    expect(latestSegmentStart([...entries, segment(9_000, 1)], 500)).toBe(
+      9_000,
+    );
+    expect(latestSegmentStart([segment(9_000, 1)], null)).toBe(9_000);
+  });
+
+  it("gives the last of two segment entries", () => {
+    expect(
+      latestSegmentStart(
+        [segment(9_000, 1), ...entries, segment(12_000, 2)],
+        500,
+      ),
+    ).toBe(12_000);
   });
 });

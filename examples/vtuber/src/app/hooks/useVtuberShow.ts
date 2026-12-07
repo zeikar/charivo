@@ -48,7 +48,12 @@ import { createScriptedSource } from "../lib/scripted-source";
 import { GAMES, type ShowLifecycle } from "../lib/games";
 import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../lib/show-plan";
 import { loadTTSPlayer } from "../lib/tts-player";
-import { appendToShowLog, EMPTY_SHOW_LOG, type ShowLog } from "../lib/show-log";
+import {
+  appendToShowLog,
+  EMPTY_SHOW_LOG,
+  latestSegmentStart,
+  type ShowLog,
+} from "../lib/show-log";
 import type { GameBridge } from "./useGameLink";
 
 // Defined beside the game lock, which reads it; re-exported for the components.
@@ -71,6 +76,11 @@ export interface VtuberShow {
   /** True once the port's audio could not be stopped; only a reload recovers. */
   needsReload: boolean;
   snapshot: DirectorSnapshot | null;
+  /**
+   * When the current segment started, from the Director's own `segment` log
+   * entry; null before the show's first segment.
+   */
+  segmentStartedAt: number | null;
   /** The plan the latest Start chose: a game's plan when the live game was connected. */
   plan: ShowPlan;
   /** The current show's log; emptied when a new show starts. */
@@ -106,6 +116,8 @@ export function useVtuberShow({
   const [lifecycle, setLifecycleState] = useState<ShowLifecycle>("idle");
   const [needsReload, setNeedsReload] = useState(false);
   const [snapshot, setSnapshot] = useState<DirectorSnapshot | null>(null);
+  // Not read from `log`: the cap can drop the segment entry mid-segment.
+  const [segmentStartedAt, setSegmentStartedAt] = useState<number | null>(null);
   const [plan, setPlan] = useState<ShowPlan>(DEFAULT_SHOW_PLAN);
   const [log, setLog] = useState<ShowLog>(EMPTY_SHOW_LOG);
   const [scriptedViewers, setScriptedViewersState] = useState(true);
@@ -384,6 +396,7 @@ export function useVtuberShow({
     session.brain.clearHistory();
     setCaption("");
     setLog(EMPTY_SHOW_LOG);
+    setSegmentStartedAt(null);
     // Fresh sources per show: the scripts replay from this Start.
     const chatSource = createPushSource();
     chatSourceRef.current = chatSource;
@@ -430,6 +443,7 @@ export function useVtuberShow({
       game.lines.onDirector(next, entries);
       if (sessionRef.current !== session) return;
       setSnapshot(next);
+      setSegmentStartedAt((current) => latestSegmentStart(entries, current));
       if (entries.length > 0) {
         setLog((current) => appendToShowLog(current, entries));
       }
@@ -493,6 +507,7 @@ export function useVtuberShow({
     lifecycle,
     needsReload,
     snapshot,
+    segmentStartedAt,
     plan,
     log,
     status,

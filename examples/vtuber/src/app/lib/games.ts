@@ -26,15 +26,19 @@ export interface GameEntry<S> {
   segment: Segment;
   viewType: GameViewFrame["type"];
   /**
-   * Whether autoplay starts only one task per segment. A deck runs minutes
-   * (the longest measured 471.9 s of the segment's 540 s), so a second one
-   * could not finish; boards repeat.
+   * How much of the segment must be left for autoplay to start a task after
+   * the segment's first; null repeats tasks to the segment's end. A deck runs
+   * minutes, so one started late would be canceled as the segment ends.
    */
-  oneTaskPerSegment: boolean;
+  nextTaskFitMs: number | null;
   /** What the operator can set for this game, as it starts. */
   defaultSettings: S;
-  /** Builds the request the shared launch path sends; the game owns its settings. */
-  startRequest(settings: S): GameStartRequest;
+  /**
+   * Builds the request the shared launch path sends; the game owns its
+   * settings. `round` is one more than the tasks ended in this segment
+   * visit, so a refused start retries as the same round; 1 when omitted.
+   */
+  startRequest(settings: S, round?: number): GameStartRequest;
 }
 
 const defineGame = <S>(entry: GameEntry<S>): GameEntry<S> => entry;
@@ -46,7 +50,7 @@ export const GAMES = {
     plan: MINESWEEPER_SHOW_PLAN,
     segment: MINESWEEPER_SEGMENT,
     viewType: "board",
-    oneTaskPerSegment: false,
+    nextTaskFitMs: null,
     defaultSettings: { difficulty: "intermediate" },
     startRequest: ({ difficulty }) => ({
       text: `start board ${difficulty}`,
@@ -59,9 +63,15 @@ export const GAMES = {
     plan: HIGH_LOW_SHOW_PLAN,
     segment: HIGH_LOW_SEGMENT,
     viewType: "hilo",
-    oneTaskPerSegment: true,
+    // Provisional: the longest 24-call deck pinned (471.9 s) plus 60 s, so no
+    // second 24-call deck starts. The rounds sweep sets it with the call count.
+    nextTaskFitMs: 531_900,
     defaultSettings: {},
-    startRequest: () => ({ text: "start high-low", data: HARU_HIGH_LOW_STYLE }),
+    // Round 1 stays the plain command the panel's Start has always sent.
+    startRequest: (_, round = 1) => ({
+      text: round === 1 ? "start high-low" : `start high-low round ${round}`,
+      data: HARU_HIGH_LOW_STYLE,
+    }),
   }),
 };
 
@@ -79,13 +89,17 @@ export function defaultGameSettings(): GameSettings {
   };
 }
 
-/** The request the picked game starts with, from its own slice of the settings. */
+/**
+ * The request the picked game starts with, from its own slice of the settings,
+ * for the segment's `round`th task (1 when omitted).
+ */
 export function startRequestOf(
   id: GameId,
   settings: GameSettings,
+  round = 1,
 ): GameStartRequest {
   const entry: GameEntry<unknown> = GAMES[id];
-  return entry.startRequest(settings[id]);
+  return entry.startRequest(settings[id], round);
 }
 
 export const GAME_IDS = Object.keys(GAMES) as GameId[];

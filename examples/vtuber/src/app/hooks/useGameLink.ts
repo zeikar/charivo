@@ -90,8 +90,11 @@ export interface GameLink {
   /** Each game's settings; one game's survive picking another. */
   settings: GameSettings;
   setSettings<K extends GameId>(game: K, settings: GameSettings[K]): void;
-  /** Starts the picked game with Haru's style for it. */
-  start(): void;
+  /**
+   * Starts the picked game with Haru's style for it, as the segment's `round`th
+   * task (1 when omitted). Only autoplay passes a round.
+   */
+  start(round?: number): void;
   cancelTask(): void;
   bridge: GameBridge;
 }
@@ -230,9 +233,14 @@ export function useGameLink(): GameLink {
   // The controller holds every guard (connection, discovery, pending). The
   // pick is read from its ref, so a Start right after the show adopts a game
   // sends that game.
-  const start = useCallback(() => {
-    controllerRef.current?.start(startRequestOf(gameRef.current, settings));
-  }, [settings]);
+  const start = useCallback(
+    (round?: number) => {
+      controllerRef.current?.start(
+        startRequestOf(gameRef.current, settings, round),
+      );
+    },
+    [settings],
+  );
 
   const setSettings = useCallback(
     <K extends GameId>(id: K, next: GameSettings[K]) => {

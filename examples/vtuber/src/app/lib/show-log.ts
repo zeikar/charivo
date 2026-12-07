@@ -30,6 +30,18 @@ export function appendToShowLog(
   return { entries: all.slice(over), dropped: log.dropped + over };
 }
 
+/**
+ * When the current segment started: the `at` of the last `segment` entry in
+ * `added`, or `current` when none was logged. Fed every batch, so it holds
+ * after the capped log has dropped the entry.
+ */
+export function latestSegmentStart(
+  added: readonly DirectorLogEntry[],
+  current: number | null,
+): number | null {
+  return added.findLast((entry) => entry.kind === "segment")?.at ?? current;
+}
+
 const IGNORE_REASON_LABELS: Record<IgnoreReason, string> = {
   "show-not-running": "show not running",
   empty: "empty message",

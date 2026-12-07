@@ -111,9 +111,34 @@ describe("GAMES", () => {
     });
   });
 
-  it("repeats Minesweeper's boards but plays one deck per segment", () => {
-    expect(GAMES.minesweeper.oneTaskPerSegment).toBe(false);
-    expect(GAMES["high-low"].oneTaskPerSegment).toBe(true);
+  it("repeats Minesweeper's boards to the segment's end and fits High-Low's decks in it", () => {
+    expect(GAMES.minesweeper.nextTaskFitMs).toBeNull();
+    const fit = GAMES["high-low"].nextTaskFitMs;
+    expect(HIGH_LOW_SEGMENT).toMatchObject({ durationMs: 540_000 });
+    expect(fit).toBeGreaterThan(0);
+    expect(fit).toBeLessThan(540_000);
+  });
+
+  it("carries the round in High-Low's start command, past the first", () => {
+    const settings = defaultGameSettings();
+    const first = { text: "start high-low", data: HARU_HIGH_LOW_STYLE };
+    expect(startRequestOf("high-low", settings)).toEqual(first);
+    expect(startRequestOf("high-low", settings, 1)).toEqual(first);
+    expect(startRequestOf("high-low", settings, 3)).toEqual({
+      text: "start high-low round 3",
+      data: HARU_HIGH_LOW_STYLE,
+    });
+  });
+
+  it("sends Minesweeper the same request at any round", () => {
+    const settings = defaultGameSettings();
+    const board = startRequestOf("minesweeper", settings);
+    expect(board).toEqual({
+      text: "start board intermediate",
+      data: HARU_PLAY_STYLE,
+    });
+    expect(startRequestOf("minesweeper", settings, 1)).toEqual(board);
+    expect(startRequestOf("minesweeper", settings, 3)).toEqual(board);
   });
 
   it("finds the game a plan runs", () => {

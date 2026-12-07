@@ -9,6 +9,7 @@ import {
 } from "../../game/a2a";
 import { DEFAULT_OUTBOX_TIMING } from "../../game/outbox";
 import { HARU_PLAY_STYLE } from "./character";
+import { GAMES } from "./games";
 import {
   INITIAL_AUTOPLAY_STATE,
   NEXT_BOARD_DELAY_MS,
@@ -60,28 +61,36 @@ const working = (id: string) =>
 const ended = (id: string, state: A2ATaskState) =>
   controllerState({ task: task(id, state) });
 
-/** Steps the pure function and records each action. */
+/** Steps the pure function and records each action, with a start's round. */
 function stepper() {
   let state: AutoplayState = INITIAL_AUTOPLAY_STATE;
-  const actions: { at: number; action: AutoplayAction }[] = [];
+  const actions: { at: number; action: AutoplayAction; round?: number }[] = [];
   return {
     actions,
     state: () => state,
+    /** The round of each start, in order. */
+    rounds: () =>
+      actions.flatMap(({ round }) => (round === undefined ? [] : [round])),
     step(
       active: boolean,
       controller: GameTaskControllerState,
       now: number,
       rules?: AutoplayRules | null,
+      segmentStartedAt: number | null = null,
     ) {
       const result = stepAutoplay(state, {
         active,
         task: controller,
         now,
         rules,
+        segmentStartedAt,
       });
       state = result.state;
-      if (result.action !== "none")
+      if (result.action === "start") {
+        actions.push({ at: now, action: "start", round: result.round });
+      } else if (result.action !== "none") {
         actions.push({ at: now, action: result.action });
+      }
       return result.action;
     },
   };
@@ -205,69 +214,209 @@ describe("stepAutoplay", () => {
   });
 });
 
-describe("stepAutoplay with one task per segment", () => {
-  const rules = autoplayRules(HIGH_LOW_SHOW_PLAN);
-
-  it("reads the rule from the game: one deck, repeated boards, none by default", () => {
-    expect(rules).toEqual({ oneTaskPerSegment: true });
+describe("stepAutoplay with a fit for the next task", () => {
+  it("reads the rules from the game: High-Low's fit, Minesweeper's none, none by default", () => {
+    expect(autoplayRules(HIGH_LOW_SHOW_PLAN)).toEqual({
+      segmentMs: 540_000,
+      nextTaskFitMs: GAMES["high-low"].nextTaskFitMs,
+    });
     expect(autoplayRules(MINESWEEPER_SHOW_PLAN)).toEqual({
-      oneTaskPerSegment: false,
+      segmentMs: 540_000,
+      nextTaskFitMs: null,
     });
     expect(autoplayRules(DEFAULT_SHOW_PLAN)).toBeNull();
   });
 
-  it("starts the first deck however late the game is ready", () => {
+  // Own values, so the behaviour holds whatever fit the game is given.
+  const FIT = 200_000;
+  const rules: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: FIT };
+  const boards: AutoplayRules = { segmentMs: 540_000, nextTaskFitMs: null };
+  const START = 1_000_000;
+  const END = START + 540_000;
+  const done = (id: string) => ended(id, "TASK_STATE_COMPLETED");
+
+  /** Plays the segment's first task from its start until it ends at `endAt`. */
+  function playFirst(
+    s: ReturnType<typeof stepper>,
+    id: string,
+    endAt: number,
+    with_: AutoplayRules = rules,
+  ) {
+    expect(s.step(true, controllerState(), START, with_, START)).toBe("start");
+    s.step(true, PENDING, START, with_, START);
+    s.step(true, working(id), START + 100, with_, START);
+    expect(s.step(true, done(id), endAt, with_, START)).toBe("none");
+  }
+
+  it("starts the first deck however late the game is ready, with less than the fit left too", () => {
     const s = stepper();
-    expect(s.step(true, controllerState({ canStart: false }), 0, rules)).toBe(
-      "none",
+    const away = controllerState({ canStart: false });
+    expect(s.step(true, away, START, rules, START)).toBe("none");
+    expect(s.step(true, away, END - 40_000, rules, START)).toBe("none");
+    expect(s.step(true, controllerState(), END - 40_000, rules, START)).toBe(
+      "start",
     );
-    expect(s.step(true, controllerState(), 41_000, rules)).toBe("start");
+    expect(s.rounds()).toEqual([1]);
   });
 
-  it("starts no second deck after the first ends", () => {
+  it("follows a deck that ends with the fit still left by the next one, as round 2, then round 3", () => {
     const s = stepper();
-    s.step(true, controllerState(), 0, rules);
-    s.step(true, working("d1"), 100, rules);
-    const done = ended("d1", "TASK_STATE_COMPLETED");
-    for (const now of [200_000, 217_000, 300_000, 539_000]) {
-      expect(s.step(true, done, now, rules)).toBe("none");
-    }
-    expect(s.actions.map(({ action }) => action)).toEqual(["start"]);
-    // A board repeats on the same steps.
-    const b = stepper();
-    const sweep = autoplayRules(MINESWEEPER_SHOW_PLAN);
-    b.step(true, controllerState(), 0, sweep);
-    b.step(true, working("b1"), 100, sweep);
-    b.step(true, done, 200_000, sweep);
-    expect(b.step(true, done, 217_000, sweep)).toBe("start");
+    playFirst(s, "d1", START + 100_000);
+    expect(
+      s.step(
+        true,
+        done("d1"),
+        START + 100_000 + NEXT_BOARD_DELAY_MS - 1,
+        rules,
+        START,
+      ),
+    ).toBe("none");
+    const second = START + 100_000 + NEXT_BOARD_DELAY_MS;
+    expect(s.step(true, done("d1"), second, rules, START)).toBe("start");
+    s.step(true, PENDING, second, rules, START);
+    s.step(true, working("d2"), second + 100, rules, START);
+    s.step(true, done("d2"), START + 200_000, rules, START);
+    expect(
+      s.step(
+        true,
+        done("d2"),
+        START + 200_000 + NEXT_BOARD_DELAY_MS,
+        rules,
+        START,
+      ),
+    ).toBe("start");
+    expect(s.rounds()).toEqual([1, 2, 3]);
   });
 
-  it("retries a rejected start after the delay", () => {
+  it("starts the next deck with exactly the fit left when it is due", () => {
+    const s = stepper();
+    playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS);
+    expect(s.step(true, done("d1"), END - FIT, rules, START)).toBe("start");
+    expect(s.rounds()).toEqual([1, 2]);
+  });
+
+  it("starts no next deck with 1 ms less than the fit left, on any step to the segment's end", () => {
+    const s = stepper();
+    playFirst(s, "d1", END - FIT - NEXT_BOARD_DELAY_MS + 1);
+    for (let now = END - FIT + 1; now <= END; now += 1_000) {
+      expect(s.step(true, done("d1"), now, rules, START)).toBe("none");
+    }
+    expect(s.step(true, done("d1"), END, rules, START)).toBe("none");
+    expect(s.rounds()).toEqual([1]);
+  });
+
+  it("starts nothing once the segment's time is up, the first deck included", () => {
+    for (const with_ of [rules, boards]) {
+      const s = stepper();
+      expect(s.step(true, controllerState(), END, with_, START)).toBe("none");
+      expect(s.step(true, controllerState(), END + 60_000, with_, START)).toBe(
+        "none",
+      );
+      expect(s.actions).toEqual([]);
+    }
+  });
+
+  it("with no segment start known, starts the first deck and no later one", () => {
+    const s = stepper();
+    expect(s.step(true, controllerState(), 0, rules, null)).toBe("start");
+    s.step(true, working("d1"), 100, rules, null);
+    for (const now of [10_000, 27_000, 100_000, 1_000_000]) {
+      expect(s.step(true, done("d1"), now, rules, null)).toBe("none");
+    }
+    expect(s.rounds()).toEqual([1]);
+  });
+
+  it("retries the first deck's rejected start after the delay whatever time is left", () => {
     const s = stepper();
     const rejected = ended("r1", "TASK_STATE_REJECTED");
-    expect(s.step(true, controllerState(), 0, rules)).toBe("start");
-    s.step(true, PENDING, 0, rules);
-    expect(s.step(true, rejected, 100, rules)).toBe("none");
-    expect(s.step(true, rejected, NEXT_BOARD_DELAY_MS, rules)).toBe("start");
+    expect(s.step(true, controllerState(), END - 40_000, rules, START)).toBe(
+      "start",
+    );
+    s.step(true, PENDING, END - 40_000, rules, START);
+    expect(s.step(true, rejected, END - 39_900, rules, START)).toBe("none");
+    expect(
+      s.step(true, rejected, END - 40_000 + NEXT_BOARD_DELAY_MS, rules, START),
+    ).toBe("start");
+    expect(s.rounds()).toEqual([1, 1]);
+  });
+
+  it("retries a later round's rejected start as the same round, checking the fit again", () => {
+    const s = stepper();
+    const rejected = ended("r2", "TASK_STATE_REJECTED");
+    playFirst(s, "d1", START + 100_000);
+    const due = START + 100_000 + NEXT_BOARD_DELAY_MS;
+    expect(s.step(true, done("d1"), due, rules, START)).toBe("start");
+    s.step(true, PENDING, due, rules, START);
+    s.step(true, rejected, due + 100, rules, START);
+    expect(
+      s.step(true, rejected, due + NEXT_BOARD_DELAY_MS, rules, START),
+    ).toBe("start");
+    expect(s.rounds()).toEqual([1, 2, 2]);
+
+    // Due with exactly the fit left, refused, and the retry no longer fits.
+    const late = stepper();
+    playFirst(late, "d1", END - FIT - NEXT_BOARD_DELAY_MS);
+    expect(late.step(true, done("d1"), END - FIT, rules, START)).toBe("start");
+    late.step(true, PENDING, END - FIT, rules, START);
+    for (let now = END - FIT + 100; now <= END; now += 1_000) {
+      expect(late.step(true, rejected, now, rules, START)).toBe("none");
+    }
+    expect(late.rounds()).toEqual([1, 2]);
+  });
+
+  it("counts a canceled deck as a round ended", () => {
+    const s = stepper();
+    const canceled = ended("d1", "TASK_STATE_CANCELED");
+    s.step(true, controllerState(), START, rules, START);
+    s.step(true, working("d1"), START + 100, rules, START);
+    s.step(true, canceled, START + 50_000, rules, START);
+    expect(
+      s.step(
+        true,
+        canceled,
+        START + 50_000 + NEXT_BOARD_DELAY_MS,
+        rules,
+        START,
+      ),
+    ).toBe("start");
+    expect(s.rounds()).toEqual([1, 2]);
   });
 
   it("does not count a task that ended before the segment", () => {
     const s = stepper();
-    s.step(false, ended("old", "TASK_STATE_COMPLETED"), 0, rules);
-    expect(
-      s.step(true, ended("old", "TASK_STATE_COMPLETED"), 60_000, rules),
-    ).toBe("start");
+    const old = done("old");
+    s.step(false, old, START - 60_000, rules, null);
+    expect(s.step(true, old, END - 40_000, rules, START)).toBe("start");
+    expect(s.rounds()).toEqual([1]);
   });
 
-  it("plays one deck again when the show re-enters the segment", () => {
+  it("starts round 1 again when the show re-enters the segment", () => {
     const s = stepper();
-    s.step(true, controllerState(), 0, rules);
-    s.step(true, working("d1"), 100, rules);
-    s.step(true, ended("d1", "TASK_STATE_COMPLETED"), 10_000, rules);
-    s.step(false, ended("d1", "TASK_STATE_COMPLETED"), 20_000, rules);
-    expect(
-      s.step(true, ended("d1", "TASK_STATE_COMPLETED"), 100_000, rules),
-    ).toBe("start");
+    playFirst(s, "d1", START + 100_000);
+    s.step(
+      true,
+      done("d1"),
+      START + 100_000 + NEXT_BOARD_DELAY_MS,
+      rules,
+      START,
+    );
+    s.step(true, working("d2"), START + 120_000, rules, START);
+    s.step(true, done("d2"), START + 130_000, rules, START);
+    s.step(false, done("d2"), END, rules, START);
+    const again = END + 600_000;
+    expect(s.step(true, done("d2"), again, rules, again)).toBe("start");
+    expect(s.rounds()).toEqual([1, 2, 1]);
+  });
+
+  it("repeats a board on the same steps whatever time is left", () => {
+    const steps = (with_: AutoplayRules) => {
+      const s = stepper();
+      playFirst(s, "b1", END - NEXT_BOARD_DELAY_MS - 5_000, with_);
+      s.step(true, done("b1"), END - 5_000, with_, START);
+      return s.rounds();
+    };
+    expect(steps(rules)).toEqual([1]);
+    expect(steps(boards)).toEqual([1, 2]);
   });
 });
 
@@ -386,6 +535,7 @@ async function readyController() {
       active,
       task: controller.getState(),
       now: Date.now(),
+      segmentStartedAt: null,
     });
     state = result.state;
     if (result.action === "start") controller.start(BEGINNER);

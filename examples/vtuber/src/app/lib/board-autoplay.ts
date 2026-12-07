@@ -1,7 +1,9 @@
 // Starts tasks on the live game while the show is in a game's segment, and
-// cancels the running one when the show leaves it. A pure step function:
-// the hook feeds it the show and the task controller and carries out what it
-// returns.
+// cancels the running one when the show leaves it. The segment's first task
+// always starts, however late; each later one only while the game's fit for it
+// is left of the segment, and nothing once the segment's time is up. A pure
+// step function: the hook feeds it the show and the task controller and
+// carries out what it returns.
 import type { DirectorSnapshot, ShowPlan } from "../../director";
 import { isTerminalTaskState } from "../../game/a2a";
 import type { GameTaskControllerState } from "./game-task-controller";
@@ -25,8 +27,11 @@ export interface AutoplayState {
   cancelOwed: boolean;
   /** The task last seen live inside the segment, so an older one's end is not counted. */
   playedTaskId: string | null;
-  /** A task played in this segment visit has ended; a one-task game starts no more. */
-  endedInSegment: boolean;
+  /**
+   * Tasks played in this segment visit that have ended, canceled ones
+   * included; the next start's round is this count plus one.
+   */
+  endedInSegment: number;
 }
 
 export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
@@ -36,20 +41,25 @@ export const INITIAL_AUTOPLAY_STATE: AutoplayState = {
   lastStartAt: null,
   cancelOwed: false,
   playedTaskId: null,
-  endedInSegment: false,
+  endedInSegment: 0,
 };
 
 /** What the game on the show's plan asks of autoplay; see `GameEntry`. */
 export interface AutoplayRules {
-  oneTaskPerSegment: boolean;
+  /** The game segment's length. */
+  segmentMs: number;
+  nextTaskFitMs: number | null;
 }
 
 /** The rules of the game a show on `plan` runs; null on a plan with no game. */
 export function autoplayRules(plan: ShowPlan): AutoplayRules | null {
   const id = gameOfPlan(plan);
-  return id === null
-    ? null
-    : { oneTaskPerSegment: GAMES[id].oneTaskPerSegment };
+  if (id === null) return null;
+  const { segment, nextTaskFitMs } = GAMES[id];
+  if (segment.kind === "ending") {
+    throw new Error(`${id}'s segment is the ending, which has no length`);
+  }
+  return { segmentMs: segment.durationMs, nextTaskFitMs };
 }
 
 export interface AutoplayInput {
@@ -58,14 +68,20 @@ export interface AutoplayInput {
   task: GameTaskControllerState;
   now: number;
   rules?: AutoplayRules | null;
+  /** When the show's current segment started; null when unknown. */
+  segmentStartedAt: number | null;
 }
 
 export type AutoplayAction = "start" | "cancel" | "none";
 
-export interface AutoplayStep {
-  state: AutoplayState;
-  action: AutoplayAction;
-}
+export type AutoplayStep =
+  | {
+      state: AutoplayState;
+      action: "start";
+      /** Which task of this segment visit the start is, from 1. */
+      round: number;
+    }
+  | { state: AutoplayState; action: "cancel" | "none" };
 
 /** True while a running show is in either game's segment of `plan`. */
 export function inBoardSegment(
@@ -88,14 +104,37 @@ export function nextStartAt(state: AutoplayState): number | null {
   );
 }
 
+/**
+ * Whether a task may start with `leftMs` of the segment left (null when
+ * unknown), after `endedInSegment` tasks of this visit have ended.
+ */
+export function nextTaskFits(
+  rules: AutoplayRules | null,
+  endedInSegment: number,
+  leftMs: number | null,
+): boolean {
+  if (leftMs !== null && leftMs <= 0) return false;
+  if (rules === null || rules.nextTaskFitMs === null || endedInSegment === 0) {
+    return true;
+  }
+  // With no start known the time left cannot be shown to fit.
+  return leftMs !== null && leftMs >= rules.nextTaskFitMs;
+}
+
 export function stepAutoplay(
   previous: AutoplayState,
-  { active, task: controller, now, rules = null }: AutoplayInput,
+  {
+    active,
+    task: controller,
+    now,
+    rules = null,
+    segmentStartedAt,
+  }: AutoplayInput,
 ): AutoplayStep {
   const { task } = controller;
   const live = task !== null && !isTerminalTaskState(task.status.state);
   const state: AutoplayState = { ...previous, wasActive: active };
-  if (active && !previous.wasActive) state.endedInSegment = false;
+  if (active && !previous.wasActive) state.endedInSegment = 0;
   if (active && live) state.playedTaskId = task.id;
 
   // A rejected Start ran no board; the attempt's own stamp spaces the retry.
@@ -107,7 +146,7 @@ export function stepAutoplay(
   ) {
     state.endedTaskId = task.id;
     state.lastEndAt = now;
-    if (task.id === state.playedTaskId) state.endedInSegment = true;
+    if (task.id === state.playedTaskId) state.endedInSegment += 1;
   }
 
   if (active) {
@@ -128,17 +167,21 @@ export function stepAutoplay(
   }
 
   const due = nextStartAt(state);
-  // A deck that ended counts; a rejected or failed Start ran none and retries.
-  const spent = rules?.oneTaskPerSegment === true && state.endedInSegment;
+  const leftMs =
+    rules === null || segmentStartedAt === null
+      ? null
+      : segmentStartedAt + rules.segmentMs - now;
+  // A task that ended counts; a rejected or failed Start ran none, so its
+  // retry is the same round.
   if (
     active &&
     controller.canStart &&
     !live &&
-    !spent &&
-    (due === null || now >= due)
+    (due === null || now >= due) &&
+    nextTaskFits(rules, state.endedInSegment, leftMs)
   ) {
     state.lastStartAt = now;
-    return { state, action: "start" };
+    return { state, action: "start", round: state.endedInSegment + 1 };
   }
   return { state, action: "none" };
 }
