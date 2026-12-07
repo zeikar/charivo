@@ -2,7 +2,8 @@
 // floor-gated play simulations. The game's frames go through the real game
 // source into createDirector with the show's own config, and the line reports
 // come straight back into the game. The first task starts as the plan's game
-// segment begins, and each next one NEXT_BOARD_DELAY_MS after the last ends.
+// segment begins, and each next one NEXT_BOARD_DELAY_MS after the last ends,
+// when the gate allows (every start goes ahead with no gate).
 // Call it inside vi.useFakeTimers().
 
 import { vi } from "vitest";
@@ -86,7 +87,14 @@ export interface FloorGatingOptions<K extends string> {
   segment: number;
   /** The game modules, given the list each turn's decision request goes into. */
   games: (requests: number[]) => GameModule[];
-  start: GameStartRequest;
+  /** The start request, or a builder given the task's 1-based round in the show. */
+  start: GameStartRequest | ((round: number) => GameStartRequest);
+  /**
+   * Asked at each start, the first included, with the tasks ended so far and
+   * the segment time left at that moment; a start it refuses is the show's
+   * last. With none, every start goes ahead.
+   */
+  gate?: (ended: number, segmentLeftMs: number) => boolean;
   /** Whether a view frame ends its task. */
   ends: (view: GameViewFrame) => boolean;
   /** A spoken notify's kind; a line the game does not wait for is "routine". */
@@ -114,11 +122,14 @@ export function runGame<K extends string>(
   const segmentStartsAt = plan.segments
     .slice(0, segment)
     .reduce((sum, s) => sum + durationOf(s), 0);
-  const segmentEndsAt = segmentStartsAt + durationOf(plan.segments[segment]);
+  const segmentLengthMs = durationOf(plan.segments[segment]);
+  const segmentEndsAt = segmentStartsAt + segmentLengthMs;
   const sent: Sent[] = [];
   const requests: number[] = [];
   // Each task's terminal frame, in the order the tasks ended.
   const ends: { at: number; view: GameViewFrame }[] = [];
+  // When each task started, in order.
+  const starts: number[] = [];
   const log: DirectorLogEntry[] = [];
   const reports: GameSourceReport[] = [];
   const feed = new Set<(event: GameFeedEvent) => void>();
@@ -127,6 +138,8 @@ export function runGame<K extends string>(
   const left = [...seeds];
   let tasks = 0;
   let rpcs = 0;
+  // No further start will come: the gate refused, or no seed is left to ask.
+  let noMore = false;
 
   const game = createGameBrain({
     now: () => Date.now(),
@@ -145,7 +158,11 @@ export function runGame<K extends string>(
         sent.push({ at, view: parsed.view });
         if (options.ends(parsed.view)) {
           ends.push({ at, view: parsed.view });
-          if (left.length > 0) setTimeout(startTask, NEXT_BOARD_DELAY_MS);
+          if (options.gate !== undefined || left.length > 0) {
+            setTimeout(startTask, NEXT_BOARD_DELAY_MS);
+          } else {
+            noMore = true;
+          }
         }
         return;
       }
@@ -159,6 +176,24 @@ export function runGame<K extends string>(
   });
 
   function startTask() {
+    const now = Date.now();
+    const { gate } = options;
+    if (gate !== undefined) {
+      if (!gate(ends.length, segmentEndsAt - (now - showStartedAt))) {
+        noMore = true;
+        return;
+      }
+      if (left.length === 0) {
+        throw new Error(
+          `the gate allowed a start with no seed left (${seeds.length} given)`,
+        );
+      }
+    }
+    starts.push(now);
+    const request =
+      typeof options.start === "function"
+        ? options.start(starts.length)
+        : options.start;
     const response = game.handleRpc(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -168,7 +203,7 @@ export function runGame<K extends string>(
           message: {
             messageId: `m${rpcs}`,
             role: "ROLE_USER",
-            parts: [{ text: options.start.text }, { data: options.start.data }],
+            parts: [{ text: request.text }, { data: request.data }],
           },
         },
       }),
@@ -238,8 +273,22 @@ export function runGame<K extends string>(
   setTimeout(startTask, segmentStartsAt);
 
   async function play() {
+    await finish(runToEnd);
+  }
+
+  /**
+   * Plays until every started task has ended and no further start will come,
+   * then the settle tail. It does not throw for unused seeds or a run past the
+   * segment's end: a deck whose `over` frame comes after the segment's end is
+   * one the app would have canceled, and the caller counts it so.
+   */
+  async function playOut() {
+    await finish(runUntilNoMore);
+  }
+
+  async function finish(run: () => Promise<void>) {
     try {
-      await runToEnd();
+      await run();
     } finally {
       // Also when the run throws, so a cut run leaves no timers behind.
       await director.stop();
@@ -247,24 +296,38 @@ export function runGame<K extends string>(
     }
   }
 
-  async function runToEnd() {
-    // Until the last task's end line has had every chance to be spoken; that
-    // tail runs on whatever segment the show is in by then.
+  async function runUntilNoMore() {
+    // Only a hang guard: a task that never ends would otherwise spin forever.
+    // A deck ending after the segment's end is legitimate and not an error, so
+    // the cap sits several segment lengths past it.
+    const giveUpAt = showStartedAt + segmentEndsAt + 5 * segmentLengthMs;
+    while (!noMore || ends.length < starts.length) {
+      if (Date.now() >= giveUpAt) throw new Error("a task never ended");
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    await settle();
+  }
+
+  // Until the last task's end line has had every chance to be spoken; that
+  // tail runs on whatever segment the show is in by then.
+  async function settle() {
     const settleMs = GATED_TTL_MS + LONGEST_LINE_MS;
-    while (
-      ends.length < seeds.length ||
-      Date.now() < ends[ends.length - 1].at + settleMs
-    ) {
-      if (
-        ends.length < seeds.length &&
-        Date.now() - showStartedAt >= segmentEndsAt
-      ) {
+    const from = ends.length > 0 ? ends[ends.length - 1].at : Date.now();
+    while (Date.now() < from + settleMs) {
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+  }
+
+  async function runToEnd() {
+    while (ends.length < seeds.length) {
+      if (Date.now() - showStartedAt >= segmentEndsAt) {
         throw new Error(
           `the run left the game segment with ${seeds.length - ends.length} of ${seeds.length} tasks not ended`,
         );
       }
       await vi.advanceTimersByTimeAsync(5_000);
     }
+    await settle();
   }
 
   /** What became of every spoken notify, in send order. */
@@ -312,9 +375,11 @@ export function runGame<K extends string>(
     sent,
     requests,
     ends,
+    starts,
     log,
     reports,
     play,
+    playOut,
     fates,
     showStartedAt,
     segmentStartsAt,
