@@ -26,14 +26,15 @@ export interface DecideOptions {
   deadlineAt: number;
 }
 
-export interface PlayerBrain<V, A> {
-  decide(
-    obs: Observation<V>,
-    options: DecideOptions,
-  ): Promise<PlayerDecision<A>>;
+/** `O` is the whole observation a game hands its player, so a game can add fields. */
+export interface PlayerBrain<O, A> {
+  decide(obs: O, options: DecideOptions): Promise<PlayerDecision<A>>;
 }
 
-export type MinesweeperPlayer = PlayerBrain<BoardObservation, BoardAction>;
+export type MinesweeperPlayer = PlayerBrain<
+  Observation<BoardObservation>,
+  BoardAction
+>;
 
 /** At most this many guess candidates are offered to an LLM. */
 export const MAX_GUESS_CANDIDATES = 4;
@@ -129,11 +130,11 @@ export function createRulePlayer(style: PlayStyle): MinesweeperPlayer {
 }
 
 /** Asks `llm` only when `shouldUseLlm` says the turn is a real choice, else `rule`. */
-export function createHybridPlayer<V, A>(options: {
-  rule: PlayerBrain<V, A>;
-  llm: PlayerBrain<V, A>;
-  shouldUseLlm: (obs: Observation<V>) => boolean;
-}): PlayerBrain<V, A> {
+export function createHybridPlayer<O, A>(options: {
+  rule: PlayerBrain<O, A>;
+  llm: PlayerBrain<O, A>;
+  shouldUseLlm: (obs: O) => boolean;
+}): PlayerBrain<O, A> {
   const { rule, llm, shouldUseLlm } = options;
   return {
     decide(obs, decideOptions) {

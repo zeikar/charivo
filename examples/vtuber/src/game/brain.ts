@@ -1,6 +1,7 @@
-// The game's brain: the A2A task lifecycle, one Minesweeper board per task.
-// It owns the process's one outbox and hands it to every match; the server
-// owns the sockets and passes each frame the outbox sends to `send`.
+// The game's brain: the A2A task lifecycle, one game per task, played by the
+// game module that claims the start command. It owns the process's one outbox
+// and hands it to every run; the server owns the sockets and passes each frame
+// the outbox sends to `send`.
 import {
   A2A_METHOD_CANCEL_TASK,
   A2A_METHOD_GET_TASK,
@@ -27,29 +28,62 @@ import type {
   A2ATask,
   A2ATaskState,
   AgentCard,
+  AgentSkill,
   JsonRpcId,
   JsonRpcResponse,
 } from "./a2a.ts";
-import type { Difficulty } from "./minesweeper/board.ts";
-import { createMatch } from "./match.ts";
-import type { Match, MatchResult, MatchSeat } from "./match.ts";
 import { createOutbox } from "./outbox.ts";
-import type { LineState, OutboxTiming } from "./outbox.ts";
-import { parsePlayStyle } from "./play-style.ts";
-import type { PlayStyle } from "./play-style.ts";
+import type { LineState, Outbox, OutboxTiming } from "./outbox.ts";
 
 const MAX_TASKS = 20;
-const START_COMMAND = /^start board (beginner|intermediate)$/;
-const START_HINT =
-  'Say "start board beginner" or "start board intermediate" with one play-style data part.';
+
+/** One game a task can run. */
+export interface GameModule {
+  /** The game's name, joined into the Agent Card's. */
+  name: string;
+  /** What one task plays, capitalised ("Board"), for the brain's status texts. */
+  noun: string;
+  skill: AgentSkill;
+  /** How to start this game, offered when no module claims a command. */
+  hint: string;
+  /**
+   * Null when the command is not this game's, a reason when it is but cannot
+   * start, or the started status text and the run it starts.
+   */
+  command(text: string, data: unknown[]): GameCommand | null;
+}
+
+export type GameCommand =
+  | { reject: string }
+  | { started: string; begin: (context: GameRunContext) => GameRun };
+
+export interface GameRun {
+  /** Plays the game; settles when it ends or is canceled. */
+  start(): Promise<void>;
+  /** Stops a run that has not ended; does nothing after the end. */
+  cancel(): void;
+}
+
+export interface GameRunContext {
+  seed: number;
+  outbox: Outbox;
+  now: () => number;
+  /** A one-line progress summary for the task's status. */
+  onProgress: (line: string) => void;
+  /** Called once, when the game ends on its own. */
+  onEnd: (end: {
+    status: string;
+    artifact: { name: string; text: string; data: Record<string, unknown> };
+  }) => void;
+}
 
 export interface GameBrainOptions {
   now: () => number;
   newTaskId: () => string;
-  /** The seed for each new board. */
+  /** The seed for each new task. */
   newSeed: () => number;
-  /** The player for one board, built from the play style that started it. */
-  createSeat: (style: PlayStyle) => MatchSeat;
+  /** Offered each start command in order; the first to claim it runs it. */
+  games: GameModule[];
   /** Receives every serialized frame the outbox sends. */
   send: (raw: string) => void;
   timing?: Partial<OutboxTiming>;
@@ -60,28 +94,25 @@ export interface GameBrainOptions {
 export interface GameBrain {
   handleRpc(raw: string, version: string | undefined): JsonRpcResponse;
   agentCard(baseUrl: string): AgentCard;
-  /** The last board frame sent, serialized, for a socket that connects later. */
-  lastBoard(): string | null;
+  /** The last view frame sent, serialized, for a socket that connects later. */
+  lastView(): string | null;
   /** A show's report on one of the game's lines; see the outbox's `line`. */
   line(id: string, state: LineState, from: unknown): void;
+  /** A show's report of its floor; see the outbox's `floor`. */
+  floor(busy: boolean, from: unknown): void;
   /** Ends every wait the owner holds, as when its show stops or its socket closes. */
   release(owner: unknown): void;
   /** Stops the running board and every outbox timer. */
   close(): void;
 }
 
-function resultLine(difficulty: Difficulty, result: MatchResult): string {
-  const seconds = Math.round(result.durationMs / 1000);
-  const guesses = `${result.guesses} ${result.guesses === 1 ? "guess" : "guesses"}`;
-  return result.outcome === "won"
-    ? `Won the ${difficulty} board in ${seconds} s with ${guesses}`
-    : `Hit a mine on the ${difficulty} board after ${seconds} s and ${guesses}`;
-}
-
 export function createGameBrain(options: GameBrainOptions): GameBrain {
   // Insertion order is age order; eviction walks it from the oldest.
   const tasks = new Map<string, A2ATask>();
-  let running: { task: A2ATask; match: Match } | undefined;
+  let running: { task: A2ATask; run: GameRun; game: GameModule } | undefined;
+  // Every task that ever worked was started by a module; its noun words the
+  // cancel text, even for a task left working by `close()`.
+  const nouns = new WeakMap<A2ATask, string>();
   let messageCounter = 0;
   let notifyCounter = 0;
   // Notify ids carry the board's task id, for correlation in the panel.
@@ -144,60 +175,56 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     return rpcResult(id, { task: newTask("TASK_STATE_REJECTED", text) });
   }
 
-  function startBoard(difficulty: Difficulty, style: PlayStyle): A2ATask {
-    // Remembered only once the match is built, so a throwing seat leaves no
+  function startRun(
+    game: GameModule,
+    started: string,
+    begin: (context: GameRunContext) => GameRun,
+  ): A2ATask {
+    // Remembered only once the run is built, so a throwing `begin` leaves no
     // working task behind.
-    const task = buildTask(
-      "TASK_STATE_WORKING",
-      `Board started: ${difficulty}`,
-    );
-    const match = createMatch({
-      difficulty,
+    const task = buildTask("TASK_STATE_WORKING", started);
+    const run = begin({
       seed: options.newSeed(),
-      style,
-      seat: options.createSeat(style),
       outbox,
       now: options.now,
-      onProgress: (line) => setStatus(task, "TASK_STATE_WORKING", line),
-      onEnd: (result) => {
+      onProgress: (line) => {
+        // Progress after a cancel must not set the canceled task working again.
+        if (running?.task === task) setStatus(task, "TASK_STATE_WORKING", line);
+      },
+      onEnd: ({ status, artifact }) => {
+        // A run that ends after its cancel, or twice, must not touch the task
+        // again or clear a newer run.
+        if (running?.task !== task) return;
         running = undefined;
-        setStatus(
-          task,
-          "TASK_STATE_COMPLETED",
-          result.outcome === "won" ? "Board won" : "Board lost",
-        );
+        setStatus(task, "TASK_STATE_COMPLETED", status);
         task.artifacts = [
           {
             artifactId: `${task.id}:result`,
-            name: "board-result",
-            parts: [
-              { text: resultLine(difficulty, result) },
-              {
-                data: {
-                  outcome: result.outcome,
-                  durationMs: result.durationMs,
-                  guesses: result.guesses,
-                  llmCalls: result.llmCalls,
-                  playerTokens: result.playerTokens,
-                },
-              },
-            ],
+            name: artifact.name,
+            parts: [{ text: artifact.text }, { data: artifact.data }],
           },
         ];
       },
     });
-    // A held line about the previous board must not reach this one.
+    // A held line about the previous task must not reach this one.
     outbox.reset();
     remember(task);
     boardTaskId = task.id;
-    running = { task, match };
-    match.start().catch(() => {
+    nouns.set(task, game.noun);
+    running = { task, run, game };
+    run.start().catch(() => {
       // The error is never logged: it may carry a player's provider text.
-      console.error("A board stopped on an unexpected fault");
+      console.error(
+        `A ${game.noun.toLowerCase()} stopped on an unexpected fault`,
+      );
       if (running?.task !== task) return;
       running = undefined;
-      match.cancel();
-      setStatus(task, "TASK_STATE_CANCELED", "Board stopped on a game fault");
+      run.cancel();
+      setStatus(
+        task,
+        "TASK_STATE_CANCELED",
+        `${game.noun} stopped on a game fault`,
+      );
     });
     return task;
   }
@@ -212,27 +239,22 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
       );
     }
     const text = textOfMessage(message).trim().toLowerCase();
-    const command = START_COMMAND.exec(text);
-    if (!command) return reject(id, `Unrecognised command. ${START_HINT}`);
     const data = dataOfMessage(message);
-    if (data.length !== 1) {
-      return reject(
-        id,
-        `"start board" needs exactly one play-style data part. ${START_HINT}`,
-      );
+    for (const game of options.games) {
+      const command = game.command(text, data);
+      if (command === null) continue;
+      if ("reject" in command) return reject(id, command.reject);
+      if (running !== undefined) {
+        return reject(
+          id,
+          `A ${running.game.noun.toLowerCase()} is already running. Cancel it first.`,
+        );
+      }
+      const task = startRun(game, command.started, command.begin);
+      return rpcResult(id, { task });
     }
-    const style = parsePlayStyle(data[0]);
-    if (!style.success) {
-      return reject(
-        id,
-        `"start board" has a malformed play-style data part: ${style.reason}`,
-      );
-    }
-    if (running !== undefined) {
-      return reject(id, "A board is already running. Cancel it first.");
-    }
-    const task = startBoard(command[1] as Difficulty, style.style);
-    return rpcResult(id, { task });
+    const hints = options.games.map((game) => game.hint).join(" ");
+    return reject(id, `Unrecognised command. ${hints}`);
   }
 
   function taskIdParam(params: Record<string, unknown>): string | undefined {
@@ -287,10 +309,10 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
           );
         }
         if (running?.task === task) {
-          running.match.cancel();
+          running.run.cancel();
           running = undefined;
         }
-        setStatus(task, "TASK_STATE_CANCELED", "Board canceled");
+        setStatus(task, "TASK_STATE_CANCELED", `${nouns.get(task)} canceled`);
         return rpcResult(id, task);
       }
       return rpcError(id, JSONRPC_METHOD_NOT_FOUND, `Unknown method ${method}`);
@@ -298,9 +320,8 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
 
     agentCard(baseUrl) {
       return {
-        name: "Minesweeper",
-        description:
-          "Plays one Minesweeper board per task: a solver opens the certain cells and the play style decides the forced guesses.",
+        name: options.games.map((game) => game.name).join(" and "),
+        description: `Plays one game per task, one task at a time; the start command picks the game: ${options.games.map((game) => game.name).join(" or ")}.`,
         version: "0.1.0",
         supportedInterfaces: [
           {
@@ -312,23 +333,20 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
         capabilities: { streaming: false },
         defaultInputModes: ["text/plain"],
         defaultOutputModes: ["text/plain"],
-        skills: [
-          {
-            id: "play-board",
-            name: "Play a board",
-            description: `Plays one Minesweeper board to a win or a loss. ${START_HINT}`,
-            tags: ["game"],
-          },
-        ],
+        skills: options.games.map((game) => game.skill),
       };
     },
 
-    lastBoard() {
-      return outbox.lastBoard();
+    lastView() {
+      return outbox.lastView();
     },
 
     line(id, state, from) {
       outbox.line(id, state, from);
+    },
+
+    floor(busy, from) {
+      outbox.floor(busy, from);
     },
 
     release(owner) {
@@ -336,7 +354,7 @@ export function createGameBrain(options: GameBrainOptions): GameBrain {
     },
 
     close() {
-      running?.match.cancel();
+      running?.run.cancel();
       running = undefined;
       // Also ends the last end line's wait and clears every outbox timer.
       outbox.close();

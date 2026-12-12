@@ -140,6 +140,42 @@
   background: #4a4a80;
 }
 
+/* High-Low in the board's box. It ends above the subtitle (whose top is at
+   46 --u), and its table needs no room for row labels. */
+.hilo {
+  max-height: calc(var(--u) * 43);
+  overflow: hidden;
+  padding: calc(var(--u) * 0.9) calc(var(--u) * 1.5) calc(var(--u) * 1.4);
+}
+
+.hilo .boardHead {
+  padding-left: 0;
+}
+
+/* The lamp marks the card the call waits on, and the cash-out value. */
+.hiloTable {
+  font-size: var(--u);
+  --hl-text: var(--paper);
+  --hl-muted: var(--moon);
+  --hl-well: color-mix(in srgb, var(--dusk) 78%, transparent);
+  --hl-rule: rgb(185 189 240 / 0.3);
+  --hl-rung: #221f52;
+  --hl-accent: var(--lamp);
+  --hl-face: var(--paper);
+  --hl-face-edge: transparent;
+  --hl-ink: #1d1b45;
+  --hl-red: #d12a4c;
+  --hl-back: var(--dusk);
+  --hl-back-line: rgb(185 189 240 / 0.16);
+  --hl-call: var(--lamp);
+  --hl-glow: 0 0 calc(var(--u) * 1.6) calc(var(--u) * 0.3) var(--lamp);
+  --hl-good: #9fe6b4;
+  --hl-bad: #ff9d9d;
+  --hl-higher: #9fe6b4;
+  --hl-lower: #ff9fc6;
+  --hl-push: #8a8dc4;
+}
+
 .talkTitle {
   position: absolute;
   top: calc(var(--u) * 2.2);

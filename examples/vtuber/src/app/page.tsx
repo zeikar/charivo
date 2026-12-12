@@ -6,6 +6,7 @@ import { BoardView } from "./components/BoardView";
 import { BroadcastView } from "./components/BroadcastView";
 import { ChatPanel } from "./components/ChatPanel";
 import { DirectorPanel } from "./components/DirectorPanel";
+import { HighLowView } from "./components/HighLowView";
 import { ShowBar } from "./components/ShowBar";
 import { Stage } from "./components/Stage";
 import { useBoardAutoplay } from "./hooks/useBoardAutoplay";
@@ -13,20 +14,25 @@ import { useBroadcastView } from "./hooks/useBroadcastView";
 import { useGaze } from "./hooks/useGaze";
 import { useGameLink } from "./hooks/useGameLink";
 import { useVtuberShow } from "./hooks/useVtuberShow";
+import { autoplayControls } from "./lib/board-autoplay";
 import { broadcastScene } from "./lib/broadcast-scene";
+import { gameLocked, visibleView } from "./lib/games";
 
 export default function Home() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const game = useGameLink();
   const show = useVtuberShow({ canvasContainerRef, game: game.bridge });
   useBoardAutoplay({ show, game });
-  useGaze({ show, board: game.board, stageRef: canvasContainerRef });
+  useGaze({ show, view: game.view, stageRef: canvasContainerRef });
   const canStart =
     show.portReady && show.lifecycle === "idle" && !show.needsReload;
   const canStop = show.lifecycle === "running";
+  const autoplay = autoplayControls(show.lifecycle, show.snapshot, show.plan);
+  const gameLock = gameLocked(game.task, show.lifecycle, show.plan);
   const { broadcast, enter, exit } = useBroadcastView();
+  const view = visibleView(game.view, game.game);
   const scene = broadcast
-    ? broadcastScene(game.board !== null, show.snapshot, show.plan)
+    ? broadcastScene(view !== null, show.snapshot, show.plan)
     : null;
 
   // Everything but the stage goes inert in the broadcast view, which covers it.
@@ -40,7 +46,7 @@ export default function Home() {
       {scene && (
         <BroadcastView
           scene={scene}
-          board={game.board}
+          view={view}
           snapshot={show.snapshot}
           plan={show.plan}
           log={show.log}
@@ -79,7 +85,11 @@ export default function Home() {
             broadcastScene={scene}
           />
           <div inert={broadcast} className="contents">
-            <BoardView board={game.board} />
+            {view?.type === "hilo" ? (
+              <HighLowView frame={view} />
+            ) : (
+              <BoardView board={view} />
+            )}
           </div>
         </div>
 
@@ -98,6 +108,8 @@ export default function Home() {
             onScriptedViewersChange={show.setScriptedViewers}
             onScriptedGameEventsChange={show.setScriptedGameEvents}
             game={game}
+            gameLock={gameLock}
+            autoplay={autoplay}
           />
         </div>
       </main>

@@ -50,17 +50,17 @@ class FakeSocket implements GameSocket {
 function setup() {
   const onStatus = vi.fn();
   const onMessage = vi.fn();
-  const onBoard = vi.fn();
+  const onView = vi.fn();
   const onRejected = vi.fn();
   const client = createGameClient({
     url: URL,
     WebSocketImpl: FakeSocket,
     onStatus,
     onMessage,
-    onBoard,
+    onView,
     onRejected,
   });
-  return { client, onStatus, onMessage, onBoard, onRejected };
+  return { client, onStatus, onMessage, onView, onRejected };
 }
 
 function socket(index: number): FakeSocket {
@@ -89,7 +89,7 @@ describe("createGameClient", () => {
   });
 
   it("passes a valid frame to onMessage parsed", () => {
-    const { client, onMessage, onBoard, onRejected } = setup();
+    const { client, onMessage, onView, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).receive(context);
@@ -99,11 +99,11 @@ describe("createGameClient", () => {
       text: "L1",
     });
     expect(onRejected).not.toHaveBeenCalled();
-    expect(onBoard).not.toHaveBeenCalled();
+    expect(onView).not.toHaveBeenCalled();
   });
 
   it("passes an invalid frame to onRejected with the reason, not to onMessage", () => {
-    const { client, onMessage, onBoard, onRejected } = setup();
+    const { client, onMessage, onView, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).receive("{not json");
@@ -113,32 +113,32 @@ describe("createGameClient", () => {
       ["frame is not text"],
     ]);
     expect(onMessage).not.toHaveBeenCalled();
-    expect(onBoard).not.toHaveBeenCalled();
+    expect(onView).not.toHaveBeenCalled();
   });
 
-  it("passes a board frame to onBoard only", () => {
-    const { client, onMessage, onBoard, onRejected } = setup();
+  it("passes a board frame to onView only", () => {
+    const { client, onMessage, onView, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).receive(JSON.stringify(board));
-    expect(onBoard.mock.calls).toEqual([[board]]);
+    expect(onView.mock.calls).toEqual([[board]]);
     expect(onMessage).not.toHaveBeenCalled();
     expect(onRejected).not.toHaveBeenCalled();
 
     socket(0).receive(context);
     expect(onMessage).toHaveBeenCalledTimes(1);
-    expect(onBoard).toHaveBeenCalledTimes(1);
+    expect(onView).toHaveBeenCalledTimes(1);
   });
 
-  it("passes a malformed board frame to onRejected, not to onBoard", () => {
-    const { client, onMessage, onBoard, onRejected } = setup();
+  it("passes a malformed board frame to onRejected, not to onView", () => {
+    const { client, onMessage, onView, onRejected } = setup();
     client.connect();
     socket(0).open();
     socket(0).receive(JSON.stringify({ ...board, cells: "1.F" }));
     expect(onRejected.mock.calls).toEqual([
       ["cells must be 4 characters of . F * 0-8"],
     ]);
-    expect(onBoard).not.toHaveBeenCalled();
+    expect(onView).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
   });
 
@@ -308,6 +308,63 @@ describe("createGameClient", () => {
       vi.advanceTimersByTime(3_000);
       socket(1).open();
       expect(frames(1)).toEqual([{ type: "show", running: true }]);
+    });
+
+    it("setFloor sends on a change while connected", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      client.setFloor(true);
+      client.setFloor(false);
+      client.setFloor(false);
+      client.setFloor(true);
+      expect(frames(0)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+        { type: "floor", busy: false },
+        { type: "floor", busy: true },
+      ]);
+    });
+
+    it("sends a busy floor again after the show frame on every open while the show runs", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      socket(0).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(1).open();
+      expect(frames(1)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+      ]);
+      client.setFloor(false);
+      socket(1).drop();
+      vi.advanceTimersByTime(3_000);
+      socket(2).open();
+      // A free floor is what the game assumes for every show it learns of.
+      expect(frames(2)).toEqual([{ type: "show", running: true }]);
+    });
+
+    it("forgets a busy floor when the show stops, so the next show reports it afresh", () => {
+      const { client } = setup();
+      client.connect();
+      socket(0).open();
+      client.setShow(true);
+      client.setFloor(true);
+      client.setShow(false);
+      client.setShow(true);
+      client.setFloor(true);
+      expect(frames(0)).toEqual([
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+        { type: "show", running: false },
+        { type: "show", running: true },
+        { type: "floor", busy: true },
+      ]);
     });
 
     it("sends nothing on open while the show is not running", () => {

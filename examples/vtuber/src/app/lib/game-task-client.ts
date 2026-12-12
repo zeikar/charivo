@@ -12,8 +12,6 @@ import {
   parseTask,
 } from "../../game/a2a";
 import type { A2APart, A2ATask, AgentCard } from "../../game/a2a";
-import type { Difficulty } from "../../game/minesweeper/board";
-import type { PlayStyle } from "../../game/play-style";
 
 export class GameTaskError extends Error {
   /** The JSON-RPC error code, when the game answered with one. */
@@ -32,14 +30,15 @@ export interface GameTaskClientOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-export interface BoardStartRequest {
-  difficulty: Difficulty;
-  playStyle: PlayStyle;
+/** A game's start command and its one data part, the persona's style. */
+export interface GameStartRequest {
+  text: string;
+  data: unknown;
 }
 
 export interface GameTaskClient {
   discover(): Promise<AgentCard>;
-  startBoard(request: BoardStartRequest): Promise<A2ATask>;
+  start(request: GameStartRequest): Promise<A2ATask>;
   getTask(id: string): Promise<A2ATask>;
   cancelTask(id: string): Promise<A2ATask>;
 }
@@ -162,11 +161,8 @@ export function createGameTaskClient({
       return parsed.card;
     },
 
-    startBoard({ difficulty, playStyle }) {
-      return sendMessage([
-        { text: `start board ${difficulty}` },
-        { data: playStyle },
-      ]);
+    start({ text, data }) {
+      return sendMessage([{ text }, { data }]);
     },
 
     async getTask(id) {

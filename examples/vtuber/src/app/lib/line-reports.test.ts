@@ -19,26 +19,32 @@ function setup({
   plan = EMPTY_PLAN,
   port: portOptions,
   idleAfterMs = 600_000,
+  minLineIntervalMs = 0,
   reports: shared,
 }: {
   plan?: ShowPlan;
   port?: FakePortOptions;
   idleAfterMs?: number;
-  reports?: { lineReports: LineReports; calls: Report[] };
+  minLineIntervalMs?: number;
+  reports?: { lineReports: LineReports; calls: Report[]; floors: boolean[] };
 } = {}) {
   const calls: Report[] = shared?.calls ?? [];
+  // Kept apart from `calls`, so a test of the line and show reports need not
+  // filter the floor out.
+  const floors: boolean[] = shared?.floors ?? [];
   const lineReports =
     shared?.lineReports ??
     createLineReports({
       line: (id, state) => calls.push(["line", id, state]),
       show: (running) => calls.push(["show", running]),
+      floor: (busy) => floors.push(busy),
     });
   const port = createFakePort(portOptions);
   const source = createPushSource();
   const director = createDirector({
     port,
     plan,
-    config: { ...DEFAULT_DIRECTOR_CONFIG, idleAfterMs },
+    config: { ...DEFAULT_DIRECTOR_CONFIG, idleAfterMs, minLineIntervalMs },
     sources: [source],
   });
   const entries: DirectorLogEntry[] = [];
@@ -67,13 +73,14 @@ function setup({
 
   return {
     calls,
+    floors,
     lineReports,
     port,
     director,
     entries,
     game,
     chat,
-    reports: { lineReports, calls },
+    reports: { lineReports, calls, floors },
   };
 }
 
@@ -313,6 +320,202 @@ describe("declaring the show", () => {
       ["show", true],
       ["line", "new", "started"],
       ["line", "new", "over"],
+    ]);
+  });
+});
+
+describe("reporting the floor", () => {
+  it("reports busy as a game line goes in flight, and free as it ends", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+    expect(stage.floors).toEqual([]);
+
+    stage.game("task-1:1");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports a viewer's answer holding the floor", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+
+    stage.chat("ann");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports idle talk holding the floor", async () => {
+    const stage = setup({ port: { durationMs: 1_000 }, idleAfterMs: 2_000 });
+    stage.director.start();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stage.entries).toContainEqual(
+      expect.objectContaining({
+        kind: "line-start",
+        line: expect.objectContaining({ source: "idle" }),
+      }),
+    );
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  it("reports a segment's cue holding the floor", async () => {
+    const stage = setup({
+      plan: {
+        segments: [
+          { kind: "opening", title: "Hi", cue: "Open.", durationMs: 600_000 },
+        ],
+      },
+      port: { durationMs: 1_000 },
+    });
+    stage.director.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stage.director.getSnapshot().inFlight?.source).toBe("segment");
+    expect(stage.floors).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+  });
+
+  // The show's pacing: a line pushed just after one ended waits out the
+  // interval in the queue, with no line in flight.
+  const INTERVAL = { port: { durationMs: 1_000 }, minLineIntervalMs: 9_000 };
+
+  it("reports busy while a viewer's message waits out the line interval, and free once its line ends", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.game("task-1:1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.floors).toEqual([true, false]);
+
+    stage.chat("ann");
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [expect.objectContaining({ source: "chat" })],
+    });
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stage.director.getSnapshot().inFlight?.source).toBe("chat");
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [],
+    });
+    expect(stage.floors).toEqual([true, false, true, false]);
+  });
+
+  it("reports free only once the last of two queued messages' lines ends", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.game("task-1:1");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    stage.chat("ann");
+    stage.chat("bob");
+    expect(stage.director.getSnapshot().queue).toHaveLength(2);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    // The first answer is over, with the second still waiting.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(stage.director.getSnapshot()).toMatchObject({ inFlight: null });
+    expect(stage.director.getSnapshot().queue).toHaveLength(1);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_999);
+    expect(stage.floors).toEqual([true, false, true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stage.floors).toEqual([true, false, true, false]);
+  });
+
+  it("reports free when a queued line is dropped stale with nothing in flight", async () => {
+    const stage = setup(INTERVAL);
+    stage.director.start();
+    stage.chat("ann");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // Fresh at bob's start, so the Director accepts it; stale by the next one.
+    stage.chat("bob");
+    stage.game("task-1:1", { expiresAt: Date.now() + 9_000 });
+    expect(stage.floors).toEqual([true, false, true]);
+
+    // Bob's answer is over; the game line still waits, with nothing in flight.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(stage.director.getSnapshot()).toMatchObject({ inFlight: null });
+    expect(stage.director.getSnapshot().queue).toHaveLength(1);
+    expect(stage.floors).toEqual([true, false, true]);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stage.entries).toContainEqual(
+      expect.objectContaining({ kind: "line-dropped", reason: "stale" }),
+    );
+    expect(stage.director.getSnapshot()).toMatchObject({
+      inFlight: null,
+      queue: [],
+    });
+    expect(stage.floors).toEqual([true, false, true, false]);
+  });
+
+  it("reports only a change, so snapshots with a line still in flight make no call", async () => {
+    const stage = setup({ port: { durationMs: 1_000 } });
+    stage.director.start();
+
+    stage.game("task-1:1");
+    // Queued behind the game line: a new snapshot, the same line in flight.
+    stage.chat("ann");
+    stage.chat("bob");
+    expect(stage.director.getSnapshot().queue).toHaveLength(2);
+    expect(stage.floors).toEqual([true]);
+  });
+
+  it("reports nothing after the show leaves running, and starts over in the next show", async () => {
+    const first = setup({ port: { durationMs: 5_000 } });
+    first.director.start();
+    first.game("task-1:1");
+    expect(first.floors).toEqual([true]);
+
+    await first.director.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(first.floors).toEqual([true]);
+
+    const second = setup({
+      port: { durationMs: 1_000 },
+      reports: first.reports,
+    });
+    second.director.start();
+    second.chat("ann");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second.floors).toEqual([true, true, false]);
+  });
+
+  it("runs as before when made with no floor option", async () => {
+    const calls: Report[] = [];
+    const lineReports = createLineReports({
+      line: (id, state) => calls.push(["line", id, state]),
+      show: (running) => calls.push(["show", running]),
+    });
+    const stage = setup({
+      port: { durationMs: 1_000 },
+      reports: { lineReports, calls, floors: [] },
+    });
+    stage.director.start();
+    stage.game("task-1:1");
+    stage.chat("ann");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await stage.director.stop();
+
+    expect(calls).toEqual([
+      ["show", true],
+      ["line", "task-1:1", "started"],
+      ["line", "task-1:1", "over"],
+      ["show", false],
     ]);
   });
 });

@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   DIFFICULTIES,
   createBoard,
-  createRng,
   type BoardObservation,
   type CellView,
 } from "./board.ts";
+import { createRng } from "../rng.ts";
 import { analyze, MAX_COMPONENT_CELLS, type Analysis } from "./solver.ts";
 
 /**

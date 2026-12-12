@@ -9,34 +9,36 @@
 // (`source-cooldown`) or too late (`expired`).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConversationBrain } from "@charivo/core";
 import {
   createDirector,
   createPushSource,
   type DirectorLogEntry,
-  type ShowEvent,
   type ShowPlan,
 } from "../../director";
 import { createFakePort } from "../../director/fake-port";
 import {
   createCharivoGameSource,
   type GameFeedEvent,
-  type GameSourceReport,
 } from "../../adapters/charivo-game-source";
-import { A2A_METHOD_SEND_MESSAGE, A2A_VERSION } from "../../game/a2a";
-import { createGameBrain } from "../../game/brain";
 import type { MatchSeat } from "../../game/match";
+import { createMinesweeperGame } from "../../game/minesweeper/game";
 import { createOutbox, DEFAULT_OUTBOX_TIMING } from "../../game/outbox";
 import type { PlayStyle } from "../../game/play-style";
 import { certainMove, createRulePlayer } from "../../game/player";
-import {
-  parseGameFrame,
-  type GameBoardFrame,
-  type GameNotifyMessage,
-} from "../../game/protocol";
+import { parseGameFrame, type GameNotifyMessage } from "../../game/protocol";
 import { GATED_TTL_MS, guessIntent, SPOKEN_TTL_MS } from "../../game/salience";
-import { NEXT_BOARD_DELAY_MS } from "./board-autoplay";
 import { HARU_PLAY_STYLE } from "./character";
+import {
+  frameAfter,
+  frameBefore,
+  LONGEST_LINE_MS,
+  routineLinesEndingAt,
+  runGame,
+  SHOW,
+  stubs,
+  type Fate,
+  type Run,
+} from "./floor-gating.harness";
 import { createLineReports } from "./line-reports";
 import { SHOW_DIRECTOR_CONFIG } from "./show-plan";
 
@@ -53,32 +55,15 @@ const PLAN: ShowPlan = {
   ],
 };
 const TOPIC_STARTS_AT = 30_000;
-const TOPIC_ENDS_AT = TOPIC_STARTS_AT + 3_600_000;
 
 // Intermediate boards as the rule player plays them in Haru's style, chosen so
 // the run reaches every moment the coupling has; see the fixture test.
 const SEEDS = [3, 9];
 
-// The show that owns every wait; the reports are made in its name.
-const SHOW = { show: "running" };
-
 const { moveCadenceMs, cascadePauseMs, lineStartMs } = DEFAULT_OUTBOX_TIMING;
 
 const ANNOUNCEMENT = /^You see no safe cell and will take /;
 const END_LINE = /^That board is over: /;
-
-// 2.7 s before a game line is spoken (the reply's median 2.2 s on
-// gpt-5.6-terra and the local voice's first audio; a game line skips the
-// classification), then 9-14 s of audio, varied by line: what a live show
-// measured on 2026-12-04.
-function lineDurationMs(index: number): number {
-  return 2_700 + 9_000 + ((index * 2_300) % 5_000);
-}
-
-// The audio term repeats every 50 lines.
-const LONGEST_LINE_MS = Math.max(
-  ...Array.from({ length: 50 }, (_, index) => lineDurationMs(index)),
-);
 
 type LineKind = "announcement" | "cascade" | "end" | "routine";
 
@@ -87,31 +72,6 @@ function lineKind(message: GameNotifyMessage): LineKind {
   if (ANNOUNCEMENT.test(message.text)) return "announcement";
   if (END_LINE.test(message.text)) return "end";
   return "cascade";
-}
-
-type Sent =
-  | { at: number; board: GameBoardFrame }
-  | { at: number; notify: GameNotifyMessage };
-
-/** What became of one spoken notify in the Director. */
-interface Fate {
-  sentIndex: number;
-  message: GameNotifyMessage;
-  kind: LineKind;
-  start: Extract<DirectorLogEntry, { kind: "line-start" }> | null;
-  end: Extract<DirectorLogEntry, { kind: "line-end" }> | null;
-}
-
-/** A conversation brain that writes nothing, and a face that resolves nothing. */
-function stubs() {
-  const brain: Pick<ConversationBrain, "submit"> = {
-    submit: () => ({
-      id: "m",
-      done: Promise.resolve({ status: "silent" }),
-      cancel: async () => {},
-    }),
-  };
-  return { brain, body: { react: () => ({ resolved: {}, release() {} }) } };
 }
 
 /** The rule player, recording the instant each guess decision is requested. */
@@ -132,214 +92,21 @@ function recordingSeat(style: PlayStyle, requests: number[]): MatchSeat {
   };
 }
 
-function runGame(seeds: readonly number[]) {
-  const sent: Sent[] = [];
-  const requests: number[] = [];
-  const log: DirectorLogEntry[] = [];
-  const reports: GameSourceReport[] = [];
-  const feed = new Set<(event: GameFeedEvent) => void>();
-  // Each game event the source emits, to its notify id.
-  const tracked = new Map<ShowEvent, string>();
-  const left = [...seeds];
-  let tasks = 0;
-  let rpcs = 0;
-  let ended = 0;
-  let lastEndAt: number | null = null;
-
-  const game = createGameBrain({
-    now: () => Date.now(),
-    newTaskId: () => `task-${++tasks}`,
-    newSeed: () => {
-      const seed = left.shift();
-      if (seed === undefined) throw new Error("no seed left");
-      return seed;
-    },
-    createSeat: (style) => recordingSeat(style, requests),
-    send(raw) {
-      const parsed = parseGameFrame(raw);
-      if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
-      const at = Date.now();
-      if ("board" in parsed) {
-        sent.push({ at, board: parsed.board });
-        const { status } = parsed.board;
-        if (status === "won" || status === "lost") {
-          ended++;
-          lastEndAt = at;
-          if (left.length > 0) setTimeout(startBoard, NEXT_BOARD_DELAY_MS);
-        }
-        return;
-      }
-      const { message } = parsed;
-      if (message.type === "notify" && message.speak !== false) {
-        sent.push({ at, notify: message });
-      }
-      for (const listener of feed) listener({ kind: "message", message });
-    },
-    listener: () => SHOW,
-  });
-
-  function startBoard() {
-    const response = game.handleRpc(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: ++rpcs,
-        method: A2A_METHOD_SEND_MESSAGE,
-        params: {
-          message: {
-            messageId: `m${rpcs}`,
-            role: "ROLE_USER",
-            parts: [
-              { text: "start board intermediate" },
-              { data: HARU_PLAY_STYLE },
-            ],
-          },
-        },
-      }),
-      A2A_VERSION,
-    );
-    const state =
-      "result" in response &&
-      (response.result as { task?: { status: { state: string } } }).task?.status
-        .state;
-    if (state !== "TASK_STATE_WORKING") {
-      throw new Error(`board did not start: ${JSON.stringify(response)}`);
-    }
-  }
-
-  const lines = createLineReports({
-    line: (id, state) => game.line(id, state, SHOW),
-    show: (running) => {
-      if (!running) game.release(SHOW);
-    },
-  });
-  const { brain, body } = stubs();
-  const source = createCharivoGameSource({
-    feed: {
-      subscribe(listener) {
-        feed.add(listener);
-        return () => feed.delete(listener);
-      },
-    },
-    brain,
-    body,
-    report: (entry) => reports.push(entry),
-    onEvent(id, event) {
-      tracked.set(event, id);
-      lines.track(id, event);
-    },
-  });
-  const director = createDirector({
-    port: createFakePort({ durationMs: lineDurationMs }),
+function playBoards(seeds: readonly number[]) {
+  return runGame(seeds, {
     plan: PLAN,
-    config: SHOW_DIRECTOR_CONFIG,
-    sources: [source],
+    segment: 1,
+    games: (requests) => [
+      createMinesweeperGame({
+        createSeat: (style) => recordingSeat(style, requests),
+      }),
+    ],
+    start: { text: "start board intermediate", data: HARU_PLAY_STYLE },
+    ends: (view) =>
+      view.type === "board" &&
+      (view.status === "won" || view.status === "lost"),
+    lineKind,
   });
-  director.subscribe((snapshot, entries) => {
-    log.push(...entries);
-    lines.onDirector(snapshot, entries);
-  });
-
-  const showStartedAt = Date.now();
-  director.start();
-  setTimeout(startBoard, TOPIC_STARTS_AT);
-
-  async function play() {
-    // Until the last board's end line has had every chance to be spoken.
-    const settleMs = GATED_TTL_MS + LONGEST_LINE_MS;
-    while (
-      ended < seeds.length ||
-      Date.now() < (lastEndAt ?? Infinity) + settleMs
-    ) {
-      if (Date.now() - showStartedAt >= TOPIC_ENDS_AT) {
-        throw new Error("the run left the topic segment");
-      }
-      await vi.advanceTimersByTimeAsync(5_000);
-    }
-    await director.stop();
-    game.close();
-  }
-
-  /** What became of every spoken notify, in send order. */
-  function fates(): Fate[] {
-    const byLine = new Map<string, string>();
-    for (const entry of log) {
-      if (entry.kind !== "decision" || entry.decision.kind === "ignore") {
-        continue;
-      }
-      const id = tracked.get(entry.event);
-      if (id !== undefined) byLine.set(entry.decision.line.id, id);
-    }
-    const out = new Map<string, Fate>();
-    sent.forEach((record, index) => {
-      if (!("notify" in record)) return;
-      const { notify } = record;
-      out.set(notify.id, {
-        sentIndex: index,
-        message: notify,
-        kind: lineKind(notify),
-        start: null,
-        end: null,
-      });
-    });
-    for (const entry of log) {
-      if (entry.kind !== "line-start" && entry.kind !== "line-end") continue;
-      const id = byLine.get(entry.line.id);
-      const fate = id === undefined ? undefined : out.get(id);
-      if (fate === undefined) continue;
-      if (entry.kind === "line-start") fate.start = entry;
-      else fate.end = entry;
-    }
-    return [...out.values()];
-  }
-
-  return {
-    sent,
-    requests,
-    log,
-    reports,
-    play,
-    fates,
-    showStartedAt,
-    ignoredReasons: () =>
-      log.flatMap((entry) =>
-        entry.kind === "decision" &&
-        tracked.has(entry.event) &&
-        entry.decision.kind === "ignore"
-          ? [entry.decision.reason]
-          : [],
-      ),
-  };
-}
-
-type Run = ReturnType<typeof runGame>;
-
-/** The first board frame sent after the record at `index`, or null. */
-function frameAfter(run: Run, index: number) {
-  for (const record of run.sent.slice(index + 1)) {
-    if ("board" in record) return record;
-  }
-  return null;
-}
-
-/** The last board frame sent before `at`, or null. */
-function frameBefore(run: Run, at: number) {
-  let found: Extract<Sent, { board: GameBoardFrame }> | null = null;
-  for (const record of run.sent) {
-    if (record.at >= at) break;
-    if ("board" in record) found = record;
-  }
-  return found;
-}
-
-/** The routine game lines that ended at `at` after starting earlier. */
-function routineLinesEndingAt(fates: readonly Fate[], at: number) {
-  return fates.filter(
-    (fate) =>
-      fate.kind === "routine" &&
-      fate.start !== null &&
-      fate.start.at < at &&
-      fate.end?.at === at,
-  );
 }
 
 beforeEach(() => {
@@ -366,17 +133,17 @@ describe("floor-gated play against the show's Director", () => {
   });
 
   describe("on seeded boards played by the real game", () => {
-    let run: Run;
-    let fates: Fate[];
+    let run: Run<LineKind>;
+    let fates: Fate<LineKind>[];
 
     beforeEach(async () => {
-      run = runGame(SEEDS);
+      run = playBoards(SEEDS);
       await run.play();
       fates = run.fates();
     }, 60_000);
 
     it("stays inside the topic segment", () => {
-      const boards = run.sent.filter((record) => "board" in record);
+      const boards = run.sent.filter((record) => "view" in record);
       expect(boards[0].at - run.showStartedAt).toBe(TOPIC_STARTS_AT);
       expect(
         run.log.flatMap((entry) =>
@@ -386,7 +153,7 @@ describe("floor-gated play against the show's Director", () => {
     });
 
     it("reaches every moment the coupling has", () => {
-      const boards = run.sent.flatMap((r) => ("board" in r ? [r.board] : []));
+      const boards = run.sent.flatMap((r) => ("view" in r ? [r.view] : []));
       expect(
         boards.some((b) => b.status === "lost"),
         "a boom",

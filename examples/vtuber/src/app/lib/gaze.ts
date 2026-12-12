@@ -1,6 +1,6 @@
 import type { GazeCoordinates } from "@charivo/core";
 import type { DirectorLogEntry, Line, LineSource } from "../../director";
-import type { GameBoardFrame } from "../../game/protocol";
+import type { GameViewFrame } from "../../game/protocol";
 
 export type GazeTarget =
   /** The viewers: straight out of the picture. */
@@ -22,6 +22,38 @@ export interface GazeScene {
   board: { playing: boolean; pending?: string; boomCell?: string } | null;
   sinceSuperChatMs: number;
   sinceBoomMs: number;
+}
+
+/** What gaze needs of a game's view, whichever game sends it. */
+export interface GazeBoard {
+  playing: boolean;
+  /** The cell the next move lands on, while it is pending. */
+  pending?: string;
+  /** The move just made lost. */
+  lost: boolean;
+}
+
+/**
+ * A board's pending pick is its cell; a High-Low call is the next card until
+ * it turns, and a bust is the loss to stare at.
+ */
+export function gazeBoard(view: GameViewFrame | null): GazeBoard | null {
+  if (!view) return null;
+  if (view.type === "board") {
+    return {
+      playing: view.status === "playing",
+      pending: view.pending,
+      lost: view.status === "lost",
+    };
+  }
+  return {
+    playing: view.status === "playing",
+    pending:
+      view.pending !== undefined && view.outcome === undefined
+        ? "next"
+        : undefined,
+    lost: view.outcome === "bust",
+  };
 }
 
 const CAMERA: GazeTarget = { kind: "camera" };
@@ -90,7 +122,7 @@ export interface GazeInput {
   line: Line | null;
   /** Whether audio is playing. */
   speaking: boolean;
-  board: GameBoardFrame | null;
+  board: GazeBoard | null;
   entries: readonly DirectorLogEntry[];
 }
 
@@ -99,7 +131,7 @@ export function createGazeTracker() {
   let phaseKey = "";
   let phaseSince = 0;
   let spokenLine: string | null = null;
-  let lastBoard: GameBoardFrame | null = null;
+  let lastBoard: GazeBoard | null = null;
   let lastPick: string | undefined;
   let boomAt = -Infinity;
   let shown: { target: GazeTarget; since: number } | null = null;
@@ -116,13 +148,10 @@ export function createGazeTracker() {
       phaseSince = now;
     }
 
-    if (board?.status === "playing" && lastBoard?.status !== "playing") {
-      lastPick = undefined;
-    }
+    if (board?.playing && !lastBoard?.playing) lastPick = undefined;
     if (board?.pending !== undefined) lastPick = board.pending;
-    if (board?.status === "lost" && lastBoard?.status === "playing") {
-      boomAt = now;
-    }
+    // Seen happen, not first seen lost: a bust leaves its deck playing.
+    if (board?.lost && lastBoard?.playing && !lastBoard.lost) boomAt = now;
     lastBoard = board;
 
     const superChat = input.entries.findLast(
@@ -136,7 +165,7 @@ export function createGazeTracker() {
       source: open ? line.source : null,
       elapsedMs: now - phaseSince,
       board: board && {
-        playing: board.status === "playing",
+        playing: board.playing,
         pending: board.pending,
         boomCell: lastPick,
       },

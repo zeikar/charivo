@@ -1,5 +1,8 @@
 import { CHAT_REPLY_MAX_CHARS } from "./demo-limits";
 
+/** A sentence's last mark, with any closing quote or bracket after it. */
+export const SENTENCE_END = /[.!?。！？]["')\]]*(?=\s|$)/g;
+
 /**
  * Shortens an over-budget reply at the last sentence end in its second half,
  * else at the last word boundary, else hard, so what is spoken still ends
@@ -14,7 +17,7 @@ export function boundReply(
   const floor = Math.floor(maxChars / 2);
 
   let sentenceEnd = -1;
-  for (const match of head.matchAll(/[.!?。！？]["')\]]*(?=\s|$)/g)) {
+  for (const match of head.matchAll(SENTENCE_END)) {
     sentenceEnd = match.index + match[0].length;
   }
   if (sentenceEnd > floor) return head.slice(0, sentenceEnd);

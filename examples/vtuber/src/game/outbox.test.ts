@@ -5,6 +5,7 @@ import {
   type Outbox,
   type OutboxTiming,
 } from "./outbox.ts";
+import { GATED_TTL_MS, WAITED_TTL_MS, waited } from "./lines.ts";
 import { parseGameFrame } from "./protocol.ts";
 import type { GameBoardFrame, GameMessage } from "./protocol.ts";
 import type { NotifyDraft, SalienceCandidate } from "./salience.ts";
@@ -29,7 +30,11 @@ function candidate(
     score,
     draft: { urgency, ttlMs: 20_000, text },
   };
-  if (gate !== undefined) out.gate = gate;
+  // A gated line expires before the game stops waiting for it to start.
+  if (gate !== undefined) {
+    out.gate = gate;
+    out.draft.ttlMs = GATED_TTL_MS;
+  }
   return out;
 }
 
@@ -285,12 +290,12 @@ describe("state", () => {
 describe("board frames", () => {
   it("sends every frame and keeps the last one serialized", () => {
     const { outbox, raws } = setup();
-    expect(outbox.lastBoard()).toBeNull();
-    outbox.board(BOARD);
-    outbox.board({ ...BOARD, rev: 2, pending: "B2" });
+    expect(outbox.lastView()).toBeNull();
+    outbox.view(BOARD);
+    outbox.view({ ...BOARD, rev: 2, pending: "B2" });
     expect(raws).toHaveLength(2);
-    expect(outbox.lastBoard()).toBe(raws[1]);
-    expect(JSON.parse(outbox.lastBoard()!)).toEqual({
+    expect(outbox.lastView()).toBe(raws[1]);
+    expect(JSON.parse(outbox.lastView()!)).toEqual({
       ...BOARD,
       rev: 2,
       pending: "B2",
@@ -305,9 +310,9 @@ describe("the send guard", () => {
     const secret = "x".repeat(181);
     outbox.offer([candidate(60, "normal", secret)]);
     outbox.state(secret);
-    outbox.board({ ...BOARD, cells: "1..." + "." });
+    outbox.view({ ...BOARD, cells: "1..." + "." });
     expect(raws).toEqual([]);
-    expect(outbox.lastBoard()).toBeNull();
+    expect(outbox.lastView()).toBeNull();
     expect(error).toHaveBeenCalledTimes(3);
     for (const call of error.mock.calls) {
       expect(call.join(" ")).not.toContain("xxxxxxxxxx");
@@ -329,6 +334,20 @@ describe("wait", () => {
     expect(done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(done).toBe(true);
+  });
+
+  it("treats a negative time as none, never handing it to a timer", async () => {
+    const { outbox } = setup();
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    let done = false;
+    void outbox.wait(-486, new AbortController().signal).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+    for (const [, delay] of timers.mock.calls) {
+      expect(delay ?? 0).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it("rejects with the reason when aborted, during or before the wait", async () => {
@@ -484,6 +503,60 @@ describe("a gated line's timers", () => {
     expect(quiet.done).toBe(true);
     expect(outbox.endPending()).toBe(false);
   });
+});
+
+describe("a waited line", () => {
+  const card = (gate?: SalienceCandidate["gate"]) =>
+    waited(candidate(10, "low", "card"), gate);
+
+  it("is sent at once inside the spoken gap with its urgency kept, and its id returned", async () => {
+    const { outbox, messages } = setup();
+    outbox.offer([candidate(60)]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(outbox.offer([card()])).toBe("n2");
+    expect(messages()[1]).toMatchObject({
+      id: "n2",
+      urgency: "low",
+      ttlMs: WAITED_TTL_MS,
+      text: "card",
+    });
+  });
+
+  it("ends its wait a margin after its TTL, with no report", async () => {
+    const { outbox } = listening();
+    const settled = track(outbox.settled(outbox.offer([card()]), live()));
+    await vi.advanceTimersByTimeAsync(WAITED_TTL_MS + 1_999);
+    expect(settled.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled.done).toBe(true);
+  });
+
+  it("after its started, waits well past lineSpeakMs and ends on its over", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([card()])!;
+    const settled = track(outbox.settled(id, live()));
+    await vi.advanceTimersByTimeAsync(5_000);
+    outbox.line(id, "started", SHOW);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled.done).toBe(false);
+    outbox.line(id, "over", SHOW);
+    await flush();
+    expect(settled.done).toBe(true);
+  });
+
+  for (const ending of ["release", "close"] as const) {
+    it(`ends on ${ending}`, async () => {
+      const { outbox } = listening();
+      const id = outbox.offer([card()])!;
+      outbox.line(id, "started", SHOW);
+      const settled = track(outbox.settled(id, live()));
+      if (ending === "release") outbox.release(SHOW);
+      else outbox.close();
+      await flush();
+      expect(settled.done).toBe(true);
+    });
+  }
 });
 
 describe("quiet", () => {
@@ -674,6 +747,67 @@ describe("the end line", () => {
   });
 });
 
+describe("a waited line across reset", () => {
+  const card = () => waited(candidate(10, "low", "card"));
+
+  it("is kept once started: endPending stays true and ended waits for its over", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([card()])!;
+    outbox.line(id, "started", SHOW);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(true);
+    const ended = track(outbox.ended(live()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ended.done).toBe(false);
+    outbox.line(id, "over", SHOW);
+    await flush();
+    expect(ended.done).toBe(true);
+    expect(outbox.endPending()).toBe(false);
+  });
+
+  for (const ending of ["release", "close"] as const) {
+    it(`is kept once started until ${ending}`, async () => {
+      const { outbox } = listening();
+      const id = outbox.offer([card()])!;
+      outbox.line(id, "started", SHOW);
+      outbox.reset();
+      const ended = track(outbox.ended(live()));
+      await flush();
+      expect(ended.done).toBe(false);
+      if (ending === "release") outbox.release(SHOW);
+      else outbox.close();
+      await flush();
+      expect(ended.done).toBe(true);
+      expect(outbox.endPending()).toBe(false);
+    });
+  }
+
+  it("is kept unstarted until the start bound", async () => {
+    const { outbox } = listening();
+    outbox.offer([card()]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(true);
+    const ended = track(outbox.ended(live()));
+    await vi.advanceTimersByTimeAsync(WAITED_TTL_MS - 1);
+    expect(ended.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended.done).toBe(true);
+    expect(outbox.endPending()).toBe(false);
+  });
+
+  it("leaves a line without toEnd forgotten by reset", async () => {
+    const { outbox } = listening();
+    const id = outbox.offer([gated(30, "cascade")])!;
+    outbox.line(id, "started", SHOW);
+    outbox.reset();
+    expect(outbox.endPending()).toBe(false);
+    const ended = track(outbox.ended(live()));
+    await flush();
+    expect(ended.done).toBe(true);
+  });
+});
+
 describe("release", () => {
   it("ends that owner's waits and forgets its routine lines only", async () => {
     let current: unknown = SHOW;
@@ -700,5 +834,108 @@ describe("release", () => {
     await flush();
     expect(quiet.done).toBe(true);
     expect(settled.done).toBe(false);
+  });
+});
+
+describe("free", () => {
+  it("resolves at once with no listener, whatever any sender reported", async () => {
+    const { outbox } = setup();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("resolves at once when the listener has not reported, or reported free", async () => {
+    const { outbox } = listening();
+    const unreported = track(outbox.free(live()));
+    outbox.floor(true, SHOW);
+    outbox.floor(false, SHOW);
+    const reportedFree = track(outbox.free(live()));
+    await flush();
+    expect([unreported.done, reportedFree.done]).toEqual([true, true]);
+  });
+
+  it("waits after the listener reports busy until it reports free", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(free.done).toBe(false);
+    outbox.floor(true, SHOW);
+    await flush();
+    expect(free.done).toBe(false);
+    outbox.floor(false, SHOW);
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("is neither held nor freed by another sender's report", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, OTHER);
+    const unheld = track(outbox.free(live()));
+    await flush();
+    expect(unheld.done).toBe(true);
+
+    outbox.floor(true, SHOW);
+    const held = track(outbox.free(live()));
+    outbox.floor(false, OTHER);
+    await flush();
+    expect(held.done).toBe(false);
+    outbox.floor(false, SHOW);
+    await flush();
+    expect(held.done).toBe(true);
+  });
+
+  it("ends when the listener is released", async () => {
+    let current: unknown = SHOW;
+    const { outbox } = setup(undefined, { listener: () => current });
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    current = null;
+    outbox.release(SHOW);
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("reads a sender that becomes the listener after a release by its own last report", async () => {
+    let current: unknown = SHOW;
+    const { outbox } = setup(undefined, { listener: () => current });
+    outbox.floor(true, SHOW);
+    outbox.floor(true, OTHER);
+    const free = track(outbox.free(live()));
+    current = OTHER;
+    outbox.release(SHOW);
+    await flush();
+    expect(free.done).toBe(false);
+    outbox.floor(false, OTHER);
+    await flush();
+    expect(free.done).toBe(true);
+
+    // The released sender's report is gone: had it been kept, its listening
+    // again would hold the floor busy.
+    current = SHOW;
+    const again = track(outbox.free(live()));
+    await flush();
+    expect(again.done).toBe(true);
+  });
+
+  it("ends on close", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const free = track(outbox.free(live()));
+    outbox.close();
+    await flush();
+    expect(free.done).toBe(true);
+  });
+
+  it("rejects with the signal's reason when aborted, and at once on an aborted signal", async () => {
+    const { outbox } = listening();
+    outbox.floor(true, SHOW);
+    const controller = new AbortController();
+    const waiting = outbox.free(controller.signal);
+    controller.abort(new Error("canceled"));
+    await expect(waiting).rejects.toThrow("canceled");
+    await expect(outbox.free(controller.signal)).rejects.toThrow("canceled");
   });
 });

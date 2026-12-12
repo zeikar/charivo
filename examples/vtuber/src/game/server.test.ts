@@ -8,14 +8,23 @@ import {
   parseAgentCard,
   parseTask,
 } from "./a2a.ts";
+import { HARU_HIGH_LOW_STYLE } from "../app/lib/character.ts";
+import { createHighLowGame } from "./high-low/game.ts";
+import type { HighLowSeat } from "./high-low/match.ts";
+import { createHighLowRulePlayer } from "./high-low/player.ts";
+import type { HighLowPlayer } from "./high-low/player.ts";
+import type { HighLowStyle } from "./high-low/style.ts";
+import type { GameModule } from "./brain.ts";
 import { CANCELED_STATE_TEXT } from "./match.ts";
 import type { MatchSeat } from "./match.ts";
-import type { OutboxTiming } from "./outbox.ts";
+import { createMinesweeperGame } from "./minesweeper/game.ts";
+import type { Outbox, OutboxTiming } from "./outbox.ts";
 import type { PlayStyle } from "./play-style.ts";
 import { createRulePlayer } from "./player.ts";
 import type { MinesweeperPlayer } from "./player.ts";
 import { GAME_EVENTS_PATH, parseGameFrame } from "./protocol.ts";
 import { GATED_TTL_MS } from "./salience.ts";
+import { WAITED_TTL_MS } from "./lines.ts";
 import { createGameServer } from "./server.ts";
 import type { GameServer } from "./server.ts";
 
@@ -62,6 +71,22 @@ const stuckSeat = (): MatchSeat => {
   return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
 };
 
+const deckRuleSeat = (style: HighLowStyle): HighLowSeat => ({
+  player: createHighLowRulePlayer(style),
+  usage: () => ({ llmCalls: 0, tokens: 0 }),
+});
+
+/** Shows the first card, then never calls, so the deck stays mid-game. */
+const stuckDeckSeat = (): HighLowSeat => {
+  const player: HighLowPlayer = {
+    decide: (_view, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  };
+  return { player, usage: () => ({ llmCalls: 0, tokens: 0 }) };
+};
+
 // A start bound no test outlives, so only a report ends a gated line's wait.
 const SILENT_SHOW_WAITS: Partial<OutboxTiming> = {
   lineStartMs: 60_000,
@@ -71,10 +96,14 @@ const SILENT_SHOW_WAITS: Partial<OutboxTiming> = {
 async function start(
   createSeat: (style: PlayStyle) => MatchSeat = ruleSeat,
   timing: Partial<OutboxTiming> = {},
+  createDeckSeat: (style: HighLowStyle) => HighLowSeat = deckRuleSeat,
 ) {
   const server = createGameServer({
     port: 0,
-    createSeat,
+    games: [
+      createMinesweeperGame({ createSeat }),
+      createHighLowGame({ createSeat: createDeckSeat }),
+    ],
     newSeed: () => 27,
     timing: { ...FAST, ...timing },
   });
@@ -131,6 +160,16 @@ function startBoard(base: string) {
   });
 }
 
+function startDeck(base: string) {
+  return rpc(base, "SendMessage", {
+    message: {
+      messageId: "m1",
+      role: "ROLE_USER",
+      parts: [{ text: "start high-low" }, { data: HARU_HIGH_LOW_STYLE }],
+    },
+  });
+}
+
 // SendMessage wraps the task as `{ task }`; GetTask returns it bare.
 async function taskOf(response: Response) {
   const body = (await response.json()) as { result: Record<string, unknown> };
@@ -142,18 +181,18 @@ async function taskOf(response: Response) {
 function frameKind(raw: string): string {
   const parsed = parseGameFrame(raw);
   if (!parsed.success) throw new Error(`invalid frame: ${raw}`);
-  return "board" in parsed ? "board" : parsed.message.type;
+  return "view" in parsed ? "board" : parsed.message.type;
 }
 
 /** The ids of the gated notifies received, in order: the lines the game waits for. */
 function gatedIds(frames: string[]): string[] {
   return frames.flatMap((raw) => {
     const parsed = parseGameFrame(raw);
-    if (!parsed.success || "board" in parsed) return [];
+    if (!parsed.success || "view" in parsed) return [];
     const message = parsed.message;
     return message.type === "notify" &&
       message.speak !== false &&
-      message.ttlMs === GATED_TTL_MS
+      (message.ttlMs === GATED_TTL_MS || message.ttlMs === WAITED_TTL_MS)
       ? [message.id]
       : [];
   });
@@ -290,7 +329,20 @@ describe("game server", () => {
     const first = parseGameFrame(client.frames[0] ?? "");
     expect(first).toMatchObject({
       success: true,
-      board: { type: "board", status: "playing" },
+      view: { type: "board", status: "playing" },
+    });
+  });
+
+  it("sends the last hilo frame at once to a socket connected mid-deck", async () => {
+    const { address, base } = await start(ruleSeat, {}, stuckDeckSeat);
+    const started = await taskOf(await startDeck(base));
+    expect(started.status.state).toBe("TASK_STATE_WORKING");
+    const client = connect(address.port);
+    await client.opened;
+    await until(() => client.frames.length > 0);
+    expect(parseGameFrame(client.frames[0] ?? "")).toMatchObject({
+      success: true,
+      view: { type: "hilo", run: 1, left: 51, status: "playing" },
     });
   });
 
@@ -313,7 +365,7 @@ describe("game server", () => {
     expect(after).toEqual([
       {
         success: true,
-        board: expect.objectContaining({ status: "canceled" }),
+        view: expect.objectContaining({ status: "canceled" }),
       },
       {
         success: true,
@@ -366,6 +418,25 @@ describe("game server", () => {
 
       await answerUntilWon(show);
       expect(gatedIds(show.frames).length).toBeGreaterThan(1);
+    });
+
+    it("holds a deck at its first gated line until its owning show answers", async () => {
+      const { address, base } = await start(ruleSeat, SILENT_SHOW_WAITS);
+      const show = await connectShow(address.port);
+      const started = await taskOf(await startDeck(base));
+      expect(started.status.state).toBe("TASK_STATE_WORKING");
+      const first = await firstWait(show.frames);
+      expect(show.frames.some((raw) => raw.includes('"type":"hilo"'))).toBe(
+        true,
+      );
+      // A mid-deck line, so the hold is the deck's and not the end's.
+      expect(
+        show.frames.find((raw) => raw.includes(`"id":"${first}"`)),
+      ).not.toContain("That deck is over");
+      expect(await stillHeld(show.frames, first)).toBe(true);
+
+      await report(show.ws, { type: "line", id: first, state: "over" });
+      await until(() => boardsAfter(show.frames, first) > 0);
     });
 
     it("ignores line frames from a socket that declared no show", async () => {
@@ -454,6 +525,109 @@ describe("game server", () => {
 
       await report(show.ws, over);
       await until(() => boardsAfter(show.frames, first) > 0);
+    });
+  });
+
+  describe("the show's floor", () => {
+    /** A server whose one game never moves, and hands out the outbox it waits on. */
+    async function startProbe() {
+      const outboxes: Outbox[] = [];
+      const probe: GameModule = {
+        name: "Probe",
+        noun: "Probe",
+        hint: 'Say "start probe".',
+        skill: { id: "probe", name: "Probe", description: "Probe.", tags: [] },
+        command: (text) =>
+          text === "start probe"
+            ? {
+                started: "Probe started",
+                begin: ({ outbox }) => {
+                  outboxes.push(outbox);
+                  return { start: () => new Promise(() => {}), cancel() {} };
+                },
+              }
+            : null,
+      };
+      const server = createGameServer({ port: 0, games: [probe] });
+      servers.push(server);
+      const address = await server.listen();
+      await rpc(`http://127.0.0.1:${address.port}`, "SendMessage", {
+        message: {
+          messageId: "m1",
+          role: "ROLE_USER",
+          parts: [{ text: "start probe" }],
+        },
+      });
+      return { port: address.port, outbox: outboxes[0] };
+    }
+
+    /** Whether a wait for a free floor begun now ends by itself in a few ms. */
+    async function freeNow(outbox: Outbox): Promise<boolean> {
+      const controller = new AbortController();
+      let free = false;
+      const waiting = outbox.free(controller.signal).then(
+        () => {
+          free = true;
+        },
+        () => {},
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort(new Error("checked"));
+      await waiting;
+      return free;
+    }
+
+    it("holds the floor from the show's busy report until its free one", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      expect(await freeNow(outbox)).toBe(true);
+
+      await report(show.ws, { type: "floor", busy: true });
+      expect(await freeNow(outbox)).toBe(false);
+      await report(show.ws, { type: "floor", busy: false });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("ignores floor frames from a socket that has declared no running show", async () => {
+      const { port, outbox } = await startProbe();
+      const client = connect(port);
+      await client.opened;
+
+      await report(client.ws, { type: "floor", busy: true });
+      // Now the listener: a report kept from before its show would hold it.
+      await report(client.ws, { type: "show", running: true });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("frees the floor once its show reports stopped", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      await report(show.ws, { type: "floor", busy: true });
+
+      await report(show.ws, { type: "show", running: false });
+      expect(await freeNow(outbox)).toBe(true);
+      // And forgets it: the same socket's next show starts free.
+      await report(show.ws, { type: "show", running: true });
+      expect(await freeNow(outbox)).toBe(true);
+    });
+
+    it("frees the floor once its show's socket closes, and reads the next show by its own report", async () => {
+      const { port, outbox } = await startProbe();
+      const show = await connectShow(port);
+      const next = await connectShow(port);
+      await report(show.ws, { type: "floor", busy: true });
+      await report(next.ws, { type: "floor", busy: true });
+
+      show.ws.close();
+      expect(await freeNow(outbox)).toBe(false);
+      // Freed only by the next show's own report, once the closed one is gone.
+      await report(next.ws, { type: "floor", busy: false });
+      await until(() => freeNow(outbox));
+
+      await report(next.ws, { type: "floor", busy: true });
+      expect(await freeNow(outbox)).toBe(false);
+      next.ws.close();
+      await until(() => freeNow(outbox));
     });
   });
 

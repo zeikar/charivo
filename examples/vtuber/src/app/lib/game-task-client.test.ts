@@ -116,13 +116,13 @@ describe("createGameTaskClient", () => {
     await rejection(client.discover());
   });
 
-  it("startBoard() posts SendMessage with the command and the play style", async () => {
+  it("start() posts SendMessage with the command and the play style", async () => {
     const { client, fetch } = setup(
       json({ jsonrpc: "2.0", id: 1, result: { task } }),
     );
-    const started = await client.startBoard({
-      difficulty: "intermediate",
-      playStyle,
+    const started = await client.start({
+      text: "start board intermediate",
+      data: playStyle,
     });
     expect(started).toEqual(task);
 
@@ -199,7 +199,9 @@ describe("createGameTaskClient", () => {
       json({ jsonrpc: "2.0", id: 2, result: { nope: true } }),
       json({ jsonrpc: "2.0", id: 3 }),
     );
-    await rejection(client.startBoard({ difficulty: "beginner", playStyle }));
+    await rejection(
+      client.start({ text: "start board beginner", data: playStyle }),
+    );
     await rejection(client.getTask("t1"));
     await rejection(client.getTask("t1"));
   });

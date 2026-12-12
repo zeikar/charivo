@@ -3,7 +3,6 @@ import {
   DIFFICULTIES,
   cellLabel,
   createBoard,
-  createRng,
   parseCellLabel,
   type Board,
   type BoardEvent,
@@ -36,17 +35,6 @@ function mineIndexes(
   expect(view.status).toBe("lost");
   return view.cells.flatMap((c, i) => (c.state === "mine" ? [i] : []));
 }
-
-describe("createRng", () => {
-  it("repeats for one seed and stays in [0, 1)", () => {
-    const a = createRng(7);
-    const b = createRng(7);
-    const seq = Array.from({ length: 50 }, () => a());
-    expect(seq).toEqual(Array.from({ length: 50 }, () => b()));
-    expect(seq.every((n) => n >= 0 && n < 1)).toBe(true);
-    expect(createRng(8)()).not.toBe(createRng(7)());
-  });
-});
 
 describe("cell labels", () => {
   it("round-trip at the corners", () => {

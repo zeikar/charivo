@@ -2,8 +2,8 @@ import type { ScriptEntry } from "./scripted-source";
 
 const SOURCE = "game-agent";
 
-// One agent, spaced past its 10 s cooldown and between the scripted viewers,
-// with one entry at each priority.
+// One agent, spaced a minute apart, far past its cooldown, and between the
+// scripted viewers, with one entry at each priority.
 export const FAKE_GAME_EVENT_SCRIPT: readonly ScriptEntry[] = [
   {
     atMs: 50_000,
