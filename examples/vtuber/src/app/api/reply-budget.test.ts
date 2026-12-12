@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { GAME_MAX_TEXT_LENGTH } from "../../game/protocol";
 import { parseChatRequest } from "./chat-request";
 import {
   CHAT_MAX_MESSAGE_CHARS,
@@ -92,15 +91,5 @@ describe("CHAT_REPLY_MAX_CHARS", () => {
     }
 
     expect(parseChatRequest({ messages })).toMatchObject({ success: true });
-  });
-});
-
-describe("game text and the reply slot", () => {
-  it("fits the longest game text, fully escaped, in one history slot", () => {
-    // The event projection escapes a character to at most 6 characters and
-    // wraps the text in 29.
-    expect(GAME_MAX_TEXT_LENGTH * 6 + 29).toBeLessThanOrEqual(
-      CHAT_REPLY_MAX_CHARS,
-    );
   });
 });

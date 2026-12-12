@@ -4,7 +4,7 @@ import { createCharivo, type TTSManager } from "@charivo/core";
 import { createCascadeBrain, createLLMManager } from "@charivo/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HARU_AFFECT_MAP, HARU_CHARACTER, HARU_MODEL_PATH } from "./character";
-import { createLineReaction, reactionForHint } from "./line-reaction";
+import { createLineReaction } from "./line-reaction";
 import { createReplyReview } from "./reply-review";
 
 // The model the show loads, read from the file, so an Iki refresh that renames
@@ -107,25 +107,6 @@ describe("createLineReaction", () => {
   });
 });
 
-describe("reactionForHint", () => {
-  it.each([
-    ["sad", 0.9, "sad", /sad/],
-    ["happy", 0.5, "smile", undefined],
-    ["happy", 0.9, "laugh", /excited/],
-    ["surprised", 0.9, "surprised", undefined],
-    ["nervous", 0.5, "nervous", undefined],
-    ["relieved", 0.5, "relieved", undefined],
-  ] as const)(
-    "shows %s at %d as %s, by id so the reflex's motion is not played again, and says it in its face's style",
-    (affect, intensity, face, style) => {
-      const reaction = reactionForHint({ affect, intensity }, HARU_AFFECT_MAP)!;
-      expect(reaction.affect).toEqual({ expression: face });
-      if (style) expect(reaction.instructions).toMatch(style);
-      else expect(reaction.instructions).toBeUndefined();
-    },
-  );
-});
-
 it("names only faces the model has", () => {
   const named = [
     ...Object.values(HARU_AFFECT_MAP).flatMap((faces) =>
@@ -144,12 +125,6 @@ it("names only motions the model has", () => {
   );
   expect(groups.length).toBeGreaterThan(0);
   expect(Object.keys(CATALOG.motions)).toEqual(expect.arrayContaining(groups));
-});
-
-it("leaves a hint the map does not show to the classifier", () => {
-  expect(
-    reactionForHint({ affect: "bored", intensity: 0.5 }, HARU_AFFECT_MAP),
-  ).toBeNull();
 });
 
 /** Haru on a brain whose replies are classified by `classifier`. */

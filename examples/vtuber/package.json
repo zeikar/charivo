@@ -9,7 +9,6 @@
     "start": "next start -p 3002 --hostname 127.0.0.1",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "game": "node --env-file-if-exists=.env.local --experimental-strip-types src/game/main.ts",
     "tts": "uvx --python 3.12 --from 'mlx-audio[server]==0.6.9' mlx_audio.server --host 127.0.0.1 --port 8000 --allowed-origins http://127.0.0.1:3002 --log-dir /tmp/charivo-vtuber-tts"
   },
   "dependencies": {
@@ -30,11 +29,9 @@
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/ws": "^8.18.1",
     "eslint": "^9",
     "eslint-config-next": "15.5.3",
     "tailwindcss": "^4",
-    "typescript": "^5",
-    "ws": "^8.18.3"
+    "typescript": "^5"
   }
 }

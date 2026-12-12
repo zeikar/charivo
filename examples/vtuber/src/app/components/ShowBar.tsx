@@ -38,7 +38,6 @@ type ShowBarProps = {
   canStop: boolean;
   onStart(): void;
   onStop(): void;
-  onBroadcast(): void;
 };
 
 export function ShowBar({
@@ -50,7 +49,6 @@ export function ShowBar({
   canStop,
   onStart,
   onStop,
-  onBroadcast,
 }: ShowBarProps) {
   const style = STATUS_STYLES[status];
   const segmentLabel =
@@ -75,14 +73,6 @@ export function ShowBar({
           {segmentLabel}
         </p>
         <div className="ml-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBroadcast}
-            title="Press B or Esc to come back"
-            className={`cursor-pointer rounded-full px-4 py-2 text-sm font-medium text-gray-700 ring-1 ring-gray-300 transition-all hover:bg-gray-50 ${FOCUS_RING}`}
-          >
-            Broadcast view
-          </button>
           <button
             type="button"
             onClick={onStart}

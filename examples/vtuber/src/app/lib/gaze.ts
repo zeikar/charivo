@@ -1,13 +1,9 @@
 import type { GazeCoordinates } from "@charivo/core";
 import type { DirectorLogEntry, Line, LineSource } from "../../director";
-import type { GameViewFrame } from "../../game/protocol";
 
 export type GazeTarget =
   /** The viewers: straight out of the picture. */
-  | { kind: "camera" }
-  | { kind: "chat" }
-  | { kind: "board" }
-  | { kind: "cell"; label: string };
+  { kind: "camera" } | { kind: "chat" };
 
 export interface GazeScene {
   /**
@@ -19,48 +15,13 @@ export interface GazeScene {
   source: LineSource | null;
   /** How long the phase has lasted. */
   elapsedMs: number;
-  board: { playing: boolean; pending?: string; boomCell?: string } | null;
   sinceSuperChatMs: number;
-  sinceBoomMs: number;
-}
-
-/** What gaze needs of a game's view, whichever game sends it. */
-export interface GazeBoard {
-  playing: boolean;
-  /** The cell the next move lands on, while it is pending. */
-  pending?: string;
-  /** The move just made lost. */
-  lost: boolean;
-}
-
-/**
- * A board's pending pick is its cell; a High-Low call is the next card until
- * it turns, and a bust is the loss to stare at.
- */
-export function gazeBoard(view: GameViewFrame | null): GazeBoard | null {
-  if (!view) return null;
-  if (view.type === "board") {
-    return {
-      playing: view.status === "playing",
-      pending: view.pending,
-      lost: view.status === "lost",
-    };
-  }
-  return {
-    playing: view.status === "playing",
-    pending:
-      view.pending !== undefined && view.outcome === undefined
-        ? "next"
-        : undefined,
-    lost: view.outcome === "bust",
-  };
 }
 
 const CAMERA: GazeTarget = { kind: "camera" };
 const CHAT: GazeTarget = { kind: "chat" };
 
 const SUPER_CHAT_GLANCE_MS = 1_200;
-const BOOM_STARE_MS = 1_500;
 
 /** True in the last `lengthMs` of every `everyMs`. */
 function glancing(elapsedMs: number, everyMs: number, lengthMs: number) {
@@ -69,49 +30,26 @@ function glancing(elapsedMs: number, everyMs: number, lengthMs: number) {
 
 /** Where Haru looks, from what the show is doing. */
 export function gazeTarget(scene: GazeScene): GazeTarget {
-  const { phase, source, elapsedMs, board } = scene;
-  const onBoard: GazeTarget | null = board && { kind: "board" };
+  const { phase, source, elapsedMs } = scene;
 
-  if (onBoard && scene.sinceBoomMs < BOOM_STARE_MS) {
-    return board?.boomCell !== undefined
-      ? { kind: "cell", label: board.boomCell }
-      : onBoard;
-  }
-  // Whatever she is saying: a pick is up for a few seconds, and its
-  // announcement is a short line that often comes during another.
-  if (board?.pending !== undefined) {
-    return { kind: "cell", label: board.pending };
-  }
   if (scene.sinceSuperChatMs < SUPER_CHAT_GLANCE_MS) return CHAT;
-
-  // Her own play: what a game event reported, or what she says unprompted
-  // while a board is on.
-  const aboutPlay =
-    onBoard &&
-    (source === "agent" || (source === "idle" && board?.playing === true));
 
   if (phase === "thinking") {
     // The seconds a reply takes pass as reading what it answers.
-    if (source === "chat") return CHAT;
-    return aboutPlay ? onBoard : CAMERA;
+    return source === "chat" ? CHAT : CAMERA;
   }
   if (phase === "speaking") {
     if (source === "chat") {
       return glancing(elapsedMs, 5_000, 900) ? CHAT : CAMERA;
     }
-    if (aboutPlay) return glancing(elapsedMs, 4_800, 2_600) ? CAMERA : onBoard;
     return CAMERA;
   }
-  if (onBoard && board?.playing) return onBoard;
   // Short enough for the 3 s of silence a show leaves between lines.
   return glancing(elapsedMs, 2_600, 1_200) ? CHAT : CAMERA;
 }
 
 export function sameTarget(a: GazeTarget, b: GazeTarget): boolean {
-  return (
-    a.kind === b.kind &&
-    (a.kind !== "cell" || b.kind !== "cell" || a.label === b.label)
-  );
+  return a.kind === b.kind;
 }
 
 /** Shorter looks read as twitching. */
@@ -122,7 +60,6 @@ export interface GazeInput {
   line: Line | null;
   /** Whether audio is playing. */
   speaking: boolean;
-  board: GazeBoard | null;
   entries: readonly DirectorLogEntry[];
 }
 
@@ -131,13 +68,10 @@ export function createGazeTracker() {
   let phaseKey = "";
   let phaseSince = 0;
   let spokenLine: string | null = null;
-  let lastBoard: GazeBoard | null = null;
-  let lastPick: string | undefined;
-  let boomAt = -Infinity;
   let shown: { target: GazeTarget; since: number } | null = null;
 
   function read(now: number, input: GazeInput): GazeScene {
-    const { line, speaking, board } = input;
+    const { line, speaking } = input;
     if (line && speaking) spokenLine = line.id;
     // A line whose audio has ended is over, though it settles a moment later.
     const open = line !== null && (speaking || line.id !== spokenLine);
@@ -147,12 +81,6 @@ export function createGazeTracker() {
       phaseKey = key;
       phaseSince = now;
     }
-
-    if (board?.playing && !lastBoard?.playing) lastPick = undefined;
-    if (board?.pending !== undefined) lastPick = board.pending;
-    // Seen happen, not first seen lost: a bust leaves its deck playing.
-    if (board?.lost && lastBoard?.playing && !lastBoard.lost) boomAt = now;
-    lastBoard = board;
 
     const superChat = input.entries.findLast(
       (entry) =>
@@ -164,13 +92,7 @@ export function createGazeTracker() {
       phase,
       source: open ? line.source : null,
       elapsedMs: now - phaseSince,
-      board: board && {
-        playing: board.playing,
-        pending: board.pending,
-        boomCell: lastPick,
-      },
       sinceSuperChatMs: now - (superChat?.at ?? -Infinity),
-      sinceBoomMs: now - boomAt,
     };
   }
 

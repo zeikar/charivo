@@ -73,9 +73,7 @@ export const CHAT_MAX_TOOLS = 24;
  * plain typed chat (a 40-character name and 280 characters of text). A chat
  * stuffed with `<event`, which the projection escapes, reaches about 480, and
  * an agent event made of quotes about 1 750. The scripted events stay far
- * below that, and the live game's text is capped by `GAME_MAX_TEXT_LENGTH`
- * (src/game/protocol.ts) so that its fully escaped projection (6 characters per
- * character plus a 29-character wrapper = 1 109) fits one reply slot. The show
+ * below that, and scripted game events stay short. The show
  * sends no tools, so the unused tool-round reserve (2 400
  * for results and 3 x 1 190 for replies) absorbs that overrun.
  */
