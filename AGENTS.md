@@ -30,3 +30,4 @@ Read [README.md](./README.md) first for the current architecture, package map, a
 - Use `minor` for public API or contract changes.
 - Use `patch` for fixes, packaging corrections, and non-breaking updates.
 - Do not manually edit published package versions.
+- `charivo` only re-exports `@charivo/core` and holds the unscoped npm name. The two are `linked` in `.changeset/config.json`, so a `minor` in core is a `minor` in `charivo` too; it needs no changeset of its own.

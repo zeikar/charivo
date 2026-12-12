@@ -288,6 +288,7 @@ that drives Charivo. These stay out of the packages on purpose:
 ```text
 packages/
   core/
+  charivo/
   avatar/
   llm/
   tts/

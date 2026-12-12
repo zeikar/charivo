@@ -349,6 +349,7 @@ event wiring, package roles, detailed layering, and what Charivo leaves out.
 Core:
 
 - `@charivo/core`: the `Charivo` body (`perform`, `react`, `interrupt`, floor), event bus, brain port, domain types
+- `charivo`: the same exports as `@charivo/core` under the unscoped name
 
 LLM:
 
@@ -446,7 +447,7 @@ require a module resolution mode that understands package exports:
 Live2D Cubism SDK for Web: Cubism Core under the Live2D Proprietary Software
 License (bundled as Redistributable Code, which that license permits) and the
 Cubism Framework plus sample-derived code under the Live2D Open Software
-License. Every other `@charivo/*` package is MIT.
+License. Every other package is MIT.
 
 Publishing a product built on it requires a **Live2D Publication License
 Agreement** — marketed as the *Cubism SDK Release License*, one instrument under

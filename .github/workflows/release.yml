@@ -36,7 +36,7 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       # Trusted publishing (OIDC) needs npm 11.5.1+; the runner's Node 22 ships
-      # npm 10. Every @charivo package is registered as trusting this workflow
+      # npm 10. Every @charivo package and `charivo` trusts this workflow
       # (`npm trust list <pkg>`), so releases publish over OIDC and carry SLSA
       # provenance — check with `npm view <pkg> dist.attestations`.
       #

@@ -60,7 +60,8 @@ Run this from the repository root before publishing public packages.
 - A package's first publish cannot use OIDC: trust can only be registered for
   a package that already exists on npm. The workflow passes `NPM_TOKEN` as
   `NODE_AUTH_TOKEN` for that one publish, so the token must be unexpired and
-  allowed to create packages in the `@charivo` scope. Once the package is up,
+  allowed to create it (a token scoped to `@charivo` cannot create an unscoped
+  name such as `charivo`). Once the package is up,
   register trust (`npm trust github @charivo/<pkg> --repo zeikar/charivo --file
   release.yml --allow-publish --allow-stage-publish --yes`, npm 11.15+), or
   every later release of it keeps depending on the token.
