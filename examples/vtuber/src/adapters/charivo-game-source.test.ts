@@ -296,7 +296,7 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
     // The reflex costs no request.
     expect(stage.llm.requests).toHaveLength(requestsBefore);
 
-    await vi.advanceTimersByTimeAsync(1_499);
+    await vi.advanceTimersByTimeAsync(3_999);
     expect(stage.spy.calls).toEqual(["play:surprised"]);
     await vi.advanceTimersByTimeAsync(1);
     expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
@@ -324,7 +324,7 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
     stage.hand.deliver(notify({ affectHint: "angry" }));
     expect(stage.spy.calls).toEqual(["play:angry"]);
 
-    await vi.advanceTimersByTimeAsync(1_499);
+    await vi.advanceTimersByTimeAsync(3_999);
     expect(stage.spy.calls).toEqual(["play:angry"]);
     // Inside the hold, the opening ended and the game's line started.
     const openingEnd = entries.find(
@@ -335,7 +335,7 @@ describe("the arbitration gate: a game reflex on the real render manager", () =>
     );
     expect(openingEnd?.at).toBeGreaterThan(reflexAt);
     expect(gameStart?.at).toBeGreaterThan(reflexAt);
-    expect(gameStart?.at).toBeLessThan(reflexAt + 1_500);
+    expect(gameStart?.at).toBeLessThan(reflexAt + 4_000);
     await vi.advanceTimersByTimeAsync(1);
     expect(stage.spy.calls).toEqual(["play:angry", "stop"]);
   });
@@ -391,7 +391,7 @@ describe("the notification deadline", () => {
     expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
   });
 
-  it("holds the reflex for 1,500 ms when more time is left, with the same expiresAt rule", async () => {
+  it("holds the reflex for 4,000 ms when more time is left, with the same expiresAt rule", async () => {
     const stage = setup();
     const emitted = startAlone(stage);
     const sentAt = Date.now() - 1_000;
@@ -400,7 +400,7 @@ describe("the notification deadline", () => {
 
     expect((emitted[0] as AgentEvent).expiresAt).toBe(sentAt + 10_000);
     expect((emitted[0] as AgentEvent).priority).toBe("high");
-    await vi.advanceTimersByTimeAsync(1_499);
+    await vi.advanceTimersByTimeAsync(3_999);
     expect(stage.spy.calls).toEqual(["play:surprised"]);
     await vi.advanceTimersByTimeAsync(1);
     expect(stage.spy.calls).toEqual(["play:surprised", "stop"]);
@@ -415,7 +415,7 @@ describe("the notification deadline", () => {
 
     expect((emitted[0] as AgentEvent).expiresAt).toBe(now + 10_000);
     expect(stage.reports).toEqual([
-      expect.objectContaining({ kind: "reflex", holdMs: 1_500 }),
+      expect.objectContaining({ kind: "reflex", holdMs: 4_000 }),
     ]);
   });
 });
@@ -482,7 +482,7 @@ describe("the line a notify becomes", () => {
         id: "a",
         affect: "sleepy",
         expressionId: null,
-        holdMs: 1_500,
+        holdMs: 4_000,
       },
     ]);
   });

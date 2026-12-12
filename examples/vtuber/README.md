@@ -814,12 +814,13 @@ The game's view, the board or the High-Low table, sits beside the stage from the
 `ShowEventSource`):
 
 - `notify`: first a reflex, then a line. The adapter calls `body.react()` (priority
-  `reflex`, held 1,500 ms or the time left to the deadline if shorter, expression
+  `reflex`, held 4,000 ms or the time left to the deadline if shorter, expression
   from the affect hint, intensity from the urgency, and the map entry's motion
-  if it has one), then emits an agent event
-  that the Director queues, paces, ignores or drops like any other. The reflex
-  shows even when the Director ignores the event; it never takes the floor and
-  makes no LLM request. With `speak: false` the adapter stops after the reflex
+  if it has one), then emits an agent event that the Director queues, paces,
+  ignores or drops like any other. The reflex holds over the line she is
+  speaking, at the highest claim priority: a live show at 1,500 ms let it fade
+  almost unseen. It shows even when the Director ignores the event; it never
+  takes the floor and makes no LLM request. With `speak: false` the adapter stops after the reflex
   and emits no event, so the game can ask for a reaction without a line.
 - `context`: a silent `brain.submit` with `respond: "silent"` and
   `history: { replaceKey: "game:state" }`. It replaces the previous state in
@@ -1147,8 +1148,10 @@ Charivo's LLM manager, has no tools and writes only the line. Haru's persona
 asks for about one short spoken sentence, a dozen words or so, and for a game
 event a quick line of her own about the move, in the first person, a few words
 up to one short sentence, never praise or a verdict on the move as if someone
-else had made it. The High-Low segment's cue asks her only to announce the game
-and how it is played, with no card talk: the deck's first `state` can already be
+else had made it. She opens each line differently: a live show on 2026-12-08
+had 19 of 28 lines start with "I just", the persona then asking for "what she
+just did", likely copied from her own earlier lines in the history window. The
+High-Low segment's cue asks her only to announce the game and how it is played, with no card talk: the deck's first `state` can already be
 in history when the cue is answered, and an earlier cue that asked how the game was
 going got a card line. The brain's
 `review` then asks `@charivo/avatar`'s classifier for the line's expression and

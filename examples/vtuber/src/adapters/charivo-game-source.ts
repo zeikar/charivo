@@ -58,7 +58,9 @@ export interface CharivoGameSourceOptions {
 
 const GAME_EVENT_SOURCE = "game";
 const STATE_HISTORY_KEY = "game:state";
-const REFLEX_HOLD_MS = 1_500;
+// Long enough to read on her face over the line she is speaking: a live show
+// at 1,500 ms let the reflex fade almost before the face had turned.
+const REFLEX_HOLD_MS = 4_000;
 const URGENCY_INTENSITY: Record<GameUrgency, number> = {
   low: 0.3,
   normal: 0.5,
