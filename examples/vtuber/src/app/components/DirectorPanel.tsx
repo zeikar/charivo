@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
 import type {
   DirectorLogEntry,
@@ -8,12 +8,6 @@ import type {
   ShowEvent,
   ShowPlan,
 } from "../../director";
-import { textOfMessage, type A2ATask } from "../../game/a2a";
-import { DIFFICULTIES, type Difficulty } from "../../game/minesweeper/board";
-import type { GameUrgency } from "../../game/protocol";
-import type { GameActivity, GameLink } from "../hooks/useGameLink";
-import type { GameClientStatus } from "../lib/game-client";
-import { GAME_IDS, GAMES, type GameLock } from "../lib/games";
 import { describeDecision, eventsByLine, type ShowLog } from "../lib/show-log";
 import { describeSegment } from "../lib/show-plan";
 import { FOCUS_RING } from "./focus-ring";
@@ -188,272 +182,6 @@ function Toggle({
   );
 }
 
-const GAME_STATUS_STYLES: Record<
-  GameClientStatus,
-  { label: string; tone: Tone }
-> = {
-  off: { label: "Off", tone: "neutral" },
-  connecting: { label: "Connecting", tone: "info" },
-  connected: { label: "Connected", tone: "good" },
-  disconnected: { label: "Disconnected: retrying", tone: "warn" },
-};
-
-const URGENCY_TONES: Record<GameUrgency, Tone> = {
-  low: "neutral",
-  normal: "info",
-  high: "warn",
-};
-
-const GAME_DIFFICULTIES: ReadonlyArray<{ value: Difficulty; label: string }> = (
-  ["beginner", "intermediate"] as const
-).map((value) => {
-  const { cols, rows, mines } = DIFFICULTIES[value];
-  const name = value[0].toUpperCase() + value.slice(1);
-  return { value, label: `${name} (${cols}x${rows}, ${mines} mines)` };
-});
-
-const GAME_LOCK_REASONS: Record<GameLock, string> = {
-  task: "locked while a task is live",
-  starting: "locked while the show starts",
-  show: "locked while the show is on this game",
-};
-
-function describeTask(task: A2ATask): string {
-  const state = task.status.state.replace("TASK_STATE_", "").toLowerCase();
-  const progress = task.status.message
-    ? textOfMessage(task.status.message)
-    : "";
-  const artifact = (task.artifacts ?? [])
-    .flatMap((item) => item.parts)
-    .map((part) => part.text ?? "")
-    .filter((text) => text !== "")
-    .join(" ");
-  return [`Task ${state}`, progress, artifact && `Result: ${artifact}`]
-    .filter((part) => part !== "")
-    .join(" · ");
-}
-
-function describeGameActivity(activity: GameActivity): EntryView {
-  switch (activity.kind) {
-    case "message": {
-      const { message } = activity;
-      if (message.type === "context") {
-        return {
-          tags: [{ label: "Context", tone: "neutral" }],
-          text: message.text,
-        };
-      }
-      return {
-        tags: [
-          { label: "Notify", tone: "info" },
-          {
-            label: `${message.urgency}, TTL ${message.ttlMs / 1000} s`,
-            tone: URGENCY_TONES[message.urgency],
-          },
-        ],
-        text: `${message.id}: ${message.text}`,
-      };
-    }
-    case "reflex":
-      return {
-        tags: [
-          activity.expressionId === null
-            ? { label: "Reflex unmapped", tone: "warn" }
-            : { label: "Reflex", tone: "good" },
-        ],
-        text: `${activity.id}: ${activity.affect} -> ${
-          activity.expressionId ?? "no expression"
-        }, held ${activity.holdMs} ms`,
-      };
-    case "expired":
-      return {
-        tags: [{ label: "Expired", tone: "warn" }],
-        text: `${activity.id}: arrived ${activity.lateByMs} ms past its TTL`,
-      };
-    case "offline-note":
-      return {
-        tags: [{ label: "Offline note", tone: "warn" }],
-        text: "Replaced the game state in history with an offline note",
-      };
-    case "rejected":
-      return {
-        tags: [{ label: "Rejected", tone: "bad" }],
-        text: `Frame rejected: ${activity.reason}`,
-      };
-    case "error":
-      return {
-        tags: [{ label: "Error", tone: "bad" }],
-        text: activity.message,
-      };
-  }
-}
-
-export function GameSection({
-  game,
-  gameLock,
-  autoplay,
-}: {
-  game: GameLink;
-  gameLock: GameLock | null;
-  autoplay: boolean;
-}) {
-  const lockHintId = useId();
-  const startHintId = useId();
-  // Only High-Low's decks are paced by the fit; a board may still be started
-  // by hand between Minesweeper's automatic ones.
-  const autoStart = autoplay && game.game === "high-low";
-  const startable = game.task.canStart && !autoStart;
-  const status = GAME_STATUS_STYLES[game.status];
-  const { task } = game;
-  const picked = GAMES[game.game];
-
-  return (
-    <div className="space-y-3 border-t border-white/10 pt-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Label>Game</Label>
-        <span
-          role="status"
-          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${TONES[status.tone]}`}
-        >
-          {status.label}
-        </span>
-        {task.agentName !== null && (
-          <span className="min-w-0 break-words text-slate-300">
-            {task.agentName}
-          </span>
-        )}
-        <div className="ml-auto">
-          <Toggle
-            label="Live game"
-            checked={game.enabled}
-            onChange={game.setEnabled}
-          />
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Game"
-          value={game.game}
-          disabled={gameLock !== null}
-          aria-describedby={gameLock !== null ? lockHintId : undefined}
-          onChange={(event) => {
-            const next = GAME_IDS.find((id) => id === event.target.value);
-            if (next) game.setGame(next);
-          }}
-          className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${DARK_FOCUS_RING}`}
-        >
-          {GAME_IDS.map((id) => (
-            <option key={id} value={id}>
-              {GAMES[id].label}
-            </option>
-          ))}
-        </select>
-        {gameLock !== null && (
-          <span id={lockHintId} className="text-slate-500">
-            {GAME_LOCK_REASONS[gameLock]}
-          </span>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        {game.game === "minesweeper" && (
-          <select
-            aria-label="Difficulty"
-            value={game.settings.minesweeper.difficulty}
-            onChange={(event) => {
-              const picked = GAME_DIFFICULTIES.find(
-                (item) => item.value === event.target.value,
-              );
-              if (picked) {
-                game.setSettings("minesweeper", { difficulty: picked.value });
-              }
-            }}
-            className={`cursor-pointer rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-100 ring-1 ring-white/10 ${DARK_FOCUS_RING}`}
-          >
-            {GAME_DIFFICULTIES.map(({ value, label }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        )}
-        <button
-          type="button"
-          aria-disabled={!startable}
-          aria-describedby={autoStart ? startHintId : undefined}
-          onClick={() => {
-            if (startable) game.start();
-          }}
-          className={`cursor-pointer rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:from-blue-600 hover:to-blue-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
-        >
-          Start {picked.taskNoun}
-        </button>
-        {autoStart && (
-          <span id={startHintId} className="text-slate-500">
-            starts automatically while the show is on its game
-          </span>
-        )}
-        <button
-          type="button"
-          aria-disabled={!task.canCancel}
-          onClick={() => {
-            if (task.canCancel) game.cancelTask();
-          }}
-          className={`cursor-pointer rounded-full bg-red-500 px-3 py-1 text-xs font-medium text-white shadow-sm transition-all hover:bg-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${DARK_FOCUS_RING}`}
-        >
-          Cancel
-        </button>
-      </div>
-
-      <div>
-        <p className="break-words text-slate-200">
-          {task.task ? describeTask(task.task) : "No task"}
-        </p>
-        {/* Always mounted, so a new notice is announced; empty, it takes no space. */}
-        <p role="status" className="break-words text-amber-300">
-          {task.notice}
-        </p>
-      </div>
-
-      <div className="min-w-0 space-y-1.5">
-        <Label>Recent game events, newest first</Label>
-        {game.activity.length === 0 ? (
-          <p className="text-slate-500">Nothing yet</p>
-        ) : (
-          <ol
-            aria-label="Recent game events"
-            tabIndex={0}
-            className={`max-h-48 space-y-1.5 overflow-y-auto rounded pr-1 ${DARK_FOCUS_RING}`}
-          >
-            {game.activity.map(({ seq, at, activity }) => {
-              const view = describeGameActivity(activity);
-              return (
-                <li key={seq} className="flex gap-2">
-                  <time className="shrink-0 tabular-nums text-slate-500">
-                    {new Date(at).toLocaleTimeString()}
-                  </time>
-                  <div className="min-w-0 break-words text-slate-200">
-                    {view.tags.map((tag) => (
-                      <span
-                        key={tag.label}
-                        className={`mr-1.5 inline-block rounded-full px-1.5 py-px text-[10px] font-medium ${TONES[tag.tone]}`}
-                      >
-                        {tag.label}
-                      </span>
-                    ))}
-                    {view.text}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </div>
-    </div>
-  );
-}
-
 type DirectorPanelProps = {
   snapshot: DirectorSnapshot | null;
   log: ShowLog;
@@ -462,11 +190,6 @@ type DirectorPanelProps = {
   scriptedGameEvents: boolean;
   onScriptedViewersChange(enabled: boolean): void;
   onScriptedGameEventsChange(enabled: boolean): void;
-  game: GameLink;
-  /** Why the Game select is locked; null when it is not. */
-  gameLock: GameLock | null;
-  /** The show's autoplay runs the game; High-Low's Start is off then. */
-  autoplay: boolean;
 };
 
 export function DirectorPanel({
@@ -477,11 +200,7 @@ export function DirectorPanel({
   scriptedGameEvents,
   onScriptedViewersChange,
   onScriptedGameEventsChange,
-  game,
-  gameLock,
-  autoplay,
 }: DirectorPanelProps) {
-  const pausedHintId = useId();
   const events = useMemo(() => eventsByLine(log), [log]);
   const status = snapshot ? STATUS_STYLES[snapshot.status] : null;
   const counters = snapshot?.counters;
@@ -608,29 +327,17 @@ export function DirectorPanel({
           ))}
         </dl>
 
-        <GameSection game={game} gameLock={gameLock} autoplay={autoplay} />
-
         <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3">
           <Toggle
             label="Scripted viewers"
             checked={scriptedViewers}
             onChange={onScriptedViewersChange}
           />
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <Toggle
-              label="Scripted game events"
-              checked={scriptedGameEvents}
-              onChange={onScriptedGameEventsChange}
-              describedBy={
-                game.status === "connected" ? pausedHintId : undefined
-              }
-            />
-            {game.status === "connected" && (
-              <span id={pausedHintId} className="text-slate-500">
-                paused while the game is connected
-              </span>
-            )}
-          </div>
+          <Toggle
+            label="Scripted game events"
+            checked={scriptedGameEvents}
+            onChange={onScriptedGameEventsChange}
+          />
         </div>
       </div>
     </section>

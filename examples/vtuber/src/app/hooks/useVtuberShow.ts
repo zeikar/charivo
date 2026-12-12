@@ -24,7 +24,6 @@ import {
   createCharivoCascadePort,
   type CharivoCascadePort,
 } from "../../adapters/charivo-cascade-port";
-import { createCharivoGameSource } from "../../adapters/charivo-game-source";
 import {
   createDirector,
   createPushSource,
@@ -41,11 +40,9 @@ import {
 } from "../lib/character";
 import { FAKE_GAME_EVENT_SCRIPT } from "../lib/fake-game-events";
 import { FAKE_VIEWER_SCRIPT } from "../lib/fake-viewers";
-import { createLineHints, type LineHints } from "../lib/line-hints";
-import { createLineReaction, reactionForHint } from "../lib/line-reaction";
+import { createLineReaction } from "../lib/line-reaction";
 import { createReplyReview } from "../lib/reply-review";
 import { createScriptedSource } from "../lib/scripted-source";
-import { GAMES, type ShowLifecycle } from "../lib/games";
 import { DEFAULT_SHOW_PLAN, SHOW_DIRECTOR_CONFIG } from "../lib/show-plan";
 import { loadTTSPlayer } from "../lib/tts-player";
 import {
@@ -54,10 +51,9 @@ import {
   latestSegmentStart,
   type ShowLog,
 } from "../lib/show-log";
-import type { GameBridge } from "./useGameLink";
 
-// Defined beside the game lock, which reads it; re-exported for the components.
-export type { ShowLifecycle } from "../lib/games";
+/** Where the show is in its run. */
+export type ShowLifecycle = "idle" | "starting" | "running" | "stopping";
 
 export type CharacterStatus = "speaking" | "thinking" | "idle" | "failed";
 
@@ -67,7 +63,6 @@ interface Session {
   body: Charivo;
   tts: BuiltInTTSManager;
   port: CharivoCascadePort;
-  hints: LineHints;
 }
 
 export interface VtuberShow {
@@ -81,7 +76,7 @@ export interface VtuberShow {
    * entry; null before the show's first segment.
    */
   segmentStartedAt: number | null;
-  /** The plan the latest Start chose: a game's plan when the live game was connected. */
+  /** The plan every show runs. */
   plan: ShowPlan;
   /** The current show's log; emptied when a new show starts. */
   log: ShowLog;
@@ -106,11 +101,8 @@ export interface VtuberShow {
 
 export function useVtuberShow({
   canvasContainerRef,
-  game,
 }: {
   canvasContainerRef: RefObject<HTMLDivElement | null>;
-  /** Must be the same object across renders, as useGameLink's bridge is. */
-  game: GameBridge;
 }): VtuberShow {
   const [portReady, setPortReady] = useState(false);
   const [lifecycle, setLifecycleState] = useState<ShowLifecycle>("idle");
@@ -118,7 +110,6 @@ export function useVtuberShow({
   const [snapshot, setSnapshot] = useState<DirectorSnapshot | null>(null);
   // Not read from `log`: the cap can drop the segment entry mid-segment.
   const [segmentStartedAt, setSegmentStartedAt] = useState<number | null>(null);
-  const [plan, setPlan] = useState<ShowPlan>(DEFAULT_SHOW_PLAN);
   const [log, setLog] = useState<ShowLog>(EMPTY_SHOW_LOG);
   const [scriptedViewers, setScriptedViewersState] = useState(true);
   const [scriptedGameEvents, setScriptedGameEventsState] = useState(true);
@@ -244,7 +235,6 @@ export function useVtuberShow({
           createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
           { maxHistoryTurns: SHOW_MAX_HISTORY_TURNS, directionRole: "user" },
         );
-        const lineHints = createLineHints();
         const classify = createLineReaction(
           createLLMAvatarClassifier(
             createRemoteLLMClient({ apiEndpoint: "/api/chat" }),
@@ -255,14 +245,10 @@ export function useVtuberShow({
           },
         );
         // Withholds a reply that repeats a cue, and gives any other its face,
-        // motion and voice style before it is spoken: a game event's from the
-        // game's own hint, anything else's from a request of its own.
+        // motion and voice style before it is spoken, from a request of its
+        // own.
         const brain = createCascadeBrain(llm, {
-          review: createReplyReview((text) => {
-            const hint = lineHints.current();
-            const fromHint = hint && reactionForHint(hint, HARU_AFFECT_MAP);
-            return fromHint ? Promise.resolve(fromHint) : classify(text);
-          }),
+          review: createReplyReview(classify),
         });
 
         const ttsPlayer = await ttsPlayerReady;
@@ -283,14 +269,7 @@ export function useVtuberShow({
         });
         instance.setAffectMap(HARU_AFFECT_MAP);
         charivo = instance;
-        const cascadePort = createCharivoCascadePort(brain);
-        port = {
-          ...cascadePort,
-          speak(input) {
-            lineHints.start(input);
-            return cascadePort.speak(input);
-          },
-        };
+        port = createCharivoCascadePort(brain);
 
         instance.on("tts:audio:start", () => {
           if (!disposed) setAudioActive(true);
@@ -321,7 +300,6 @@ export function useVtuberShow({
           body: instance,
           tts,
           port,
-          hints: lineHints,
         };
         setNeedsReload(false);
         setError(null);
@@ -377,8 +355,6 @@ export function useVtuberShow({
     }
     setLifecycle("starting");
     setError(null);
-    // The pick as Start is pressed; the select stays locked from here.
-    const pick = game.picked();
 
     try {
       await session.tts.prepareAudio();
@@ -400,16 +376,9 @@ export function useVtuberShow({
     // Fresh sources per show: the scripts replay from this Start.
     const chatSource = createPushSource();
     chatSourceRef.current = chatSource;
-    // Chosen once per show: a game that connects or drops later does not
-    // change the running plan. A frame still in play decides the game over
-    // the pick, and becomes the pick.
-    const showPlan = game.isConnected()
-      ? GAMES[game.adopt(pick)].plan
-      : DEFAULT_SHOW_PLAN;
-    setPlan(showPlan);
     const director = createDirector({
       port: session.port,
-      plan: showPlan,
+      plan: DEFAULT_SHOW_PLAN,
       config: SHOW_DIRECTOR_CONFIG,
       sources: [
         chatSource,
@@ -417,30 +386,14 @@ export function useVtuberShow({
           FAKE_VIEWER_SCRIPT,
           () => scriptedViewersRef.current,
         ),
-        // The offline fallback: paused while the live game is connected, and
-        // never run under a game plan, whose segment it would contradict.
         createScriptedSource(
           FAKE_GAME_EVENT_SCRIPT,
-          () =>
-            scriptedGameEventsRef.current &&
-            !game.isConnected() &&
-            showPlan === DEFAULT_SHOW_PLAN,
+          () => scriptedGameEventsRef.current,
         ),
-        createCharivoGameSource({
-          feed: game,
-          brain: session.brain,
-          body: session.body,
-          report: game.report,
-          onHint: session.hints.remember,
-          onEvent: game.lines.track,
-        }),
       ],
     });
     directorRef.current = director;
     unsubscribeRef.current = director.subscribe((next, entries) => {
-      // Before the session guard: the game is told even of a show whose
-      // session was replaced.
-      game.lines.onDirector(next, entries);
       if (sessionRef.current !== session) return;
       setSnapshot(next);
       setSegmentStartedAt((current) => latestSegmentStart(entries, current));
@@ -459,7 +412,7 @@ export function useVtuberShow({
     // the listener above rather than left marked running.
     setLifecycle("running");
     director.start();
-  }, [checkUsable, game, releaseDirector, setLifecycle]);
+  }, [checkUsable, releaseDirector, setLifecycle]);
 
   const stopShow = useCallback(async () => {
     const director = directorRef.current;
@@ -508,7 +461,7 @@ export function useVtuberShow({
     needsReload,
     snapshot,
     segmentStartedAt,
-    plan,
+    plan: DEFAULT_SHOW_PLAN,
     log,
     status,
     caption,

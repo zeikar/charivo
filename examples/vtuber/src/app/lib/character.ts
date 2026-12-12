@@ -1,6 +1,4 @@
 import type { AffectMap, Character } from "@charivo/core";
-import type { HighLowStyle } from "../../game/high-low/style";
-import type { PlayStyle } from "../../game/play-style";
 
 export const HARU_CHARACTER: Character = {
   id: "Haru",
@@ -18,38 +16,6 @@ export const HARU_CHARACTER: Character = {
   },
 };
 
-// How Haru plays a board: the show sends it with each start. She plays
-// by feel, so she tolerates a small risk, pauses before a guess, flags what she
-// has proven, and opens in the middle where cascades are likely. She reads one
-// number at a time and often misses a safe cell, so she guesses on most
-// intermediate boards; the README's Game Brain section has the measured rates
-// per skill. The digest is for the LLM player's prompt and says the same.
-export const HARU_PLAY_STYLE: PlayStyle = {
-  digest:
-    "Haru plays by feel and talks it out: she reads only the numbers right beside a cell, and when it is close she goes with the cell that feels safer.",
-  riskMargin: 0.05,
-  hesitationMs: 2500,
-  flagMines: true,
-  opening: "center",
-  skill: "novice",
-};
-
-// How Haru plays a High-Low deck: the show sends it with each start. A call
-// counts as close when the two sides' chances are within ten points of each
-// other, and from 300 points an unsure call puts a big pot at stake, which she
-// banks; the README's Game Brain section has the measured rates. She talks
-// about every third routine card, so the cards between turn in silence; the
-// decisive moments and every bust always get a line. The digest is for the
-// LLM player's prompt and says the same about how she plays.
-export const HARU_HIGH_LOW_STYLE: HighLowStyle = {
-  digest:
-    "Haru plays by feel: she calls the side that feels likelier, and once the pot gets big and the next card is anyone's guess, it gets scary and she banks it.",
-  hesitationMs: 2500,
-  closeMargin: 0.1,
-  bigPot: 300,
-  talkEvery: 3,
-};
-
 // Haru wears Twin, the Iki web demo's twin-tails model (a bust, drawn and
 // rigged with Iki: https://github.com/zeikar/iki). The file is examples/web's
 // copy, linked from public/iki, so an Iki refresh updates both apps. Its
@@ -61,11 +27,11 @@ export const HARU_MODEL_PATH = "/iki/hero.iki";
 // box inside the canvas, so this holds in any box at least as wide as tall.
 export const HARU_GAZE_ORIGIN = { x: 0.5, y: 0.431 };
 
-// The game sends a semantic label and this maps it to the model's faces, by the
-// descriptions in the .iki file, so the game never names an expression id. A label missing
-// here resolves to nothing: the line is still queued, with no reflex.
-// The big moments carry a motion too, played once with the reflex: a won
-// board bounces, a boom droops.
+// A semantic label maps to the model's faces, by the descriptions in the .iki
+// file, so nothing upstream names an expression id. A label missing here
+// resolves to nothing: the line is still queued, with no reflex.
+// The big moments carry a motion too, played once with the reflex: a big
+// laugh bounces, sadness droops.
 export const HARU_AFFECT_MAP: AffectMap = {
   happy: [
     { expressionId: "smile" },
