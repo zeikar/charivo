@@ -42,11 +42,11 @@ served using any static contents hosting service.
 `src/pages/playground.tsx` (served at `/playground/`) drives an Iki character
 with no API key or LLM. Twin's and Mint's `.iki` models are the web demo's own
 copies in `examples/web/public/iki`, served from the site root through
-`staticDirectories` rather than copied here. Stella is playground-only:
+`staticDirectories` rather than copied here. Stella is not in the web demo:
 `static/stella.iki` is an original character whose picture was drawn by an
 image model for this page, then cut and rigged with
-[Iki](https://github.com/zeikar/iki)'s illustration import; her file is not in
-the Iki repository.
+[Iki](https://github.com/zeikar/iki)'s illustration import. The Iki
+playground has its own copy of her, not kept in step with this one.
 
 Its voice lines are `static/voice/*.m4a` (AAC, mono), AI-generated: Twin's
 hello, laugh and sad lines with Gemini TTS `gemini-3.8-flash-tts`, Twin's and

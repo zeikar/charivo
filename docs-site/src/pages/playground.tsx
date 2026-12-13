@@ -15,7 +15,13 @@ export default function PlaygroundPage(): ReactNode {
     >
       <main className="container margin-vert--lg">
         <Heading as="h1">Playground</Heading>
-        <p>Drive a Charivo character in your browser — no API key, no LLM.</p>
+        <p>
+          Drive a Charivo character in your browser — no API key, no LLM.
+          <br />
+          Stella, Twin and Mint are made with{" "}
+          <a href="https://zeikar.dev/iki/">Iki</a>, an open-source Live2D
+          alternative.
+        </p>
         <BrowserOnly fallback={<p>Loading the playground…</p>}>
           {() => <Playground />}
         </BrowserOnly>
