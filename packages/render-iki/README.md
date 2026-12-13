@@ -10,6 +10,10 @@ In most apps you use it together with `@charivo/render`, the same way as
 character: [Twin](https://charivo.vercel.app/?character=twin) (a bust) or
 [Mint](https://charivo.vercel.app/?character=mint) (a full body).
 
+The adapter stays thin: when it needs something `@ikijs/engine` doesn't offer,
+the feature is added to Iki and released, then adopted here, rather than worked
+around in the adapter.
+
 ## Install
 
 ```bash
@@ -167,6 +171,10 @@ place of the points the idle picks for itself: the eyes go there on stiff
 springs and the head turns and nods after them, 10° per unit of gaze, on top of
 the idle's drift. A gaze at the edge of the range turns the head about a third
 of its ±30°; the eyes carry the rest.
+
+The adapter adds no head blend of its own to turn the head further: stacking
+host head angles on the idle's drift and the gaze follow is what the engine
+changelog warns against, and the 10° per unit is the engine's.
 
 - A one-shot clip replaces the head axes it animates for as long as it runs,
   the gaze follow on them with it: a `Nod` (pitch only) plays at its own keys

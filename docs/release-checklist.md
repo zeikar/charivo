@@ -69,6 +69,24 @@ Run this from the repository root before publishing public packages.
 - Confirm the target version does not already exist on npm.
 - Confirm the release PR was merged, not just opened.
 - Confirm `pnpm verify` and `pnpm pack:check` were green before retrying.
+- A `404 Not Found - PUT .../@charivo%2f<pkg>` for every package means auth, not a
+  registry outage: npm answers an unauthenticated scoped publish with 404. Check
+  the trust configuration and token above. `main` already has the bumped
+  versions, so once auth is fixed run `gh run rerun <run id> --failed`; no new PR
+  is needed.
+- `gh secret set NPM_TOKEN` from a non-interactive shell without `--body` stores
+  an empty value; set it from a real terminal.
+- On the bot's `changeset-release/main` PR, `CI` and `Test deployment` can sit at
+  `action_required` until someone with write access approves the run, and
+  `gh pr checks` does not list them. Check
+  `gh run list --branch changeset-release/main` and approve
+  (`gh api -X POST repos/zeikar/charivo/actions/runs/<id>/approve`) before merging.
+
+## After Publishing
+
+- The registry can 404 for a few minutes after a successful publish (the `.tgz`
+  can stay 404 for about 4-5 minutes after the packument is correct). Poll the
+  tarball URL before a post-release install check.
 
 ## Live2D
 
