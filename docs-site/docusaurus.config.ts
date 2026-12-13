@@ -4,7 +4,7 @@ import type * as Preset from "@docusaurus/preset-classic";
 
 const config: Config = {
   title: "Charivo",
-  tagline: "Build Live2D AI characters that talk, react, and look at you",
+  tagline: "Give your AI a face and a voice",
   favicon: "img/favicon.ico",
 
   // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future

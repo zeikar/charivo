@@ -1,4 +1,10 @@
+<div align="center">
+
 # Charivo
+
+<h3>Give your AI a face and a voice.</h3>
+
+<sub>A TypeScript framework for AI VTubers and AI companions, with Live2D or Iki avatars</sub>
 
 [![CI](https://github.com/zeikar/charivo/actions/workflows/ci.yml/badge.svg)](https://github.com/zeikar/charivo/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@charivo/core.svg)](https://www.npmjs.com/package/@charivo/core)
@@ -6,27 +12,30 @@
 [![license: MIT](https://img.shields.io/npm/l/@charivo/core.svg)](./LICENSE)
 [![Built with HyperClaude](https://img.shields.io/badge/Built%20with-HyperClaude-D97757?logo=anthropic&logoColor=white)](http://zeikar.dev/hyperclaude/)
 
-Build Live2D AI characters that talk, react, and look at you.
+**[▶ Playground](https://zeikar.dev/charivo/playground/)** · **[Web demo](https://charivo.vercel.app/)** · **[Companion demo](https://charivo-companion.vercel.app/)** · **[Documentation](https://zeikar.dev/charivo/)**
+
+</div>
+
+<!-- demo.gif is recorded by `pnpm demo:gif`. Re-record rather than hand-edit. -->
+<table align="center">
+  <tr>
+    <th>Playground: drive a character, no LLM</th>
+    <th>Web demo: chat and voice with an LLM</th>
+  </tr>
+  <tr>
+    <td><a href="https://zeikar.dev/charivo/playground/"><img src="./docs/images/playground-stella.gif" height="240" alt="Stella in the Playground: her eyes follow the cursor, then she speaks a recorded line with a smile and laughs through another, with lip sync" /></a></td>
+    <td><a href="https://charivo.vercel.app/"><img src="./docs/images/demo.gif" height="240" alt="A message typed into the web demo, the model calling avatar tools, and the character replying with lip sync" /></a></td>
+  </tr>
+</table>
+
+<p align="center"><sub>All the demos run in your browser, with no API key to enter. In the Playground, Stella plays recorded lines. In the web demo, Haru answers live, and the AI picks the expressions and motions. The Companion demo is a voice call with a character who remembers your name.</sub></p>
 
 Charivo is a modular TypeScript framework for voice, expression, motion, gaze,
 and real-time conversation. It separates orchestration, stateful managers,
 browser-side clients, and server-side providers so you can swap pieces without
-rewriting the whole stack.
-
-<!-- Recorded by `pnpm demo:gif`. Re-record rather than hand-edit. -->
-![A message typed into the demo, the model calling setExpression, and the character replying with lip sync](./docs/images/demo.gif)
-
-## Live demos
-
-- Playground (an Iki character in your browser, no API key or LLM) — https://zeikar.dev/charivo/playground/
-- Live2D web app — https://charivo.vercel.app/
-- Companion (Realtime voice + cross-session memory) — https://charivo-companion.vercel.app/
-
-<a href="https://zeikar.dev/charivo/playground/"><img src="./docs/images/playground-stella.gif" width="400" alt="Stella in the Playground: her eyes follow the cursor, then she speaks a recorded line with a smile and laughs through another, with lip sync" /></a>
-
-## Documentation
-
-- [https://zeikar.dev/charivo/](https://zeikar.dev/charivo/)
+rewriting the whole stack. Characters are drawn with Live2D, or with
+[Iki](https://github.com/zeikar/iki), an open-source alternative that Stella is
+made with.
 
 ## Built with Charivo
 

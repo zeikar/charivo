@@ -1,15 +1,18 @@
 ---
-title: Guide Index
+title: AI VTuber and Live2D character framework for TypeScript
+sidebar_label: Guide Index
+description: "Give your AI a face and a voice: a TypeScript framework for AI VTubers and AI companions, with Live2D or Iki avatars, LLM chat, TTS, STT, lip-sync and realtime voice."
 slug: /
 sidebar_position: 1
 ---
 
 # Guide Index
 
-Build Live2D AI characters that talk, react, and look at you.
+Give your AI a face and a voice.
 
-Charivo is a modular TypeScript framework for voice, expression, motion, gaze,
-and real-time conversation — split into focused packages.
+Charivo is a modular TypeScript framework for AI VTubers and AI companions with
+Live2D or [Iki](https://github.com/zeikar/iki) avatars: voice, expression,
+motion, gaze, and real-time conversation, split into focused packages.
 
 These guides are for integrators building an app on top of Charivo. Use them
 to choose the right packages, understand the layering, and get to a working
