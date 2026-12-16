@@ -89,6 +89,10 @@ const config: Config = {
         },
       ],
     },
+    footer: {
+      copyright:
+        'Made by <a href="https://zeikar.dev/">Singular Gadget Lab</a>',
+    },
     prism: {
       theme: prismThemes.github,
       darkTheme: prismThemes.dracula,
