@@ -61,7 +61,10 @@ describe("OpenAILLMClient", () => {
     const response = await client.call(messages);
 
     expect(response).toBe("assistant message");
-    expect(providerMocks.generateResponse).toHaveBeenCalledWith(messages);
+    expect(providerMocks.generateResponse).toHaveBeenCalledWith(
+      messages,
+      undefined,
+    );
   });
 
   it("delegates tool calls to the provider", async () => {
@@ -88,6 +91,31 @@ describe("OpenAILLMClient", () => {
     expect(providerMocks.generateResponseWithTools).toHaveBeenCalledWith(
       messages,
       tools,
+      undefined,
+    );
+  });
+});
+
+describe("createOpenAILLMClient: cancellation", () => {
+  it("passes the caller's signal through to the provider", async () => {
+    providerMocks.generateResponseWithTools.mockResolvedValueOnce({
+      content: "",
+    });
+    const client = createOpenAILLMClient({ apiKey: "key" });
+    const messages: LLMMessage[] = [{ role: "user", content: "hello" }];
+    const options = { signal: new AbortController().signal };
+
+    await client.call(messages, options);
+    await client.callWithTools!(messages, [], options);
+
+    expect(providerMocks.generateResponse).toHaveBeenLastCalledWith(
+      messages,
+      options,
+    );
+    expect(providerMocks.generateResponseWithTools).toHaveBeenLastCalledWith(
+      messages,
+      [],
+      options,
     );
   });
 });

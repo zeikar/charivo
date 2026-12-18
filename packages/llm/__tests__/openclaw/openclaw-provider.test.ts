@@ -27,7 +27,10 @@ const openaiMocks = vi.hoisted(() => {
   };
 
   const createCompletion = vi.fn(
-    async (_payload: ChatPayload): Promise<ChatCompletionLike> => ({
+    async (
+      _payload: ChatPayload,
+      _options?: { signal?: AbortSignal },
+    ): Promise<ChatCompletionLike> => ({
       choices: [
         {
           message: { content: "openclaw response" },
@@ -488,4 +491,37 @@ describe("OpenClawLLMProvider.generateResponseWithTools", () => {
       ),
     ).rejects.toThrow(CharivoProviderError);
   });
+});
+
+describe("OpenClawLLMProvider cancellation", () => {
+  it.each(["generateResponse", "generateResponseWithTools"] as const)(
+    "%s aborts the request and rejects with the reason when the caller's signal aborts",
+    async (method) => {
+      openaiMocks.createCompletion.mockImplementationOnce(
+        (_payload, options) =>
+          new Promise((_, reject) => {
+            options?.signal?.addEventListener("abort", () =>
+              reject(new Error("Request was aborted.")),
+            );
+          }),
+      );
+      const provider = new OpenClawLLMProvider({ token: "token" });
+      const caller = new AbortController();
+      const reason = new Error("interrupted");
+
+      const messages: LLMMessage[] = [{ role: "user", content: "hi" }];
+      const request =
+        method === "generateResponse"
+          ? provider.generateResponse(messages, { signal: caller.signal })
+          : provider.generateResponseWithTools(messages, [], {
+              signal: caller.signal,
+            });
+      caller.abort(reason);
+
+      await expect(request).rejects.toBe(reason);
+      expect(
+        openaiMocks.createCompletion.mock.calls[0]![1]?.signal?.aborted,
+      ).toBe(true);
+    },
+  );
 });

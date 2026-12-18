@@ -311,7 +311,9 @@ shown during generation, only with the speech.
   `OpenAILLMProvider`, `type OpenAILLMConfig`, `type OpenAIReasoningEffort`.
   The default model is `gpt-5.6-luna`, sent with `reasoning_effort: "none"`;
   set `reasoningEffort` for other gpt-5 family models. `onUsage` reports each
-  request's token usage (see below)
+  request's token usage (see below). `baseURL` points it at another
+  OpenAI-compatible server, such as a local model, and `timeoutMs` (default
+  30 s) bounds each request
 - `@charivo/llm/openclaw`: `createOpenClawLLMClient(config)` (browser client,
   dev/testing only) and, for server-side use, `createOpenClawLLMProvider(config)`,
   `OpenClawLLMProvider`, `type OpenClawLLMConfig`. `sessionKey` exists only on

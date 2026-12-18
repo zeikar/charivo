@@ -1,4 +1,5 @@
 import type {
+  LLMCallOptions,
   LLMClient,
   LLMMessage,
   LLMToolResponse,
@@ -48,15 +49,19 @@ class OpenClawLLMClient implements LLMClient {
     });
   }
 
-  async call(messages: LLMMessage[]): Promise<string> {
-    return this.provider.generateResponse(messages);
+  async call(
+    messages: LLMMessage[],
+    options?: LLMCallOptions,
+  ): Promise<string> {
+    return this.provider.generateResponse(messages, options);
   }
 
   async callWithTools(
     messages: LLMMessage[],
     tools: ToolDefinition[],
+    options?: LLMCallOptions,
   ): Promise<LLMToolResponse> {
-    return this.provider.generateResponseWithTools(messages, tools);
+    return this.provider.generateResponseWithTools(messages, tools, options);
   }
 }
 

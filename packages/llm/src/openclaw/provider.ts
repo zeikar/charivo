@@ -3,6 +3,7 @@ import {
   CharivoStateError,
   LLMProvider,
   toCharivoError,
+  type LLMCallOptions,
   type LLMMessage,
   type LLMToolResponse,
   type ToolDefinition,
@@ -54,8 +55,8 @@ export interface OpenClawLLMConfig {
  * Deliberately has no request timeout, unlike the OpenAI and Gemini providers.
  * The gateway fronts an agent harness whose runs legitimately take minutes, so
  * any cap short enough to be useful against a hang would also cut off ordinary
- * work. Neither method takes an `AbortSignal`, so a caller can stop waiting on
- * the promise but cannot cancel the run behind it.
+ * work. A caller cancels through `options.signal`, which aborts the request;
+ * whether the gateway then stops the agent's run is up to the gateway.
  */
 export class OpenClawLLMProvider implements LLMProvider {
   private openai: OpenAI;
@@ -86,18 +87,25 @@ export class OpenClawLLMProvider implements LLMProvider {
     this.sessionKey = config.sessionKey;
   }
 
-  async generateResponse(messages: LLMMessage[]): Promise<string> {
+  async generateResponse(
+    messages: LLMMessage[],
+    options?: LLMCallOptions,
+  ): Promise<string> {
     try {
-      const completion = await this.openai.chat.completions.create({
-        model: this.model,
-        messages: toOpenAIChatMessages(this.selectMessages(messages)),
-        temperature: this.temperature,
-        max_tokens: this.maxTokens,
-        ...(this.sessionKey ? { user: this.sessionKey } : {}),
-      });
+      const completion = await this.openai.chat.completions.create(
+        {
+          model: this.model,
+          messages: toOpenAIChatMessages(this.selectMessages(messages)),
+          temperature: this.temperature,
+          max_tokens: this.maxTokens,
+          ...(this.sessionKey ? { user: this.sessionKey } : {}),
+        },
+        { signal: options?.signal },
+      );
 
       return completion.choices[0]?.message?.content || "";
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "OpenClaw LLM request failed");
     }
   }
@@ -105,21 +113,26 @@ export class OpenClawLLMProvider implements LLMProvider {
   async generateResponseWithTools(
     messages: LLMMessage[],
     tools: ToolDefinition[],
+    options?: LLMCallOptions,
   ): Promise<LLMToolResponse> {
     try {
       const openAITools = toOpenAITools(tools);
 
-      const completion = await this.openai.chat.completions.create({
-        model: this.model,
-        messages: toOpenAIChatMessages(this.selectMessages(messages)),
-        temperature: this.temperature,
-        max_tokens: this.maxTokens,
-        ...(this.sessionKey ? { user: this.sessionKey } : {}),
-        ...(openAITools ? { tools: openAITools } : {}),
-      });
+      const completion = await this.openai.chat.completions.create(
+        {
+          model: this.model,
+          messages: toOpenAIChatMessages(this.selectMessages(messages)),
+          temperature: this.temperature,
+          max_tokens: this.maxTokens,
+          ...(this.sessionKey ? { user: this.sessionKey } : {}),
+          ...(openAITools ? { tools: openAITools } : {}),
+        },
+        { signal: options?.signal },
+      );
 
       return toLLMToolResponse(completion.choices[0]?.message);
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "OpenClaw LLM request failed");
     }
   }

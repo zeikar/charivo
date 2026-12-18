@@ -627,17 +627,28 @@ export interface LLMUsage {
 
 // LLM provider (generates LLM responses server-side)
 export interface LLMProvider {
-  generateResponse(messages: LLMMessage[]): Promise<string>;
+  /**
+   * `options.signal` cancels the request: a route can pass its own request's
+   * signal, so a browser that aborts (an interrupted turn) stops the model's
+   * work too. The call then rejects with the signal's reason.
+   */
+  generateResponse(
+    messages: LLMMessage[],
+    options?: LLMCallOptions,
+  ): Promise<string>;
   /** Tool-calling variant; providers that support function calling implement this alongside generateResponse. */
   generateResponseWithTools?(
     messages: LLMMessage[],
     tools: ToolDefinition[],
+    options?: LLMCallOptions,
   ): Promise<LLMToolResponse>;
 }
 
 /**
- * Transport-level cancellation for a single `LLMClient` call. Implementations
- * that do not support cancellation may ignore the field.
+ * Transport-level cancellation for a single `LLMClient` call or `LLMProvider`
+ * request. Implementations that do not support cancellation may ignore the
+ * field; the `@charivo/llm` clients and providers honor it, rejecting with the
+ * signal's reason.
  */
 export interface LLMCallOptions {
   signal?: AbortSignal;

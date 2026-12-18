@@ -1,3 +1,4 @@
+import { checkTimeoutMs } from "../request-timeout";
 import {
   CharivoProviderError,
   DEFAULT_FETCH_TIMEOUT_MS,
@@ -13,6 +14,12 @@ import {
 
 export interface RemoteLLMConfig {
   apiEndpoint?: string;
+  /**
+   * How long one request may take, in ms, before it is aborted with
+   * `CharivoTimeoutError`. Defaults to 30 s. Raise it with the server's own
+   * timeout when the route runs a slow (e.g. local) model.
+   */
+  timeoutMs?: number;
 }
 
 /** Server reply as received; each field is validated where it is read. */
@@ -28,9 +35,14 @@ interface RemoteLLMResponseBody {
  */
 class RemoteLLMClient implements LLMClient {
   private apiEndpoint: string;
+  private timeoutMs: number;
 
   constructor(config: RemoteLLMConfig = {}) {
     this.apiEndpoint = config.apiEndpoint || "/api/chat";
+    this.timeoutMs = checkTimeoutMs(
+      config.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
+      "Remote LLM client",
+    );
   }
 
   async call(
@@ -39,6 +51,7 @@ class RemoteLLMClient implements LLMClient {
   ): Promise<string> {
     const data = await postChatRequest(
       this.apiEndpoint,
+      this.timeoutMs,
       { messages },
       options?.signal,
     );
@@ -63,6 +76,7 @@ class RemoteLLMClient implements LLMClient {
   ): Promise<LLMToolResponse> {
     const data = await postChatRequest(
       this.apiEndpoint,
+      this.timeoutMs,
       { messages, tools },
       options?.signal,
     );
@@ -101,6 +115,7 @@ export function createRemoteLLMClient(config?: RemoteLLMConfig): LLMClient {
 
 async function postChatRequest(
   apiEndpoint: string,
+  timeoutMs: number,
   body: unknown,
   signal?: AbortSignal,
 ): Promise<RemoteLLMResponseBody> {
@@ -114,8 +129,9 @@ async function postChatRequest(
       body: JSON.stringify(body),
     },
     {
-      timeoutMessage: `LLM request timed out after ${DEFAULT_FETCH_TIMEOUT_MS}ms`,
+      timeoutMessage: `LLM request timed out after ${timeoutMs}ms`,
       failureMessage: "LLM request failed",
+      timeoutMs,
       signal,
     },
     // Consume the body while cancellation is still wired up, so an abort

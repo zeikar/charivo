@@ -1,9 +1,9 @@
 import OpenAI from "openai";
 import {
   CharivoStateError,
-  CharivoTimeoutError,
   LLMProvider,
   toCharivoError,
+  type LLMCallOptions,
   type LLMMessage,
   type LLMToolResponse,
   type LLMUsage,
@@ -14,6 +14,7 @@ import {
   toOpenAIChatMessages,
   toOpenAITools,
 } from "../openai-tool-format";
+import { withRequestTimeout } from "../request-timeout";
 import { reportUsage } from "../usage";
 
 const GEMINI_BASE_URL =
@@ -91,9 +92,12 @@ export class GeminiLLMProvider implements LLMProvider {
     this.onUsage = config.onUsage;
   }
 
-  async generateResponse(messages: LLMMessage[]): Promise<string> {
+  async generateResponse(
+    messages: LLMMessage[],
+    options?: LLMCallOptions,
+  ): Promise<string> {
     try {
-      const completion = await withTimeout(
+      const completion = await withRequestTimeout(
         (signal) =>
           this.openai.chat.completions.create(
             {
@@ -106,12 +110,17 @@ export class GeminiLLMProvider implements LLMProvider {
             },
             { signal },
           ),
-        `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+        {
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          timeoutMessage: `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+          signal: options?.signal,
+        },
       );
 
       reportUsage(this.onUsage, this.model, completion);
       return completion.choices[0]?.message?.content || "";
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "Gemini LLM request failed");
     }
   }
@@ -119,11 +128,12 @@ export class GeminiLLMProvider implements LLMProvider {
   async generateResponseWithTools(
     messages: LLMMessage[],
     tools: ToolDefinition[],
+    options?: LLMCallOptions,
   ): Promise<LLMToolResponse> {
     try {
       const openAITools = toOpenAITools(tools);
 
-      const completion = await withTimeout(
+      const completion = await withRequestTimeout(
         (signal) =>
           this.openai.chat.completions.create(
             {
@@ -137,12 +147,17 @@ export class GeminiLLMProvider implements LLMProvider {
             },
             { signal },
           ),
-        `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+        {
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          timeoutMessage: `Gemini LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+          signal: options?.signal,
+        },
       );
 
       reportUsage(this.onUsage, this.model, completion);
       return toLLMToolResponse(completion.choices[0]?.message);
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "Gemini LLM request failed");
     }
   }
@@ -184,33 +199,4 @@ function toGeminiChatMessages(messages: LLMMessage[]): GeminiChatMessage[] {
       ),
     };
   });
-}
-
-/**
- * Aborts the underlying SDK request on timeout instead of only abandoning the
- * wrapper promise: the SDK stops waiting and stops retrying, and the aborted
- * request becomes a cancellation request to the server. Work Gemini already
- * accepted before the abort may still be billed.
- */
-async function withTimeout<T>(
-  makeRequest: (signal: AbortSignal) => Promise<T>,
-  timeoutMessage: string,
-): Promise<T> {
-  const controller = new AbortController();
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-  const timeoutPromise = new Promise<T>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      controller.abort();
-      reject(new CharivoTimeoutError(timeoutMessage));
-    }, REQUEST_TIMEOUT_MS);
-  });
-
-  try {
-    return await Promise.race([makeRequest(controller.signal), timeoutPromise]);
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-  }
 }

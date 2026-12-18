@@ -99,6 +99,39 @@ describe("RemoteLLMClient", () => {
     await expectation;
   });
 
+  it("refuses a timeoutMs that setTimeout would not honor", () => {
+    expect(() =>
+      createRemoteLLMClient({ timeoutMs: Number.POSITIVE_INFINITY }),
+    ).toThrow(/timeoutMs must be a positive number/);
+  });
+
+  it("gives up after the configured timeoutMs", async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(createAbortError());
+          });
+        }),
+    ) as typeof fetch;
+
+    const client = createRemoteLLMClient({ timeoutMs: 120_000 });
+    let settled = false;
+    const request = client.call([]).finally(() => {
+      settled = true;
+    });
+    const expectation = expect(request).rejects.toThrow(
+      "LLM request timed out after 120000ms",
+    );
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(90_000);
+
+    await expectation;
+  });
+
   it("preserves non-timeout fetch errors", async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error("network down");

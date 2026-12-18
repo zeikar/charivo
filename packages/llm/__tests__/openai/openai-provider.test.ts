@@ -6,6 +6,8 @@ import type {
 } from "@charivo/core";
 
 const openaiMocks = vi.hoisted(() => {
+  const instances: { config: unknown }[] = [];
+
   type ChatPayload = {
     model: string;
     messages: Array<Record<string, unknown>>;
@@ -46,10 +48,12 @@ const openaiMocks = vi.hoisted(() => {
       },
     };
 
-    constructor(public config: unknown) {}
+    constructor(public config: unknown) {
+      instances.push(this);
+    }
   }
 
-  return { createCompletion, MockOpenAI };
+  return { createCompletion, MockOpenAI, instances };
 });
 
 vi.mock("openai", () => ({
@@ -678,5 +682,126 @@ describe("OpenAILLMProvider usage", () => {
     expect(
       (await provider.generateResponseWithTools(messages, tools)).content,
     ).toBe("Final answer");
+  });
+});
+
+describe("OpenAILLMProvider: other endpoints, timeouts and cancellation", () => {
+  /** A request that settles only when its signal aborts. */
+  function hangUntilAborted(): void {
+    openaiMocks.createCompletion.mockImplementationOnce(
+      (_payload, options) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () =>
+            reject(new Error("Request was aborted.")),
+          );
+        }),
+    );
+  }
+
+  it("points the SDK at baseURL only when one is set", () => {
+    openaiMocks.instances.length = 0;
+    new OpenAILLMProvider({ apiKey: "key" });
+    new OpenAILLMProvider({
+      apiKey: "local",
+      baseURL: "http://127.0.0.1:11434/v1",
+    });
+
+    expect(openaiMocks.instances[0]!.config).not.toHaveProperty("baseURL");
+    expect(openaiMocks.instances[1]!.config).toMatchObject({
+      apiKey: "local",
+      baseURL: "http://127.0.0.1:11434/v1",
+    });
+  });
+
+  it("gives the SDK the same timeout, so its 10-minute default can't cut a longer one short", () => {
+    openaiMocks.instances.length = 0;
+    new OpenAILLMProvider({ apiKey: "key", timeoutMs: 900_000 });
+
+    expect(openaiMocks.instances[0]!.config).toMatchObject({
+      timeout: 900_000,
+    });
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31])(
+    "refuses a timeoutMs of %s, which setTimeout would not honor",
+    (timeoutMs) => {
+      expect(() => new OpenAILLMProvider({ apiKey: "key", timeoutMs })).toThrow(
+        /timeoutMs must be a positive number/,
+      );
+    },
+  );
+
+  it("sends a temperature of 0", async () => {
+    const provider = new OpenAILLMProvider({ apiKey: "key", temperature: 0 });
+
+    await provider.generateResponse([{ role: "user", content: "hi" }]);
+
+    expect(openaiMocks.createCompletion.mock.calls[0]![0]).toMatchObject({
+      temperature: 0,
+    });
+  });
+
+  it("times out after the configured timeoutMs", async () => {
+    vi.useFakeTimers();
+    hangUntilAborted();
+    const provider = new OpenAILLMProvider({
+      apiKey: "key",
+      timeoutMs: 90_000,
+    });
+
+    const request = provider.generateResponse([
+      { role: "user", content: "hi" },
+    ]);
+    const expectation = expect(request).rejects.toMatchObject({
+      name: "CharivoTimeoutError",
+      message: "OpenAI LLM request timed out after 90000ms",
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(
+      openaiMocks.createCompletion.mock.calls[0]![1]?.signal?.aborted,
+    ).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expectation;
+  });
+
+  it.each(["generateResponse", "generateResponseWithTools"] as const)(
+    "%s aborts the request and rejects with the reason when the caller's signal aborts",
+    async (method) => {
+      hangUntilAborted();
+      const provider = new OpenAILLMProvider({ apiKey: "key" });
+      const caller = new AbortController();
+      const reason = new Error("interrupted");
+
+      const messages: LLMMessage[] = [{ role: "user", content: "hi" }];
+      const request =
+        method === "generateResponse"
+          ? provider.generateResponse(messages, { signal: caller.signal })
+          : provider.generateResponseWithTools(messages, [], {
+              signal: caller.signal,
+            });
+      caller.abort(reason);
+
+      await expect(request).rejects.toBe(reason);
+      expect(
+        openaiMocks.createCompletion.mock.calls[0]![1]?.signal?.aborted,
+      ).toBe(true);
+    },
+  );
+
+  it("doesn't start the request's work when the caller's signal is already aborted", async () => {
+    hangUntilAborted();
+    const provider = new OpenAILLMProvider({ apiKey: "key" });
+    const reason = new Error("gone");
+
+    await expect(
+      provider.generateResponse([{ role: "user", content: "hi" }], {
+        signal: AbortSignal.abort(reason),
+      }),
+    ).rejects.toBe(reason);
+    expect(
+      openaiMocks.createCompletion.mock.calls[0]![1]?.signal?.aborted,
+    ).toBe(true);
   });
 });

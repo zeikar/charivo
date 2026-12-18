@@ -64,7 +64,10 @@ describe("GeminiLLMClient", () => {
     const response = await client.call(messages);
 
     expect(response).toBe("gemini message");
-    expect(providerMocks.generateResponse).toHaveBeenCalledWith(messages);
+    expect(providerMocks.generateResponse).toHaveBeenCalledWith(
+      messages,
+      undefined,
+    );
   });
 
   it("delegates callWithTools() to the provider's generateResponseWithTools", async () => {
@@ -91,6 +94,31 @@ describe("GeminiLLMClient", () => {
     expect(providerMocks.generateResponseWithTools).toHaveBeenCalledWith(
       messages,
       tools,
+      undefined,
+    );
+  });
+});
+
+describe("createGeminiLLMClient: cancellation", () => {
+  it("passes the caller's signal through to the provider", async () => {
+    providerMocks.generateResponseWithTools.mockResolvedValueOnce({
+      content: "",
+    });
+    const client = createGeminiLLMClient({ apiKey: "key" });
+    const messages: LLMMessage[] = [{ role: "user", content: "hello" }];
+    const options = { signal: new AbortController().signal };
+
+    await client.call(messages, options);
+    await client.callWithTools!(messages, [], options);
+
+    expect(providerMocks.generateResponse).toHaveBeenLastCalledWith(
+      messages,
+      options,
+    );
+    expect(providerMocks.generateResponseWithTools).toHaveBeenLastCalledWith(
+      messages,
+      [],
+      options,
     );
   });
 });

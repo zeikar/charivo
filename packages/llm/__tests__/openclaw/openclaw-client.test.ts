@@ -67,7 +67,10 @@ describe("OpenClawLLMClient", () => {
     const response = await client.call(messages);
 
     expect(response).toBe("openclaw message");
-    expect(providerMocks.generateResponse).toHaveBeenCalledWith(messages);
+    expect(providerMocks.generateResponse).toHaveBeenCalledWith(
+      messages,
+      undefined,
+    );
   });
 
   it("delegates callWithTools() to the provider's generateResponseWithTools", async () => {
@@ -94,6 +97,7 @@ describe("OpenClawLLMClient", () => {
     expect(providerMocks.generateResponseWithTools).toHaveBeenCalledWith(
       messages,
       tools,
+      undefined,
     );
   });
 
@@ -107,5 +111,29 @@ describe("OpenClawLLMClient", () => {
 
     const config = providerMocks.createOpenClawLLMProvider.mock.calls[0]![0];
     expect(config).not.toHaveProperty("sessionKey");
+  });
+});
+
+describe("createOpenClawLLMClient: cancellation", () => {
+  it("passes the caller's signal through to the provider", async () => {
+    providerMocks.generateResponseWithTools.mockResolvedValueOnce({
+      content: "",
+    });
+    const client = createOpenClawLLMClient({ token: "token" });
+    const messages: LLMMessage[] = [{ role: "user", content: "hello" }];
+    const options = { signal: new AbortController().signal };
+
+    await client.call(messages, options);
+    await client.callWithTools!(messages, [], options);
+
+    expect(providerMocks.generateResponse).toHaveBeenLastCalledWith(
+      messages,
+      options,
+    );
+    expect(providerMocks.generateResponseWithTools).toHaveBeenLastCalledWith(
+      messages,
+      [],
+      options,
+    );
   });
 });

@@ -118,6 +118,23 @@ family model, set `reasoningEffort` yourself (`"none"` if you use tools);
 models without reasoning, such as `gpt-4.1-mini`, reject the parameter, so it
 is not sent for them unless you set it.
 
+To run a local model, point the OpenAI provider at any OpenAI-compatible server
+(Ollama, LM Studio, mlx-lm, llama.cpp) with `baseURL`. Such a server checks no
+key, so any non-empty `apiKey` will do, and a local model can need more than
+the 30 s default `timeoutMs` (a positive number of ms; there is no "never"):
+
+```ts
+const provider = createOpenAILLMProvider({
+  apiKey: "local",
+  baseURL: "http://127.0.0.1:11434/v1",
+  model: "qwen3:8b",
+  timeoutMs: 120_000,
+});
+```
+
+Give `createRemoteLLMClient` a matching `timeoutMs` in the browser, since it
+otherwise gives up after 30 s on its own.
+
 To count tokens, pass `onUsage` to the OpenAI or Gemini provider:
 
 ```ts
@@ -209,9 +226,12 @@ tool-result turn:
 const { messages, tools } = parsedBody;
 const needsTools = requiresToolCallingPath(parsedBody);
 
+// The request's signal aborts when the browser does (a turn the user cut off),
+// so the provider stops the model's work too.
+const options = { signal: request.signal };
 const result = needsTools
-  ? await provider.generateResponseWithTools(messages, tools ?? [])
-  : { content: await provider.generateResponse(messages) };
+  ? await provider.generateResponseWithTools(messages, tools ?? [], options)
+  : { content: await provider.generateResponse(messages, options) };
 
 return NextResponse.json({
   success: true,

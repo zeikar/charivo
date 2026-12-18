@@ -1,9 +1,9 @@
 import OpenAI from "openai";
 import {
   CharivoStateError,
-  CharivoTimeoutError,
   LLMProvider,
   toCharivoError,
+  type LLMCallOptions,
   type LLMMessage,
   type LLMToolResponse,
   type LLMUsage,
@@ -14,9 +14,10 @@ import {
   toOpenAIChatMessages,
   toOpenAITools,
 } from "../openai-tool-format";
+import { checkTimeoutMs, withRequestTimeout } from "../request-timeout";
 import { reportUsage } from "../usage";
 
-const REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MODEL = "gpt-5.6-luna";
 
 export type OpenAIReasoningEffort =
@@ -27,7 +28,19 @@ export type OpenAIReasoningEffort =
   | "high";
 
 export interface OpenAILLMConfig {
+  /** Any non-empty string for a local server that checks no key. */
   apiKey: string;
+  /**
+   * An OpenAI-compatible endpoint other than OpenAI's, such as a local model
+   * server (Ollama, LM Studio, mlx-lm, llama.cpp), e.g.
+   * `"http://127.0.0.1:11434/v1"`. Defaults to OpenAI.
+   */
+  baseURL?: string;
+  /**
+   * How long one request may take, in ms, before it is aborted with
+   * `CharivoTimeoutError`. Defaults to 30 s; a local model can need longer.
+   */
+  timeoutMs?: number;
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -54,6 +67,7 @@ export class OpenAILLMProvider implements LLMProvider {
   private model: string;
   private temperature: number;
   private maxTokens: number;
+  private timeoutMs: number;
   private onUsage?: (usage: LLMUsage) => void | Promise<void>;
   private reasoningEffort?: OpenAIReasoningEffort;
 
@@ -64,13 +78,21 @@ export class OpenAILLMProvider implements LLMProvider {
       );
     }
 
+    this.timeoutMs = checkTimeoutMs(
+      config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      "OpenAI LLM provider",
+    );
     this.openai = new OpenAI({
       apiKey: config.apiKey,
+      ...(config.baseURL ? { baseURL: config.baseURL } : {}),
       dangerouslyAllowBrowser: config.dangerouslyAllowBrowser,
+      // The SDK's own per-attempt timeout (10 min by default) would otherwise
+      // cut a longer timeoutMs short.
+      timeout: this.timeoutMs,
     });
 
     this.model = config.model || DEFAULT_MODEL;
-    this.temperature = config.temperature || 0.7;
+    this.temperature = config.temperature ?? 0.7;
     this.maxTokens = config.maxTokens || 1000;
     this.onUsage = config.onUsage;
     this.reasoningEffort =
@@ -92,9 +114,20 @@ export class OpenAILLMProvider implements LLMProvider {
     };
   }
 
-  async generateResponse(messages: LLMMessage[]): Promise<string> {
+  private timeout(options?: LLMCallOptions) {
+    return {
+      timeoutMs: this.timeoutMs,
+      timeoutMessage: `OpenAI LLM request timed out after ${this.timeoutMs}ms`,
+      signal: options?.signal,
+    };
+  }
+
+  async generateResponse(
+    messages: LLMMessage[],
+    options?: LLMCallOptions,
+  ): Promise<string> {
     try {
-      const completion = await withTimeout(
+      const completion = await withRequestTimeout(
         (signal) =>
           this.openai.chat.completions.create(
             {
@@ -103,12 +136,13 @@ export class OpenAILLMProvider implements LLMProvider {
             },
             { signal },
           ),
-        `OpenAI LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+        this.timeout(options),
       );
 
       reportUsage(this.onUsage, this.model, completion);
       return completion.choices[0]?.message?.content || "";
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "OpenAI LLM request failed");
     }
   }
@@ -116,11 +150,12 @@ export class OpenAILLMProvider implements LLMProvider {
   async generateResponseWithTools(
     messages: LLMMessage[],
     tools: ToolDefinition[],
+    options?: LLMCallOptions,
   ): Promise<LLMToolResponse> {
     try {
       const openAITools = toOpenAITools(tools);
 
-      const completion = await withTimeout(
+      const completion = await withRequestTimeout(
         (signal) =>
           this.openai.chat.completions.create(
             {
@@ -130,12 +165,13 @@ export class OpenAILLMProvider implements LLMProvider {
             },
             { signal },
           ),
-        `OpenAI LLM request timed out after ${REQUEST_TIMEOUT_MS}ms`,
+        this.timeout(options),
       );
 
       reportUsage(this.onUsage, this.model, completion);
       return toLLMToolResponse(completion.choices[0]?.message);
     } catch (error) {
+      if (options?.signal?.aborted) throw options.signal.reason;
       throw toCharivoError("provider", error, "OpenAI LLM request failed");
     }
   }
@@ -145,33 +181,4 @@ export function createOpenAILLMProvider(
   config: OpenAILLMConfig,
 ): OpenAILLMProvider {
   return new OpenAILLMProvider(config);
-}
-
-/**
- * Aborts the underlying SDK request on timeout instead of only abandoning the
- * wrapper promise: the SDK stops waiting and stops retrying, and the aborted
- * request becomes a cancellation request to the server. Work OpenAI already
- * accepted before the abort may still be billed.
- */
-async function withTimeout<T>(
-  makeRequest: (signal: AbortSignal) => Promise<T>,
-  timeoutMessage: string,
-): Promise<T> {
-  const controller = new AbortController();
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-  const timeoutPromise = new Promise<T>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      controller.abort();
-      reject(new CharivoTimeoutError(timeoutMessage));
-    }, REQUEST_TIMEOUT_MS);
-  });
-
-  try {
-    return await Promise.race([makeRequest(controller.signal), timeoutPromise]);
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-  }
 }

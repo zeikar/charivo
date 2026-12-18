@@ -219,7 +219,8 @@ throws `CharivoError` subclasses from `@charivo/core` instead of plain `Error`s:
   connection failures and response body/JSON parsing failures are wrapped with
   the original error kept on `cause`.
 - Request timeouts throw `CharivoTimeoutError` (`code: "CHARIVO_TIMEOUT_ERROR"`):
-  30s for the OpenAI providers and Gemini LLM/Realtime; Gemini STT defaults its
+  30s for the OpenAI providers and Gemini LLM/Realtime (the OpenAI LLM
+  provider's is configurable with `timeoutMs`); Gemini STT defaults its
   configurable `timeoutMs` to the same 30s, and like Gemini TTS its timer also
   covers reading the body. Gemini TTS itself defaults that `timeoutMs` to 90s
   (set it below 30s behind `@charivo/tts/remote`), and its timer also spans
