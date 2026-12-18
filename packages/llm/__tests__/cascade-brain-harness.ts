@@ -10,6 +10,7 @@ import type {
   HistoryRollback,
   LLMClient,
   LLMManager,
+  LLMCallOptions,
   LLMMessage,
   Message,
   RenderManager,
@@ -254,7 +255,7 @@ export class GateableLLMClient implements LLMClient {
   private readonly gates: Array<Deferred<string> | undefined> = [];
   private readonly waiters = new Waiters();
 
-  call = vi.fn(async (messages: LLMMessage[]) => {
+  call = vi.fn(async (messages: LLMMessage[], _options?: LLMCallOptions) => {
     this.prompts.push(messages);
     const immediate = this.responder(lastContentOf(messages));
 

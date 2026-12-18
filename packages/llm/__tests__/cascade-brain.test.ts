@@ -2296,3 +2296,46 @@ describe("cascade brain: one owning body", () => {
     expect(other.charivo.getBrain()).toBe(other.brain);
   });
 });
+
+describe("cascade brain: the input a request answers", () => {
+  it("is the turn's own id and type, for a user line and for a direction", async () => {
+    const harness = createHarness();
+    const line = harness.brain.submit({ kind: "user", text: "A" });
+    await line.done;
+    const cue = harness.brain.submit({ kind: "direction", text: "Say hi" });
+    await cue.done;
+
+    expect(
+      harness.client.call.mock.calls.map((call) => call[1]?.input),
+    ).toEqual([
+      { id: line.id, type: "user" },
+      { id: cue.id, type: "direction" },
+    ]);
+  });
+});
+
+describe("cascade brain: the input of a superseded or silent turn", () => {
+  it("sends each turn's own id, and none for an input that doesn't respond", async () => {
+    const harness = createHarness();
+    harness.client.responder = () => null;
+    const first = harness.brain.submit({ kind: "user", text: "A" });
+    await harness.client.waitForCalls(1);
+    const second = harness.brain.submit({ kind: "user", text: "B" });
+    await harness.client.waitForCalls(2);
+    const quiet = harness.brain.submit({
+      kind: "event",
+      source: "game",
+      text: "tick",
+      respond: "silent",
+    });
+    harness.client.resolveCall("B", "reply-B");
+    await Promise.all([first.done, second.done, quiet.done]);
+
+    expect(
+      harness.client.call.mock.calls.map((call) => call[1]?.input),
+    ).toEqual([
+      { id: first.id, type: "user" },
+      { id: second.id, type: "user" },
+    ]);
+  });
+});

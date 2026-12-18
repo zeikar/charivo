@@ -644,14 +644,27 @@ export interface LLMProvider {
   ): Promise<LLMToolResponse>;
 }
 
-/**
- * Transport-level cancellation for a single `LLMClient` call or `LLMProvider`
- * request. Implementations that do not support cancellation may ignore the
- * field; the `@charivo/llm` clients and providers honor it, rejecting with the
- * signal's reason.
- */
+/** Options for a single `LLMClient` call or `LLMProvider` request. */
 export interface LLMCallOptions {
+  /**
+   * Transport-level cancellation. Implementations that do not support it may
+   * ignore the field; the `@charivo/llm` clients and providers honor it,
+   * rejecting with the signal's reason.
+   */
   signal?: AbortSignal;
+  /**
+   * The message this request answers, set by `LLMManager` on every request
+   * it makes, tool rounds included. For a brain turn, `id` is `BrainTurn.id`.
+   * A client that talks to a server can send it, so the server can tell a
+   * user line from a direction or an event and tie its reply to the turn
+   * that settles; `RemoteLLMClient` sends it as `input`. Providers ignore it.
+   */
+  input?: LLMCallInput;
+}
+
+export interface LLMCallInput {
+  id: string;
+  type: MessageType;
 }
 
 // Simple LLM call client (stateless)

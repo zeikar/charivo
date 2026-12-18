@@ -240,6 +240,24 @@ return NextResponse.json({
 });
 ```
 
+The body also carries `input: { id, type }`, the message the request answers.
+For a brain turn `type` is `"user"`, `"direction"` or `"event"`, and `id` is
+the `BrainTurn.id` that `submit()` returned, so the browser can report the
+turn's outcome under the same id. A route that keeps its own transcript can
+use it to tell a user line from a cue, with these limits:
+
+- Every tool round of a turn repeats the same `input`: write idempotently by
+  `input.id`.
+- `input` carries no text. The line is the last message before any assistant
+  tool-call or tool turns, in its projected form (`speaker: text`, a direction
+  prefixed as a stage direction, an event wrapped in `<event>`).
+- Only an input that gets its own request arrives as `input`. A `silent` one,
+  an `auto` one that didn't respond, and a turn superseded before its request
+  started reach the server only inside a later request's `messages`, and only
+  if they were kept in history; an ephemeral one never does.
+- The browser sets it, like the rest of the body: it is a label, not proof,
+  and ids are unique only within one page load.
+
 See [`examples/web/src/app/api/chat-request.ts`](https://github.com/zeikar/charivo/blob/main/examples/web/src/app/api/chat-request.ts)
 for the full request-parsing and validation this demo uses (`parseChatRequest`
 and `requiresToolCallingPath`).
@@ -421,10 +439,10 @@ enters it — see the latest-wins turn contract in the
 `maxHistoryTurns` applies to those messages like any other.
 
 The brain also passes a per-turn `signal` alongside `isCancelled`, so a
-superseded turn's in-flight request is aborted when the client honors it.
-`@charivo/llm/remote` does; the direct OpenAI and Gemini dev clients ignore it
-and run to completion. A custom `LLMManager` should forward `signal` to its
-client — the built-in one already does.
+superseded turn's in-flight request is aborted when the client honors it, as
+every `@charivo/llm` network client does (the stub doesn't). A custom `LLMManager` should forward
+`signal` to its client, and set `input` if its server relies on it; the
+built-in one does both.
 
 ## Alternatives
 

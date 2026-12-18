@@ -808,19 +808,39 @@ describe("LLMManager", () => {
     expect(history[1].type).toBe("character");
   });
 
-  it("forwards options.signal to the client call", async () => {
+  it("forwards options.signal and the message it answers to the client call", async () => {
     const client = new MockClient();
     const manager = createLLMManager(client);
     manager.setCharacter(character);
 
     const controller = new AbortController();
-    await manager.generateResponse(buildUserMessage("hello"), {
-      signal: controller.signal,
-    });
+    const message = buildUserMessage("hello");
+    await manager.generateResponse(message, { signal: controller.signal });
 
     expect(client.call).toHaveBeenCalledWith(expect.any(Array), {
       signal: controller.signal,
+      input: { id: message.id, type: "user" },
     });
+  });
+
+  it("names a direction or an event as the input a request answers", async () => {
+    const client = new MockClient();
+    const manager = createLLMManager(client);
+    manager.setCharacter(character);
+
+    for (const type of ["direction", "event"] as const) {
+      const message = {
+        ...buildUserMessage("cue"),
+        id: `${type}-1`,
+        type,
+        source: "game",
+      };
+      await manager.generateResponse(message, { ephemeral: true });
+      expect(client.call).toHaveBeenLastCalledWith(expect.any(Array), {
+        signal: undefined,
+        input: { id: `${type}-1`, type },
+      });
+    }
   });
 
   it("clears history and current character", () => {
@@ -1731,7 +1751,7 @@ describe("LLMManager tool loop", () => {
     expect(toolPayloads[3]).toEqual([]);
   });
 
-  it("forwards the same signal to every round of the tool loop", async () => {
+  it("forwards the same signal and input to every round of the tool loop", async () => {
     const toolCall = buildToolCall();
     const { client, callWithTools } = buildToolClient([
       { content: "", toolCalls: [toolCall] },
@@ -1747,7 +1767,8 @@ describe("LLMManager tool loop", () => {
     manager.setCharacter(character);
 
     const controller = new AbortController();
-    const response = await manager.generateResponse(buildUserMessage("hello"), {
+    const message = buildUserMessage("hello");
+    const response = await manager.generateResponse(message, {
       signal: controller.signal,
     });
 
@@ -1755,7 +1776,10 @@ describe("LLMManager tool loop", () => {
     // Initial call plus every follow-up round of the tool loop.
     expect(callWithTools).toHaveBeenCalledTimes(4);
     for (const call of callWithTools.mock.calls) {
-      expect(call[2]).toEqual({ signal: controller.signal });
+      expect(call[2]).toEqual({
+        signal: controller.signal,
+        input: { id: message.id, type: "user" },
+      });
     }
   });
 

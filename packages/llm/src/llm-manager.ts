@@ -13,6 +13,7 @@ import {
   type CharivoEventEmitter,
   type GenerateResponseOptions,
   type HistoryRollback,
+  type LLMCallOptions,
   type LLMManagerWithTools,
   type LLMMessage,
   type LLMToolCall,
@@ -314,14 +315,18 @@ export class LLMManager {
 
     try {
       // Generate a response via the LLM client
+      const callOptions: LLMCallOptions = {
+        signal: options.signal,
+        input: { id: message.id, type: message.type },
+      };
       const assistantMessage = this.shouldUseToolLoop()
         ? await this.runToolLoop(
             apiMessages,
             options.isCancelled ?? (() => false),
-            options.signal,
+            callOptions,
             options.interceptProjection,
           )
-        : await this.llmClient.call(apiMessages, { signal: options.signal });
+        : await this.llmClient.call(apiMessages, callOptions);
 
       // Build the AI response message and add it to the history.
       // Only the final assistant text is persisted: tool-call and tool-result
@@ -371,7 +376,7 @@ export class LLMManager {
   private async runToolLoop(
     apiMessages: LLMApiMessage[],
     isCancelled: () => boolean,
-    signal?: AbortSignal,
+    callOptions: LLMCallOptions,
     interceptProjection?: GenerateResponseOptions["interceptProjection"],
   ): Promise<string> {
     // Guarded by shouldUseToolLoop(): callWithTools exists on this path
@@ -379,7 +384,7 @@ export class LLMManager {
     const definitions = this.getRegisteredTools();
     const working = this.buildToolLoopMessages(apiMessages);
 
-    let response = await callWithTools(working, definitions, { signal });
+    let response = await callWithTools(working, definitions, callOptions);
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       const toolCalls = response.toolCalls ?? [];
@@ -423,9 +428,11 @@ export class LLMManager {
 
       // Terminal call offers no tools so the reply is text, not an unexecuted tool request.
       const isFinalRound = round === MAX_TOOL_ROUNDS - 1;
-      response = await callWithTools(working, isFinalRound ? [] : definitions, {
-        signal,
-      });
+      response = await callWithTools(
+        working,
+        isFinalRound ? [] : definitions,
+        callOptions,
+      );
     }
 
     // Round cap reached: return the model's text instead of executing more tools

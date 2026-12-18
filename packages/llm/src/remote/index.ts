@@ -52,7 +52,7 @@ class RemoteLLMClient implements LLMClient {
     const data = await postChatRequest(
       this.apiEndpoint,
       this.timeoutMs,
-      { messages },
+      { messages, ...inputOf(options) },
       options?.signal,
     );
 
@@ -77,7 +77,7 @@ class RemoteLLMClient implements LLMClient {
     const data = await postChatRequest(
       this.apiEndpoint,
       this.timeoutMs,
-      { messages, tools },
+      { messages, tools, ...inputOf(options) },
       options?.signal,
     );
 
@@ -107,6 +107,13 @@ class RemoteLLMClient implements LLMClient {
       ...(toolCalls ? { toolCalls } : {}),
     };
   }
+}
+
+/** The `input` body field, present only when the caller set one. */
+function inputOf(options: LLMCallOptions | undefined) {
+  return options?.input
+    ? { input: { id: options.input.id, type: options.input.type } }
+    : {};
 }
 
 export function createRemoteLLMClient(config?: RemoteLLMConfig): LLMClient {

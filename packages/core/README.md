@@ -498,7 +498,9 @@ Execution helpers, shared so both managers run tools with the same guarantees:
   `generateResponseWithTools?(messages, tools, options?)`: the second is an
   optional tool-calling variant. `options.signal` (`LLMCallOptions`) cancels
   the request, and the call then rejects with the signal's reason; a route can
-  pass its own request's signal so an aborted browser request stops the model
+  pass its own request's signal so an aborted browser request stops the model.
+  `options.input` (`LLMCallInput`) names the message a request answers;
+  `LLMManager` sets it and `RemoteLLMClient` sends it, and providers ignore it
 - `LLMClient.callWithTools?(messages, tools)`: optional tool-calling variant a
   client implements alongside `call`
 - `LLMManager.registerTool?`, `unregisterTool?`, `getRegisteredTools?`,

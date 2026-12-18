@@ -105,6 +105,32 @@ describe("RemoteLLMClient", () => {
     ).toThrow(/timeoutMs must be a positive number/);
   });
 
+  it("sends the input a request answers, and nothing when there is none", async () => {
+    const bodies: unknown[] = [];
+    globalThis.fetch = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ success: true, message: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    ) as typeof fetch;
+    const client = createRemoteLLMClient();
+    const messages: LLMMessage[] = [{ role: "user", content: "hi" }];
+    const input = { id: "msg-1", type: "direction" as const };
+
+    await client.call(messages, { input });
+    await client.callWithTools!(messages, [], { input });
+    await client.call(messages);
+
+    expect(bodies).toEqual([
+      { messages, input },
+      { messages, tools: [], input },
+      { messages },
+    ]);
+  });
+
   it("gives up after the configured timeoutMs", async () => {
     vi.useFakeTimers();
     globalThis.fetch = vi.fn(

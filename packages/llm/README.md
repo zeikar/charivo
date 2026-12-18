@@ -165,8 +165,8 @@ tool call; that terminal response's `content` becomes the reply.
 ### Remote Protocol
 
 `@charivo/llm/remote`'s `callWithTools(messages, tools)` posts
-`{ messages, tools }` (tools included as-is, even when empty) to your chat
-route and expects `{ success: true, message: string, toolCalls?: LLMToolCall[] }`
+`{ messages, tools, input }` (tools included as-is, even when empty; `input`
+when the caller set one, as `call` also sends it) to your chat route and expects `{ success: true, message: string, toolCalls?: LLMToolCall[] }`
 back. `toolCalls` is omitted (or empty) when the model didn't call a tool.
 On the wire, `tools: []` is a valid, distinct request from omitting `tools`
 entirely — server routes typically treat any request carrying `tools` (even
@@ -412,6 +412,13 @@ standalone one.
   included. Distinct from `isCancelled`: this is what aborts the in-flight
   request itself, rather than gating new work between steps.
 
+Every request the built-in manager makes also carries `LLMCallOptions.input`,
+the id and type of the message it answers (for a brain turn, `BrainTurn.id`),
+the same on every tool round.
+`RemoteLLMClient` sends it in the body as `input: { id, type }`, so a server
+can tell a user line from a direction or an event and tie its reply to the
+turn that settles in the browser.
+
 The cascade brain always passes `callerOwnsHistory`, `isCancelled`, `signal` and
 `interceptProjection` — see [Cascade Brain](#cascade-brain) for the latest-wins
 turn contract.
@@ -437,4 +444,6 @@ every further projected emission once it returns `true`. Honor
 `interceptProjection` by offering it each projected event before emitting it. Forward `signal` to
 your client's calls if you want real request cancellation — the built-in
 manager passes it through as `LLMCallOptions.signal`, but the option is
-otherwise a no-op unless a manager forwards it.
+otherwise a no-op unless a manager forwards it. Set `LLMCallOptions.input`
+from the message you answer if your server relies on it, as the built-in
+manager does.
