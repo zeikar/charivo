@@ -1,5 +1,17 @@
 # @charivo/llm
 
+## 0.18.0
+
+### Minor Changes
+
+- 1a8d8f8: The OpenAI LLM provider takes `baseURL`, to reach any OpenAI-compatible server such as a local model (Ollama, LM Studio, mlx-lm, llama.cpp), and `timeoutMs` (default 30 s, also given to the SDK so its own 10-minute limit can't cut a longer one short). `temperature: 0` is now sent as 0 instead of falling back to 0.7. `createRemoteLLMClient` takes `timeoutMs` too, so a browser can wait as long as a slow route does. Both refuse a `timeoutMs` that `setTimeout` can't honor (not positive, not finite, or over 2^31-1 ms). A timed-out request now always rejects with `CharivoTimeoutError`, even when the SDK's own abort error settles first.
+- 1a8d8f8: `LLMProvider.generateResponse` and `generateResponseWithTools` take an optional `LLMCallOptions`, whose `signal` cancels the request: the OpenAI, Gemini and OpenClaw providers abort the SDK request and reject with the signal's reason, and their browser clients pass `LLMCallOptions` through, so an interrupted cascade turn stops a browser-side request too. A route can pass its own request's signal, so a turn the user cut off in the browser stops the model's work too (a local model server that runs one request at a time is freed for the next line).
+
+### Patch Changes
+
+- Updated dependencies [1a8d8f8]
+  - @charivo/core@0.45.0
+
 ## 0.17.0
 
 ### Minor Changes
