@@ -1,5 +1,13 @@
 # @charivo/render-iki
 
+## 0.3.7
+
+### Patch Changes
+
+- Updated dependencies [1a8d8f8]
+  - @charivo/core@0.45.0
+  - @charivo/render@0.14.3
+
 ## 0.3.6
 
 ### Patch Changes
