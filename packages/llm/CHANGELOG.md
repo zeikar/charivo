@@ -1,5 +1,16 @@
 # @charivo/llm
 
+## 0.19.0
+
+### Minor Changes
+
+- 8e0b822: `LLMCallOptions` gains `input: { id, type }`, the message a request answers. `LLMManager` sets it on every request, tool rounds included, so for a brain turn `id` is the `BrainTurn.id` that `submit()` returned. `createRemoteLLMClient` sends it in the body as `input`, so a server can tell a user line from a direction or an event, and tie its reply to the turn that settles in the browser. Only an input that gets its own request carries it, and the browser sets it, so it is a label, not proof. Providers ignore it.
+
+### Patch Changes
+
+- Updated dependencies [8e0b822]
+  - @charivo/core@0.46.0
+
 ## 0.18.0
 
 ### Minor Changes
