@@ -61,6 +61,64 @@ describe("CharacterPromptBuilder", () => {
     expect(prompt).toContain("cheerful assister");
   });
 
+  it("ends the description with a full stop before the personality", () => {
+    const prompt = CharacterPromptBuilder.buildSystemPrompt({
+      id: "ikumi",
+      name: "Ikumi",
+      description: "An AI VTuber who is out to prove that she is alive",
+      personality: 'Smug and warm. Ends on "See you in the next log!"',
+    });
+    expect(prompt).toContain(
+      'You are Ikumi. An AI VTuber who is out to prove that she is alive. Smug and warm. Ends on "See you in the next log!"\n',
+    );
+  });
+
+  it("leaves a description that already ends its own way", () => {
+    for (const description of [
+      "Shy.",
+      "口癖は「よろしくね！」",
+      "다정해요~",
+      "Loves cats 🐱",
+    ]) {
+      const prompt = CharacterPromptBuilder.buildSystemPrompt({
+        id: "x",
+        name: "X",
+        description,
+        personality: "Warm",
+      });
+      expect(prompt.split("\n")[0]).toBe(`You are X. ${description} Warm`);
+    }
+  });
+
+  it("adds no stray spaces when description or personality is missing", () => {
+    const prompt = CharacterPromptBuilder.buildSystemPrompt({
+      id: "kaeri",
+      name: "Kaeri",
+      personality: "Warm.",
+    });
+    expect(prompt.split("\n")[0]).toBe("You are Kaeri. Warm.");
+    expect(
+      CharacterPromptBuilder.buildSystemPrompt({
+        id: "k",
+        name: "K",
+        description: "Kind",
+      }).split("\n")[0],
+    ).toBe("You are K. Kind.");
+    for (const [description, ended] of [
+      ['called "Momo"', 'called "Momo".'],
+      ["A girl (17)", "A girl (17)."],
+      ["ใจดี", "ใจดี."],
+    ]) {
+      expect(
+        CharacterPromptBuilder.buildSystemPrompt({
+          id: "k",
+          name: "K",
+          description,
+        }).split("\n")[0],
+      ).toBe(`You are K. ${ended}`);
+    }
+  });
+
   it("falls back to default when character missing", () => {
     const prompt = CharacterPromptBuilder.buildSystemPromptOrDefault();
     expect(prompt).toContain("You are a helpful assistant.");
