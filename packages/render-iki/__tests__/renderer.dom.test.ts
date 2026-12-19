@@ -183,13 +183,14 @@ const FIXTURE: IkiModel = {
   },
 };
 
-// A model whose `Idle` loop replaces the procedural sway and animates only
-// AngleX, so IkiMotion leaves AngleY and the eyeballs unwritten.
+// A model whose `Idle` loop animates only AngleX: the engine's procedural
+// drift and gaze keep the head's other axes and the eyes.
 const IDLE_FIXTURE: IkiModel = {
   ...FIXTURE,
   physics: undefined,
   expressions: undefined,
-  motions: {
+  motions: undefined,
+  loops: {
     Idle: [
       {
         description: "Sways side to side.",
@@ -704,7 +705,7 @@ describe("IkiRenderer / IkiMotion integration", () => {
     });
   });
 
-  it("moves the eyes by the engine under a model's Idle loop, and leaves it the head", async () => {
+  it("moves the eyes by the engine under a model's Idle loop, and the head on the axes it leaves", async () => {
     served = IDLE_FIXTURE;
     renderer.lookAt({ x: 0.5, y: 0.25 });
     await renderer.loadModel("/x.iki");
@@ -716,9 +717,9 @@ describe("IkiRenderer / IkiMotion integration", () => {
     expect(store.get(StandardParameter.EyeballX)).toBeCloseTo(0.5, 2);
     expect(store.get(StandardParameter.EyeballY)).toBeCloseTo(0.25, 2);
     // AngleX is the Idle clip's (2° at 0.5 s); AngleY, which it does not
-    // animate, rests.
+    // animate, nods toward the gaze, 10° per unit, over the idle's drift.
     expect(store.get(StandardParameter.AngleX)).toBeCloseTo(2);
-    expect(store.get(StandardParameter.AngleY)).toBe(0);
+    expect(store.get(StandardParameter.AngleY)).toBeCloseTo(2.5, 0);
   });
 
   describe("clearGaze", () => {

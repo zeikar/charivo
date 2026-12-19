@@ -229,8 +229,7 @@ export class IkiRendererImpl implements Renderer, MouseTrackable, IkiRenderer {
    * would stack on the idle's own drift and gaze follow.
    */
   private setGaze(x: number, y: number): void {
-    // The engine ignores a non-finite pair; keep it out of the Idle-group
-    // eye write too.
+    // The engine ignores a non-finite pair; keep it out of `this.gaze` too.
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     this.gaze = { x: clamp(x, -1, 1), y: clamp(y, -1, 1) };
     this.motion?.setGazeTarget(this.gaze.x, this.gaze.y);

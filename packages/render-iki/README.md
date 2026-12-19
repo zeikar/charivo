@@ -24,7 +24,7 @@ pnpm add @charivo/render-iki @charivo/render
 [`@ikijs/format`](https://www.npmjs.com/package/@ikijs/format) come with it as
 dependencies. The package is browser-only and ESM-only, and MIT like the
 engine. Iki is pre-1.0, so each release of this package pins one engine minor
-(`^0.14` now) and moves to the next one in a release of its own.
+(`^0.16` now) and moves to the next one in a release of its own.
 
 ## Usage
 
@@ -157,8 +157,8 @@ Each frame runs in this order, and a later write wins:
 
 | Step | Writes |
 | --- | --- |
-| 1. Idle (`IkiMotion`) | blink (and the brows' dip with it, on a model that declares brows), breath, the ambient sway that hair physics follows, and the gaze and head: the eyes hold a point and the head follows it over its own slow drift — unless the model declares an `Idle` motion group, whose looping clips replace the head and the engine then drives the eyes itself |
-| 2. Clips (`IkiMotion`) | the `Idle` loop, then the one-shot from `playMotionByGroup` over it |
+| 1. Idle (`IkiMotion`) | blink (and the brows' dip with it, on a model that declares brows), breath, the ambient sway that hair physics follows, a gentle sway of the arms (on a model that declares `ParamArmL`/`R` and `ParamElbowL`/`R`), and the gaze and head: the eyes hold a point and the head follows it over its own slow drift — on a model that declares an `Idle` loop (`loops.Idle`), on the head axes its clips leave |
+| 2. Clips (`IkiMotion`) | the `Idle` loop, the host's gaze target over the eye axes it animates, then the one-shot from `playMotionByGroup` over it |
 | 3. Expressions (`IkiMotion`) | the active expression, or its fade back to base |
 | 4. Physics and chains (`IkiMotion`) | hair sway outputs, reading the head steps 1–3 wrote |
 | 5. Lip-sync (adapter) | `ParamMouthOpenY`, while lip-sync is enabled |
@@ -181,9 +181,11 @@ changelog warns against, and the 10° per unit is the engine's.
   while the head keeps its turn toward the target, and the pitch returns to the
   target over the clip's fade-out. The eyes stay on the target unless the clip
   or an expression drives them, in which case that wins.
-- Under a declared `Idle` group the group's clips own the head, and the engine
-  (0.14) still drives the eyes at the target on its springs, so the adapter
-  writes no eye parameter itself.
+- Under a declared `Idle` loop its clips own the head axes they animate, and
+  the engine keeps the drift and the gaze follow on the rest. On an eye axis
+  the loop animates, the host's target wins while one is set, and the loop's
+  curve plays again once it is cleared. The adapter writes no head or eye
+  parameter itself.
 - The mouth is the expression's until lip-sync is enabled; lip-sync, written
   after `IkiMotion`, overrides it, and disabling lip-sync closes the mouth and
   hands it back to the expression or rest.
