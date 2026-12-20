@@ -58,6 +58,8 @@ const charivo = createCharivo({
 - built on the Web Speech API
 - useful for prototypes and zero-server flows
 - voice behavior depends on browser and OS support
+- `createWebTTSPlayer({ lang: "ko-KR" })` sets the lines' language on every
+  utterance, so the browser picks a voice for it rather than its own default
 - each utterance has a hang-guard deadline of 10 s plus 300 ms per character,
   the per-character part divided by the utterance's rate: some browsers never
   fire `end` or `error`, so past it the player cancels the speech and

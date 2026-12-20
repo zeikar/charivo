@@ -11,6 +11,17 @@ import { type TTSPlayer, TTSOptions } from "@charivo/core";
 const SPEECH_BASE_MS = 10_000;
 const SPEECH_PER_CHAR_MS = 300;
 
+export interface WebTTSPlayerOptions {
+  /**
+   * The language of the lines (a BCP 47 tag such as `"en"` or `"ko-KR"`), set
+   * on every utterance. Without a voice chosen, the browser picks one for it;
+   * left unset, it reads every line in its own default voice, whatever the
+   * line's language. Keep it to the chosen voice's language, if one is chosen:
+   * some engines pick by `lang` and ignore the voice.
+   */
+  lang?: string;
+}
+
 /**
  * Web TTS Player - TTS Player that uses the Web Speech API
  *
@@ -21,6 +32,7 @@ const SPEECH_PER_CHAR_MS = 300;
 class WebTTSPlayer implements TTSPlayer {
   readonly playbackMode = "web-speech" as const;
   private synthesis: SpeechSynthesis;
+  private lang?: string;
   private voices: SpeechSynthesisVoice[] = [];
   private defaultVoice?: SpeechSynthesisVoice;
   // The utterance whose speak() is still pending, if any. Only this one may
@@ -28,10 +40,11 @@ class WebTTSPlayer implements TTSPlayer {
   // are ignored, so they can never touch a newer one.
   private active: { disarm(): void } | null = null;
 
-  constructor() {
+  constructor(options?: WebTTSPlayerOptions) {
     if (typeof window === "undefined" || !window.speechSynthesis) {
       throw new Error("Web Speech API is not supported in this environment");
     }
+    this.lang = options?.lang;
 
     this.synthesis = window.speechSynthesis;
     this.loadVoices();
@@ -63,6 +76,7 @@ class WebTTSPlayer implements TTSPlayer {
       this.cancelQueued();
 
       const utterance = new SpeechSynthesisUtterance(text);
+      if (this.lang) utterance.lang = this.lang;
 
       if (options) {
         if (options.rate !== undefined)
@@ -157,6 +171,6 @@ class WebTTSPlayer implements TTSPlayer {
   }
 }
 
-export function createWebTTSPlayer(): TTSPlayer {
-  return new WebTTSPlayer();
+export function createWebTTSPlayer(options?: WebTTSPlayerOptions): TTSPlayer {
+  return new WebTTSPlayer(options);
 }

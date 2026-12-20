@@ -27,6 +27,10 @@ player declares `"audio"` mode with neither. Players that only implement
 `speak()` (no `generateAudio()` or `generateAudioStream()`, e.g. the Web
 Speech API) must use `"web-speech"` mode instead.
 
+`createWebTTSPlayer({ lang })` sets `lang` (a BCP 47 tag such as `"ko-KR"`) on
+every utterance, so a browser in another language picks a voice for the
+character's; without it the browser reads every line in its own default voice.
+
 The Web Speech player (`@charivo/tts/web`) gives each utterance a deadline of
 10 s plus 300 ms per character (the per-character part divided by the
 utterance's rate), because some browsers never fire `end` or `error` for it:

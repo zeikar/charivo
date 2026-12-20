@@ -54,6 +54,30 @@ function speakWithoutEnd(
 const HELLO_DEADLINE_MS = 10_000 + 5 * 300;
 
 describe("WebTTSPlayer", () => {
+  it("sets the language it was made with on every utterance", async () => {
+    const player = createWebTTSPlayer({ lang: "ko-KR" });
+    const first = speakWithoutEnd(player, "안녕");
+    expect(first.utterance.lang).toBe("ko-KR");
+    first.utterance.onend?.({} as SpeechSynthesisEvent);
+    await first.promise;
+    const second = speakWithoutEnd(player, "잘 자", { rate: 1 });
+    expect(second.utterance.lang).toBe("ko-KR");
+    second.utterance.onend?.({} as SpeechSynthesisEvent);
+    await second.promise;
+  });
+
+  it.each([
+    ["without one", undefined],
+    ["with an empty one", { lang: "" }],
+  ])("leaves the language to the browser when made %s", async (_, options) => {
+    const player = createWebTTSPlayer(options);
+    const { utterance, promise } = speakWithoutEnd(player, "hello");
+    // The stub leaves it unset; a browser reads "" as its own default.
+    expect(utterance.lang).toBeFalsy();
+    utterance.onend?.({} as SpeechSynthesisEvent);
+    await promise;
+  });
+
   it("configures utterance with provided options", async () => {
     vi.useFakeTimers();
 
