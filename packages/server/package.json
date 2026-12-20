@@ -1,6 +1,6 @@
 {
   "name": "@charivo/server",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "description": "Server-side providers for Charivo: OpenAI and Gemini for LLM, TTS, STT, and realtime session bootstrap, plus an OpenClaw LLM provider and a local mlx-audio TTS provider",
   "exports": {
     "./openai": {
