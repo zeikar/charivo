@@ -89,6 +89,10 @@ lip-sync, expressions, motions and gaze. What differs with Iki:
 - **Framing.** `renderer.setView({ x, y, width, height })` frames that region
   (centre and size in model units, `y` up) instead of the model's own box,
   for example a full body whose raised arm leaves the box.
+- **Loops.** `renderer.setLoop(name)` switches the model's continuous loop to
+  one its file declares, such as `"Listening"` or `"Thinking"`, and `"Idle"`
+  goes back to rest; the engine crossfades between them. It returns `false`
+  for a loop the model doesn't declare.
 - **Taps and motion audio.** Iki has no tap motions and its clips carry no
   audio, so a tap does nothing and `muteSound` has nothing to mute.
 

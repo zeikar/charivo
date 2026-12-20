@@ -94,6 +94,16 @@ it returns exposes:
   `IkiPlayer.setView`, callable before `initialize()` and kept across loads.
   Not part of the `Renderer` contract, so call it on the renderer, not the
   `RenderManager`. `IkiView` is re-exported.
+- `setLoop(name)` — switch the model's loop, the continuous animation written
+  over the procedural idle on the axes it animates: one its `loops` declare
+  (e.g. `"Listening"` while the user types, `"Thinking"` while a reply is on
+  its way), or `"Idle"` to go back to rest. The engine's `IkiMotion.setLoop`,
+  which crossfades from the pose on screen. With a model loaded, it returns
+  `false` for a loop the model doesn't declare, and the loop on screen stays.
+  The loop it switched to is kept across loads: a model loaded later starts in
+  it if it declares it. Before a model is loaded it returns `false` and keeps
+  the name for the first one. Like `setView`, not part of the `Renderer`
+  contract: call it on the renderer.
 - `lookAt({ x, y })` — sets the gaze target (each clamped to `-1..1`, `y=1`
   up; a non-finite pair is ignored); see "Gaze".
 - `clearGaze()` — forgets the target and lets the engine spring the eyes back to
@@ -157,8 +167,8 @@ Each frame runs in this order, and a later write wins:
 
 | Step | Writes |
 | --- | --- |
-| 1. Idle (`IkiMotion`) | blink (and the brows' dip with it, on a model that declares brows), breath, the ambient sway that hair physics follows, a gentle sway of the arms (on a model that declares `ParamArmL`/`R` and `ParamElbowL`/`R`), and the gaze and head: the eyes hold a point and the head follows it over its own slow drift — on a model that declares an `Idle` loop (`loops.Idle`), on the head axes its clips leave |
-| 2. Clips (`IkiMotion`) | the `Idle` loop, the host's gaze target over the eye axes it animates, then the one-shot from `playMotionByGroup` over it |
+| 1. Idle (`IkiMotion`) | blink (and the brows' dip with it, on a model that declares brows), breath, the ambient sway that hair physics follows, a gentle sway of the arms (on a model that declares `ParamArmL`/`R` and `ParamElbowL`/`R`), and the gaze and head: the eyes hold a point and the head follows it over its own slow drift — under a declared loop (`loops.Idle`, or the one `setLoop` chose), on the head axes its clips leave |
+| 2. Clips (`IkiMotion`) | the loop `setLoop` chose (`Idle` until then), the host's gaze target over the eye axes it animates, then the one-shot from `playMotionByGroup` over it |
 | 3. Expressions (`IkiMotion`) | the active expression, or its fade back to base |
 | 4. Physics and chains (`IkiMotion`) | hair sway outputs, reading the head steps 1–3 wrote |
 | 5. Lip-sync (adapter) | `ParamMouthOpenY`, while lip-sync is enabled |
@@ -181,7 +191,8 @@ changelog warns against, and the 10° per unit is the engine's.
   while the head keeps its turn toward the target, and the pitch returns to the
   target over the clip's fade-out. The eyes stay on the target unless the clip
   or an expression drives them, in which case that wins.
-- Under a declared `Idle` loop its clips own the head axes they animate, and
+- Under a declared loop (`Idle`, or the one `setLoop` chose) its clips own the
+  head axes they animate, and
   the engine keeps the drift and the gaze follow on the rest. On an eye axis
   the loop animates, the host's target wins while one is set, and the loop's
   curve plays again once it is cleared. The adapter writes no head or eye

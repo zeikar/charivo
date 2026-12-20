@@ -211,6 +211,26 @@ const IDLE_FIXTURE: IkiModel = {
   },
 };
 
+// A model with a `Listening` loop that holds the mouth's form, which nothing
+// else here writes, at 0.6; instant fades, so a switch shows on the next frame.
+const LOOP_FIXTURE: IkiModel = {
+  ...FIXTURE,
+  physics: undefined,
+  expressions: undefined,
+  motions: undefined,
+  loops: {
+    Listening: [
+      {
+        description: "Listens, mouth set.",
+        duration: 2,
+        fadeIn: 0,
+        fadeOut: 0,
+        curves: [{ parameter: StandardParameter.MouthForm, keys: [[0, 0.6]] }],
+      },
+    ],
+  },
+};
+
 // ── rAF pump: faithful enough to observe "cancelled" and re-arm behavior ────
 
 let nextRafId = 0;
@@ -765,6 +785,68 @@ describe("IkiRenderer / IkiMotion integration", () => {
 
     it("is inert before a model is ready", () => {
       expect(() => renderer.clearGaze()).not.toThrow();
+    });
+  });
+
+  describe("setLoop", () => {
+    it("switches to a loop the model declares, and back to Idle", async () => {
+      served = LOOP_FIXTURE;
+      await renderer.loadModel("/x.iki");
+      const store = playerRegistry.instances[0]!.store;
+      pumpTo(0, 300);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0, 2);
+
+      expect(renderer.setLoop("Listening")).toBe(true);
+      pumpTo(400, 700);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0.6, 2);
+
+      expect(renderer.setLoop("Idle")).toBe(true);
+      pumpTo(800, 1100);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0, 2);
+    });
+
+    it("declines a loop the model lacks and keeps the one on screen", async () => {
+      served = LOOP_FIXTURE;
+      await renderer.loadModel("/x.iki");
+      const store = playerRegistry.instances[0]!.store;
+      renderer.setLoop("Listening");
+      pumpTo(0, 300);
+
+      expect(renderer.setLoop("Thinking")).toBe(false);
+      pumpTo(400, 700);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0.6, 2);
+    });
+
+    it("starts a model loaded later in the loop switched to, but not in one declined", async () => {
+      served = LOOP_FIXTURE;
+      await renderer.loadModel("/x.iki");
+      renderer.setLoop("Listening");
+      expect(renderer.setLoop("Thinking")).toBe(false);
+      await renderer.loadModel("/x.iki");
+      const store = playerRegistry.instances[0]!.store;
+      pumpTo(0, 300);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0.6, 2);
+    });
+
+    it("forgets the loop on destroy", async () => {
+      served = LOOP_FIXTURE;
+      await renderer.loadModel("/x.iki");
+      renderer.setLoop("Listening");
+      await renderer.destroy();
+      await renderer.initialize();
+      await renderer.loadModel("/x.iki");
+      const store = playerRegistry.instances[1]!.store;
+      pumpTo(0, 300);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0, 2);
+    });
+
+    it("declines before a model is ready, and starts the next model in the loop asked for", async () => {
+      expect(renderer.setLoop("Listening")).toBe(false);
+      served = LOOP_FIXTURE;
+      await renderer.loadModel("/x.iki");
+      const store = playerRegistry.instances[0]!.store;
+      pumpTo(0, 300);
+      expect(store.get(StandardParameter.MouthForm)).toBeCloseTo(0.6, 2);
     });
   });
 

@@ -59,6 +59,8 @@ export class IkiRendererImpl implements Renderer, MouseTrackable, IkiRenderer {
   private gaze?: GazeCoordinates;
   /** Where the mouse gaze is measured from; unset = canvas centre. */
   private gazeOrigin?: GazeOrigin;
+  /** The loop last switched to, or asked for before a model: each model loaded after starts in it. */
+  private loop = "Idle";
   private lipSyncEnabled = false;
   private mouthOpen = 0;
 
@@ -124,6 +126,8 @@ export class IkiRendererImpl implements Renderer, MouseTrackable, IkiRenderer {
       (id, value) => player.setParameter(id, value),
     );
     if (this.gaze) this.motion.setGazeTarget(this.gaze.x, this.gaze.y);
+    // A new IkiMotion starts in "Idle"; a name this model lacks leaves it there.
+    if (this.loop !== "Idle") this.motion.setLoop(this.loop);
 
     // Motion first: rAF callbacks fire in request order, so starting the
     // motion loop before the engine's own render loop means the pose is
@@ -244,6 +248,17 @@ export class IkiRendererImpl implements Renderer, MouseTrackable, IkiRenderer {
     this.motion?.clearGazeTarget();
   }
 
+  setLoop(name: string): boolean {
+    if (!this.motion) {
+      this.loop = name;
+      return false;
+    }
+    const switched = this.motion.setLoop(name);
+    // A loop this model declined isn't handed to the next one either.
+    if (switched) this.loop = name;
+    return switched;
+  }
+
   /**
    * Frame `view` (centre and size in model units, +y up) instead of the
    * model's box, e.g. a full body whose raised arm leaves the box; no argument
@@ -352,6 +367,7 @@ export class IkiRendererImpl implements Renderer, MouseTrackable, IkiRenderer {
     this.motion = undefined;
     this.model = undefined;
     this.gaze = undefined;
+    this.loop = "Idle";
     this.player?.destroy();
     this.player = undefined;
   }

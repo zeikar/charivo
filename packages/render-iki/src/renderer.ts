@@ -41,6 +41,18 @@ export interface IkiRenderer extends Renderer, MouseTrackable {
    */
   clearGaze(): void;
   setGazeOrigin(origin?: GazeOrigin): void;
+  /**
+   * Switch the model's loop, the continuous animation written over the
+   * procedural idle on the axes it animates: one its `loops` declare, such as
+   * `"Listening"` or `"Thinking"`, or `"Idle"` to return to its resting loop
+   * (`loops.Idle`, or the procedural idle alone). The engine crossfades from
+   * the pose on screen. With a model loaded, returns `false` for a loop it
+   * doesn't declare, and the loop on screen stays. The loop switched to is
+   * kept across loads: a model loaded later starts in it when it declares it.
+   * Before a model is loaded, returns `false` and keeps the name for the
+   * first one.
+   */
+  setLoop(name: string): boolean;
   getAvailableExpressions(): string[];
   getAvailableMotionGroups(): Record<string, number>;
   /** The catalog with the descriptions the `.iki` file declares. */
