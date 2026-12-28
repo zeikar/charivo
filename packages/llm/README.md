@@ -209,9 +209,20 @@ methods are removed; `submit({ kind: "user", text }).done` replaces them. The br
 one forwarding emitter (`llm.setEventEmitter`) that passes each event to the
 body attached at that moment and drops it when none is, so tool events reach the
 current bus and never a detached one. `setCharacter`, `clearHistory` and
-`getHistory` go to the manager; `dispose()` cancels the live turn and clears the
-history; detaching the brain (`setBody(null)`) cancels the live turn. All but
-`clearHistory` and `getHistory` also discard what is [prepared](#prepare).
+`getHistory` go to the manager. Detaching the brain (`setBody(null)`) cancels the
+live turn; `dispose()` detaches it and clears the history, so attach it again to
+use it after that. `setCharacter`, detaching and `dispose()` also discard what is
+[prepared](#prepare).
+
+**Calls from a listener.** The brain does one thing at a time. A call made from a
+listener of its events (or from an abort listener or the LLM client while the
+brain is calling it) takes effect in call order, once the call in
+progress is done. A nested `submit()` still returns its turn at once and makes it
+the live one, but its `message:sent` and history write come after it returns.
+Following a `submit()` with `clearHistory()` or `setCharacter()` gives the same
+result inside a listener as outside one. Whether an `auto` input responds is
+decided at the call, though: right after a nested `interrupt()` the floor still
+holds the line being cut, so the input is `silent`.
 
 ### `submit()` and its results
 
@@ -249,7 +260,7 @@ the next reply while the live one is spoken, and holds it:
 
 ```ts
 const live = brain.submit({ kind: "user", text: "Hello" });
-const next = brain.prepare!({ kind: "direction", text: "Move on to the news." });
+const next = brain.prepare({ kind: "direction", text: "Move on to the news." });
 
 await live.done;
 await next.submit().done; // or next.discard()
@@ -269,14 +280,20 @@ otherwise).
   older messages that an ordinary `submit()` would have evicted: usually one
   turn and its directions, more when the replies after it have lost their
   prompts (to a `replaceKey`, say).
-- **When history changes.** Whenever the brain writes an input, commits or rolls
-  back a reply, or clears history, the request is aborted, its reply dropped and
-  a new request built by the same rule. A held reply therefore always answers
-  history as it stands, and each such change costs a request, so write silent
-  inputs before preparing where you can. That includes a write made by `review`:
-  one that submits a silent input every time it runs drops the reply it is
-  reviewing and has the request made again, without end. Writes made on the
-  manager directly are not seen.
+- **When history changes.** A held reply is compared with history as it stands,
+  so one that no longer answers it is never performed. Once an input is written,
+  a reply committed or rolled back, or history cleared, a finished reply is
+  requested again by the same rule, which costs a request each time. A reply
+  still being generated or reviewed is left to finish and is requested again
+  when the brain is next called or its live turn moves on; submitted before
+  that, the turn generates its own. With several preparations, a finished one
+  waits in the same way while another's outdated request is still under way. A
+  `review` may therefore write to history
+  while it runs without the request being made again without end; a write it
+  leaves for after it has returned still costs a request each time. The
+  comparison is by message object. A custom manager whose `getHistory()` returns
+  fresh copies never has a held reply used and pays for a request at nearly
+  every call, so do not prepare with one.
 - **When nothing is prepared.** While the manager has a registered tool, or no
   `getRegisteredTools` to ask, since a tool would act before its turn; and for an
   input with `history: { replaceKey }`, since the request would show the entry it
@@ -284,12 +301,12 @@ otherwise).
   when a tool was registered after the reply was prepared: that reply is dropped.
 - **`submit()`** is `brain.submit(input)` with the reply taken from the
   preparation: the same events and history writes. A reply still being generated
-  or reviewed is waited for. When retiring the live turn changes history (its
-  reply is rolled back unheard), the held reply is dropped and the turn
-  generates its own. A `null` from `review` ends it `silent`; a failed
+  or reviewed is waited for. When history has changed since its request, also by
+  retiring the live turn (its reply is rolled back unheard), the held reply is
+  dropped and the turn generates its own. A `null` from `review` ends it `silent`; a failed
   request or `review` ends it `failed` at `generate`. It throws
   `CharivoStateError` on a second call and once discarded.
-- **`discard()`** aborts the request and drops the reply, with no event and no
+- **`discard()`** aborts a request still under way and drops the reply, with no event and no
   history write. It does nothing once submitted or discarded.
 - `interrupt()` keeps preparations. `setCharacter()`, `setBody(null)` and
   `dispose()` discard them all.
@@ -308,10 +325,10 @@ auto/keep, `direction` must/ephemeral); the brain applies them like this.
   `ephemeral: true`. The policy applies whatever `respond` is. An input the
   manager refuses to store ends the turn `failed` at `generate` with that state
   error and makes no request.
-- **Latest wins.** A responding `submit()` retires the live turn: its request is
-  aborted through its `AbortSignal`, its performance is cancelled and it settles
-  `cancelled`. History order is call order at any reentrancy depth, and an
-  unheard reply is rolled back synchronously at retirement, so it neither
+- **Latest wins.** A responding `submit()` retires the live turn: a request still
+  under way is aborted through its `AbortSignal`, its performance is cancelled and it settles
+  `cancelled`. History order is call order, also for calls from a listener, and an
+  unheard reply is rolled back at retirement, so it neither
   reaches the next request nor costs an older entry its place in a bounded
   history. A rejected stop of the retired performance keeps that speech
   unsettled, and the newer turn ends `failed` at `tts` with it.
@@ -329,7 +346,8 @@ pruning does not take it for a reply that lost its prompt.
 
 `review({ input, reply: { text, affect? }, directions })` is awaited after
 generation and before presentation; for a prepared reply that is while it is
-held. `input` is the `Message` the reply answers, its `id` the turn's. The reply
+held. `input` is the `Message` the reply answers, its `id` the turn's; it and
+`directions` are copies. The reply
 it returns is the one presented, so it can rewrite the text or attach an
 `affect` cue or `instructions` (the speaking style of this reply); returning
 `null` ends the turn `silent` with nothing presented, no `message:received`, and the input's history

@@ -413,9 +413,12 @@ await next.submit().done; // or next.discard()
   an input that resolves to `respond: "must"` can be prepared.
 - The request is built once no live turn can still commit a reply: at once, or
   when the live turn's reply is committed or that turn ends without one.
-- A held reply is rebuilt whenever the brain changes history (an input written, a
-  reply committed or rolled back, `clearHistory()`), so it always answers history
-  as it stands. Each rebuild costs a request.
+- A held reply that history has changed under (an input written, a reply
+  committed or rolled back, `clearHistory()`) is never performed. It is requested
+  again, which costs a request each time; one still being generated is left to
+  finish first, and requested again when the brain is next called or its live
+  turn moves on. With several preparations, a finished one waits in the same way
+  while another's outdated request is still under way.
 - A server route does see these requests: possibly several with one `input.id`,
   and possibly for a line nobody says. One that keeps a transcript by `input.id`
   must treat them as provisional until the browser reports the turn's outcome.
@@ -424,9 +427,10 @@ await next.submit().done; // or next.discard()
   generates as an ordinary turn, also when a tool was registered after the reply
   was prepared.
 - `submit()` is `brain.submit(input)` with the held reply, waiting for one still
-  being generated. If retiring the live turn takes its unheard reply back out of
-  history, the held reply is dropped and the turn generates its own.
-- `discard()` aborts the request and drops the reply. `setCharacter()`, detaching
+  being generated. If history has changed since its request, also by retiring the
+  live turn (which takes an unheard reply back out), the held reply is dropped
+  and the turn generates its own.
+- `discard()` aborts a request still under way and drops the reply. `setCharacter()`, detaching
   the brain and `dispose()` discard everything held; `interrupt()` does not.
 
 **`review`** runs between generation and presentation:
@@ -434,7 +438,7 @@ await next.submit().done; // or next.discard()
 ```ts
 const brain = createCascadeBrain(manager, {
   review: ({ input, reply, directions }) => {
-    // `input` is the `Message` the reply answers; its `id` is the turn's.
+    // `input` is a copy of the `Message` the reply answers; its `id` is the turn's.
     // `directions` is a snapshot of the direction entries behind this request.
     if (reply.text.includes("[spoiler]")) return null; // turn ends `silent`
     return { ...reply, text: reply.text.replace("[spoiler]", "") };
@@ -447,6 +451,10 @@ The reply `review` returns is the one presented; `null` presents nothing (no
 `failed` at `generate`. `reply.affect` is the request-local expression described
 in [Avatar Tool Calling](#avatar-tool-calling). `reply.instructions`, which only
 `review` sets, is the reply's [speaking style](./tts.md#speaking-style).
+
+The brain does one thing at a time: a call made from a listener of its events
+takes effect in call order, once the call in progress is done. Such a `submit()`
+returns its turn at once, before its `message:sent` and history write.
 
 A `Charivo` instance hosts one brain. A cascade reply is one string, so the
 cut-off result carries the full `text`, `""`, or no `heardText`; it is not

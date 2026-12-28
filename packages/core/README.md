@@ -404,6 +404,9 @@ event bus plus `perform()`, `react()`, `interrupt()` and `getFloor()`.
   and made again.
 - `message:sent { message }` is emitted once for every submitted input, and a
   turn's id is that message's id. A prepared input emits it on `submit()`.
+- Any method may be called from a listener of the brain's events. It takes effect
+  in call order, once the call in progress is done, so a nested `submit()` can
+  return before its `message:sent`.
 
 The cascade implementation, its policies and its history rules are in the
 [`@charivo/llm` README](../llm/README.md#cascade-brain).

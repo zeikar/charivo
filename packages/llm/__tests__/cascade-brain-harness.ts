@@ -4,7 +4,6 @@ import type {
   Character,
   CharivoEventBus,
   CharivoEventEmitter,
-  ConversationBrain,
   GazeCoordinates,
   GenerateResponseOptions,
   HistoryRollback,
@@ -582,7 +581,7 @@ export const character: Character = {
 
 export interface Harness {
   charivo: Charivo;
-  brain: ConversationBrain;
+  brain: ReturnType<typeof createCascadeBrain>;
   render: GateableRenderManager;
   tts: GateableTTSManager;
   client: GateableLLMClient;

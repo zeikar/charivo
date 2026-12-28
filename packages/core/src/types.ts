@@ -244,6 +244,11 @@ export interface CharacterBody extends CharivoEventBus {
  * The conversation brain `Charivo` hosts: it decides what the character says
  * and drives the {@link CharacterBody} to say it. Attach one with
  * `Charivo.attachBrain()`.
+ *
+ * Every method may be called from a listener of the brain's own events. Such a
+ * call takes effect in call order, once the call that raised the event is
+ * done, so `submit()` can return before its `message:sent` and `getHistory()`
+ * before the change shows.
  */
 export interface ConversationBrain {
   /** Called by `attachBrain` with the body, and by `detachBrain` with `null`. */
@@ -262,14 +267,16 @@ export interface ConversationBrain {
    * cannot prepare omits it. Throws `CharivoStateError` when no body is
    * attached and for an input that does not resolve to `respond: "must"`.
    *
-   * The request shows `input` for that request only. It is built once no live
+   * The request shows `input` for that request only. It is made when no live
    * turn can still commit a reply: at once when none is live or the live one
    * has committed, otherwise when the live turn commits its reply or ends
-   * without one. Whenever the brain changes history after that (an input
-   * written, a reply committed or rolled back, a clear), the request is
-   * aborted, its reply dropped and a new request built by the same rule, so a
-   * held reply always answers history as it stands, at the cost of a request
-   * each time.
+   * without one. A held reply that history has changed under (an input written,
+   * a reply committed or rolled back, a clear) is requested again by the same
+   * rule, at the cost of a request each time. One still being generated is left
+   * to finish, and requested again when the brain is next called or its live
+   * turn moves on; a finished one waits in the same way while another
+   * preparation's outdated request is under way. `submit()` never performs an outdated reply: it drops it and
+   * generates as an ordinary turn.
    *
    * Nothing is prepared, and `submit()` generates as an ordinary turn, while
    * tools are registered or cannot be ruled out, since a tool would act before
@@ -315,15 +322,15 @@ export interface BrainPreparation {
   /**
    * `ConversationBrain.submit()` for the prepared input, with the reply taken
    * from here. One still being generated or reviewed is waited for; with none
-   * held, or when retiring the live turn changes history and so drops it, the
-   * turn generates its own. A request or review that failed ends the turn
-   * `failed` at `generate`. Throws `CharivoStateError` on a second call and
-   * once discarded.
+   * held, or when history has changed since its request (retiring the live
+   * turn can change it), the turn generates its own. A request or review that
+   * failed ends the turn `failed` at `generate`. Throws `CharivoStateError` on
+   * a second call and once discarded.
    */
   submit(): BrainTurn;
   /**
-   * Aborts the request and drops the reply, with no event and no history
-   * write. Does nothing once submitted or discarded.
+   * Aborts a request still under way and drops the reply, with no event and no
+   * history write. Does nothing once submitted or discarded.
    */
   discard(): void;
 }
@@ -1137,7 +1144,8 @@ export interface EventMap {
    * turn that settles cancelled, on the cascade path only; the realtime path
    * keeps its own contract and never emits this. `turnId` is the id of the turn's
    * input message, and the `message:sent` carrying that id always precedes
-   * this event.
+   * this event. A listener that submits a responding input every time it fires
+   * never ends, since that input cancels the one before it.
    */
   "turn:cancelled": { turnId: string };
   "tts:audio:start": { characterId?: string };

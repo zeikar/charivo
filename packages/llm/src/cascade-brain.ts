@@ -1,7 +1,6 @@
 import {
   CharivoStateError,
   toCharivoError,
-  type AffectCue,
   type BrainHistoryPolicy,
   type BrainInput,
   type BrainPreparation,
@@ -11,7 +10,6 @@ import {
   type CharacterBody,
   type CharivoError,
   type ConversationBrain,
-  type EventMap,
   type HistoryRollback,
   type LLMManager,
   type Message,
@@ -19,28 +17,12 @@ import {
   type PerformanceResult,
 } from "@charivo/core";
 import { resolveBrainInput } from "./brain-input";
-
-/** A reply as `review` sees it and returns it. */
-export interface CascadeReply {
-  text: string;
-  /** Shown when the reply is performed. */
-  affect?: AffectCue;
-  /** How it is spoken; see `PerformRequest.instructions`. */
-  instructions?: string;
-}
-
-/** What `review` is handed for one reply. */
-export interface CascadeReviewInput {
-  /** What the reply answers; its `id` is the turn's (`BrainTurn.id`). */
-  input: Message;
-  reply: CascadeReply;
-  /**
-   * The `direction` entries of the request the reply came from: those in
-   * history when it was built, plus `input` when that is a direction only the
-   * request showed (an ephemeral one, or any a preparation answers).
-   */
-  directions: Message[];
-}
+import {
+  requestReply,
+  type CascadeReply,
+  type CascadeReview,
+  type ReplyRequest,
+} from "./cascade-reply";
 
 export interface CascadeBrainOptions {
   /**
@@ -48,96 +30,59 @@ export interface CascadeBrainOptions {
    * one presented; `null` ends the turn `silent` with nothing presented; a
    * throw ends it `failed` at `generate`.
    */
-  review?: (
-    input: CascadeReviewInput,
-  ) => CascadeReply | null | Promise<CascadeReply | null>;
+  review?: CascadeReview;
 }
 
-/**
- * One submitted input that responds. It is live while it is
- * `CascadeBrain.live` (`isLive`). A live turn whose performance has ended is
- * finished a microtask later; until then it is live but no longer under way
- * (`hasTurnUnderway`), which is what `auto` asks.
- *
- * Retiring it (B6): a newer turn takes its place and its queue position
- * first. After that turn's `message:sent`, the retired one's performance is
- * cancelled, an unheard reply rolled back and `done` settled; then queued
- * inputs are written, its request aborted and its `turn:cancelled` emitted.
- */
+/** One submitted input that responds. */
 interface CascadeTurn {
-  id: string;
-  /** The body it was submitted on, which hears its `turn:cancelled`. */
+  /** The body it was submitted on, which hears all its events. */
   body: CharacterBody;
-  abortController: AbortController;
-  /** The request its preparation had built, when it was submitted from one. */
-  prepared?: PreparedRequest;
-  /** Undoes the input's own write, for a live generation failure (B7). */
+  message: Message;
+  history: BrainHistoryPolicy;
+  request?: ReplyRequest;
+  /** Undoes the input's own write, for a failed generation. */
   inputRollback?: HistoryRollback;
-  /** The reply, once generated. */
-  text?: string;
+  /** The reviewed reply, once there is one. */
+  text: string;
   performance?: PerformanceHandle;
-  /** Undoes the reply's commit, for a cancellation nobody heard (B11). */
+  /** Undoes the reply's write; set once the reply is in history. */
   replyRollback?: HistoryRollback;
-  /** Set when committing the reply threw; the turn then fails at `generate`. */
-  commitFailure?: CharivoError;
-  /** The cancel of its performance, when retiring it cancelled one. */
-  cancelling?: Promise<void>;
-  /** How it settled, once it has. */
-  result?: BrainTurnResult;
   settle(result: BrainTurnResult): void;
 }
 
-/**
- * An input's place in the write queue, taken when it is submitted, so
- * history order is call order, including for a submit() made from an event
- * listener. An `ephemeral` entry is removed without a write; a responding
- * one still queues, so its request waits for every input ahead of it.
- */
-interface QueueEntry {
-  message: Message;
-  history: BrainHistoryPolicy;
-  /** The turn of an input that responds. */
-  turn?: CascadeTurn;
-  /** Settles an input that does not respond, once its write has. */
-  settleSilent?: (result: BrainTurnResult) => void;
-}
-
-/** A preparation's request, and the reply it will hold. */
-interface PreparedRequest {
-  abortController: AbortController;
-  /** `CascadeBrain.historyVersion` as it was built: stale once that moves. */
-  historyVersion: number;
-  /** As `CascadeBrain.generate` returns it. */
-  reply: Promise<CascadeReply | null>;
-}
-
-/** An input being prepared, neither submitted nor discarded. */
+/** An input being prepared. */
 interface Preparation {
   message: Message;
   history: BrainHistoryPolicy;
-  /** Unset while it waits to be built, or when nothing can be prepared. */
-  request?: PreparedRequest;
+  /** Made as soon as it can be, and again once outdated (`nextRequest`). */
+  request?: ReplyRequest;
 }
 
-class CascadeBrain implements ConversationBrain {
+/**
+ * Listeners, abort listeners, the LLM client and TTS can all call back into
+ * the brain synchronously. So a call has two parts:
+ *
+ * - What it decides, at once: which turn is `live`, which preparations are
+ *   still open, which body is attached, whether an `auto` input responds.
+ * - What follows from that (events, history, requests, the performance), in an
+ *   operation. One runs at a time, in call order (`run`), so a call made from
+ *   a callback waits for the operation that raised it, and no operation is
+ *   entered halfway.
+ *
+ * Whatever takes a turn out of `live` ends that turn, so each ends once.
+ */
+class CascadeBrain implements Required<ConversationBrain> {
   private body: CharacterBody | null = null;
+  /** The latest turn, until it ends or is cancelled. */
   private live?: CascadeTurn;
-  private readonly queue: QueueEntry[] = [];
-  /**
-   * Turns that stopped being live and are not retired yet, oldest first.
-   * Several can wait here: a `message:sent` listener may supersede the
-   * newer turn before that turn has retired its predecessor, and the
-   * nested call retires both before it writes anything.
-   */
-  private readonly superseded: CascadeTurn[] = [];
-  /** Submitting or discarding one takes it out. */
+  /** Neither submitted nor discarded. */
   private readonly preparations = new Set<Preparation>();
-  /** Moves with every change the brain makes to history. */
-  private historyVersion = 0;
+  private readonly waiting: Array<() => void> = [];
+  private running = false;
 
   constructor(
     private readonly llm: LLMManager,
-    private readonly review: CascadeBrainOptions["review"],
+    private readonly review: CascadeReview | undefined,
   ) {
     // One emitter for the manager's lifetime, forwarding to whichever body is
     // attached when an event is raised: tool events never reach a detached
@@ -150,30 +95,23 @@ class CascadeBrain implements ConversationBrain {
   }
 
   setBody(body: CharacterBody | null): void {
-    this.body = body;
-    if (body !== null) {
-      return;
-    }
-    // Only detaching retires the live turn.
-    this.discardPreparations();
-    const live = this.live;
-    if (live) {
-      cancelDetached(this.cancelTurn(live));
+    if (body) {
+      this.body = body;
+    } else {
+      logFailedStop(this.detach());
     }
   }
 
   setCharacter(character: Character): void {
-    this.llm.setCharacter(character);
-    // The manager may have cleared its history, and a prepared turn whose
-    // `message:sent` listener called this must not take its held reply.
-    this.historyVersion += 1;
-    this.discardPreparations();
+    const open = this.closePreparations();
+    this.run(() => {
+      abort(open);
+      this.llm.setCharacter(character);
+    });
   }
 
   clearHistory(): void {
-    this.llm.clearHistory();
-    this.historyVersion += 1;
-    this.refreshPreparations();
+    this.run(() => this.llm.clearHistory());
   }
 
   getHistory(): Message[] {
@@ -183,27 +121,28 @@ class CascadeBrain implements ConversationBrain {
   submit(input: BrainInput): BrainTurn {
     const body = this.requireBody("submit");
     const { message, respond, history } = resolveBrainInput(input);
+    // A turn whose performance has ended is no longer under way, though it
+    // stays live for a microtask more.
     const responds =
       respond === "must" ||
       (respond === "auto" &&
-        !this.hasTurnUnderway() &&
+        (!this.live || this.live.performance?.result !== undefined) &&
         body.getFloor().state === "idle");
-    if (!responds) {
-      // Leaves the live turn alone (B4); only its history policy applies.
-      const { done, settle } = createOutcome();
-      if (history === "ephemeral") {
-        body.emit("message:sent", { message });
-        settle({ status: "silent" });
-      } else {
-        this.queue.push({ message, history, settleSilent: settle });
-        body.emit("message:sent", { message });
-        this.writeQueued(null);
-        this.refreshPreparations();
-      }
-      return { id: message.id, done, cancel: () => Promise.resolve() };
+    if (responds) {
+      return this.startTurn(body, message, history);
     }
 
-    return this.startTurn(body, message, history);
+    const { done, settle } = createOutcome();
+    this.run(() => {
+      body.emit("message:sent", { message });
+      try {
+        this.write(message, history);
+        settle({ status: "silent" });
+      } catch (error) {
+        settle(failed("generate", "", toCharivoError("state", error)));
+      }
+    });
+    return { id: message.id, done, cancel: () => Promise.resolve() };
   }
 
   prepare(input: BrainInput): BrainPreparation {
@@ -217,7 +156,8 @@ class CascadeBrain implements ConversationBrain {
 
     const preparation: Preparation = { message, history };
     this.preparations.add(preparation);
-    this.refreshPreparations();
+    // Its request is made as soon as nothing is running and it can be.
+    this.run(() => undefined);
     return {
       id: message.id,
       submit: () => {
@@ -230,11 +170,103 @@ class CascadeBrain implements ConversationBrain {
           this.requireBody("submit"),
           message,
           history,
-          preparation.request,
+          preparation,
         );
       },
-      discard: () => this.discard(preparation),
+      discard: () => {
+        if (this.preparations.delete(preparation)) {
+          this.run(() => abort([preparation]));
+        }
+      },
     };
+  }
+
+  interrupt(): Promise<void> {
+    return this.cancel(this.live);
+  }
+
+  async dispose(): Promise<void> {
+    const stopped = this.detach();
+    try {
+      this.clearHistory();
+    } finally {
+      await stopped;
+    }
+  }
+
+  /**
+   * Runs `operation` once those before it are done: at once, unless called
+   * from a callback of one that is running. When none is left, the requests
+   * preparations need are made, so nothing has to remember to.
+   */
+  private run(operation: () => void): void {
+    if (this.running) {
+      this.waiting.push(operation);
+      return;
+    }
+    this.running = true;
+    try {
+      operation();
+    } finally {
+      for (
+        let next = this.waiting.shift() ?? this.nextRequest();
+        next;
+        next = this.waiting.shift() ?? this.nextRequest()
+      ) {
+        try {
+          next();
+        } catch (error) {
+          // Its caller has returned already.
+          console.error("A call queued on the cascade brain failed:", error);
+        }
+      }
+      this.running = false;
+    }
+  }
+
+  /**
+   * Makes the request of a preparation that can be prepared and has none, or
+   * whose reply came but no longer answers history. While any request under way
+   * is outdated, none is made again: a review that writes history on every run
+   * outdates its own request, so it would otherwise have them made without end.
+   */
+  private nextRequest(): (() => void) | undefined {
+    // The live turn may still commit its reply, or is about to be ended and
+    // may take it out again.
+    const { live } = this;
+    if (live && (!live.replyRollback || live.performance?.result)) {
+      return undefined;
+    }
+    for (const preparation of this.preparations) {
+      const { message, history, request } = preparation;
+      // The request for a keyed input would show it beside the entry it is to
+      // replace.
+      if (
+        typeof history === "string" &&
+        this.hasNoTools() &&
+        (!request ||
+          (request.settled &&
+            !this.isCurrent(request) &&
+            !this.awaitsOutdated()))
+      ) {
+        return () => {
+          preparation.request = requestReply(
+            this.llm,
+            this.review,
+            message,
+            true,
+          );
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /** Whether a preparation's request under way no longer answers history. */
+  private awaitsOutdated(): boolean {
+    return [...this.preparations].some(
+      ({ request }) => request && !request.settled && !this.isCurrent(request),
+    );
   }
 
   private requireBody(method: string): CharacterBody {
@@ -246,127 +278,110 @@ class CascadeBrain implements ConversationBrain {
     return this.body;
   }
 
-  /** Starts the turn of an input that responds, retiring the live one. */
+  /** Takes out every preparation, so none can be submitted any more. */
+  private closePreparations(): Preparation[] {
+    const open = [...this.preparations];
+    this.preparations.clear();
+    return open;
+  }
+
+  /**
+   * Retires the live turn and discards what is prepared. The body goes first,
+   * so no listener of either can submit or prepare again.
+   */
+  private detach(): Promise<void> {
+    this.body = null;
+    const open = this.closePreparations();
+    const stopped = this.interrupt();
+    this.run(() => abort(open));
+    return stopped;
+  }
+
+  /** Retires `turn`, if it is live, with no successor. */
+  private cancel(turn: CascadeTurn | undefined): Promise<void> {
+    if (!turn || this.live !== turn) {
+      return Promise.resolve();
+    }
+    this.live = undefined;
+    return new Promise((resolve) => {
+      this.run(() => resolve(this.retire(turn)));
+    });
+  }
+
   private startTurn(
     body: CharacterBody,
     message: Message,
     history: BrainHistoryPolicy,
-    prepared?: PreparedRequest,
+    preparation?: Preparation,
   ): BrainTurn {
     const { done, settle } = createOutcome();
-    const turn: CascadeTurn = {
-      id: message.id,
-      body,
-      abortController: prepared?.abortController ?? new AbortController(),
-      prepared,
-      settle,
-    };
-
-    // The newer turn is installed and queued before anything reentrant can
-    // run, so a submit() from any listener below comes later in call order,
-    // wins, and queues its input behind this one.
+    const turn: CascadeTurn = { body, message, history, text: "", settle };
     const previous = this.live;
     this.live = turn;
-    const entry: QueueEntry = { message, history, turn };
-    this.queue.push(entry);
-    if (previous) {
-      this.superseded.push(previous);
-    }
-    body.emit("message:sent", { message });
-    this.retireSuperseded();
-    if (previous) {
-      cancelDetached(previous.cancelling);
-      this.announce(previous);
-    }
-
-    if (this.isLive(turn)) {
-      // Every expected failure is settled inside run(); this keeps `done`
-      // from hanging on one that is not.
-      this.run(turn, entry).catch((error: unknown) => {
-        this.finish(
-          turn,
-          failed(
-            "generate",
-            turn.text ?? "",
-            toCharivoError("state", error, "The turn failed unexpectedly"),
-          ),
-        );
-      });
-    }
-
-    return {
-      id: message.id,
-      done,
-      cancel: () =>
-        this.isLive(turn) ? this.cancelTurn(turn) : Promise.resolve(),
-    };
+    this.run(() => this.begin(turn, previous, preparation));
+    return { id: message.id, done, cancel: () => this.cancel(turn) };
   }
 
-  interrupt(): Promise<void> {
-    const live = this.live;
-    return live ? this.cancelTurn(live) : Promise.resolve();
-  }
+  private begin(
+    turn: CascadeTurn,
+    previous: CascadeTurn | undefined,
+    preparation: Preparation | undefined,
+  ): void {
+    const { message, history } = turn;
+    turn.body.emit("message:sent", { message });
+    if (previous) {
+      logFailedStop(this.retire(previous));
+    }
 
-  async dispose(): Promise<void> {
-    this.discardPreparations();
-    const live = this.live;
+    if (preparation?.request) {
+      // Only the input's own write may come after what a held reply has seen.
+      if (this.isCurrent(preparation.request)) {
+        turn.request = preparation.request;
+      } else {
+        abort([preparation]);
+      }
+    }
     try {
-      if (live) {
-        await this.cancelTurn(live);
-      }
-    } finally {
-      // Those a listener of that cancel prepared.
-      this.discardPreparations();
-      this.clearHistory();
+      turn.inputRollback = this.write(message, history);
+    } catch (error) {
+      this.fail(turn, "generate", toCharivoError("state", error));
+      return;
     }
+    if (this.live !== turn) {
+      // Superseded or cancelled from a callback above: spare the request.
+      return;
+    }
+    turn.request ??= requestReply(
+      this.llm,
+      this.review,
+      message,
+      history === "ephemeral",
+    );
+    turn.request.reply
+      .then((reply) => this.run(() => this.present(turn, reply)))
+      .catch((error: unknown) =>
+        this.run(() => {
+          if (this.live === turn) {
+            undo(turn.inputRollback);
+            this.fail(turn, "generate", toCharivoError("provider", error));
+          }
+        }),
+      );
   }
 
-  private discard(preparation: Preparation): void {
-    if (this.preparations.delete(preparation)) {
-      preparation.request?.abortController.abort();
-    }
-  }
-
-  private discardPreparations(): void {
-    // All are out before the first abort, whose listener could submit another.
-    const discarded = [...this.preparations];
-    this.preparations.clear();
-    for (const { request } of discarded) {
-      request?.abortController.abort();
-    }
-  }
-
-  /**
-   * Drops every held request whose history has changed since, then builds
-   * those that can be. Called once the history changes of one operation are
-   * all made, so each preparation is rebuilt once for them and an abort
-   * listener that submits again finds them written.
-   */
-  private refreshPreparations(): void {
-    for (const preparation of this.preparations) {
-      const { request } = preparation;
-      if (request && request.historyVersion !== this.historyVersion) {
-        preparation.request = undefined;
-        request.abortController.abort();
-      }
-    }
-    for (const preparation of this.preparations) {
-      if (!preparation.request && this.canPrepare(preparation)) {
-        this.buildRequest(preparation);
-      }
-    }
-  }
-
-  private canPrepare({ history }: Preparation): boolean {
-    // A live turn's rollback is set once its reply is committed.
-    if (this.live && !this.live.replyRollback) {
+  /** Whether a held reply answers history as it stands, and no tool was missed. */
+  private isCurrent({ history }: ReplyRequest): boolean {
+    try {
+      const current = this.llm.getHistory();
+      return (
+        current.length === history.length &&
+        current.every((message, index) => message === history[index]) &&
+        this.hasNoTools()
+      );
+    } catch {
+      // Not lost: the request made instead reads it again and reports it.
       return false;
     }
-    // The request would show the input beside the entry it is to replace.
-    if (typeof history === "object") {
-      return false;
-    }
-    return this.hasNoTools();
   }
 
   /**
@@ -382,459 +397,153 @@ class CascadeBrain implements ConversationBrain {
     }
   }
 
-  private buildRequest(preparation: Preparation): void {
-    const abortController = new AbortController();
-    const { signal } = abortController;
-    let resolve!: (reply: Promise<CascadeReply | null>) => void;
-    const reply = new Promise<CascadeReply | null>((resolvePromise) => {
-      resolve = resolvePromise;
-    });
-    // The turn that takes the reply reports a failure; until one does, or
-    // when it is dropped, the rejection has no other handler.
-    reply.catch(() => undefined);
-    // Held before the client is called, which may call back into the brain.
-    preparation.request = {
-      abortController,
-      historyVersion: this.historyVersion,
-      reply,
-    };
-    resolve(
-      this.generate(preparation.message, {
-        ephemeral: true,
-        signal,
-        isCancelled: () => signal.aborted,
-      }),
-    );
-  }
-
-  /**
-   * Whether a turn is under way, as `auto` asks (B4): the live turn, unless
-   * its performance has ended and it is only waiting to be finished. Unlike
-   * `isLive`, which decides whether a turn may act further, this never
-   * counts that finished-but-live turn.
-   */
-  private hasTurnUnderway(): boolean {
-    const live = this.live;
-    return live !== undefined && !live.performance?.result;
-  }
-
-  /**
-   * Whether `turn` is the live one. A live turn whose performance has ended
-   * is finished after `performance.done`, or by the retirement of a newer
-   * submit() or a cancel when one comes first.
-   */
-  private isLive(turn: CascadeTurn): boolean {
-    return this.live === turn;
-  }
-
-  /**
-   * The live turn ended on its own with `result`. Its performance cancelled
-   * by someone else (an app `perform()`, the body's `interrupt()`) ends it
-   * `cancelled`, announced here.
-   */
-  private finish(turn: CascadeTurn, result: BrainTurnResult): void {
-    if (this.live !== turn) {
-      return;
-    }
-    this.live = undefined;
-    this.conclude(turn, result);
-    if (result.status === "cancelled") {
-      turn.body.emit("turn:cancelled", { turnId: turn.id });
-    }
-    this.refreshPreparations();
-  }
-
-  /** Settles `turn`, rolling back its reply when it was cancelled unheard. */
-  private conclude(turn: CascadeTurn, result: BrainTurnResult): void {
-    turn.result ??= result;
-    turn.settle(turn.result);
-    if (turn.result.status === "cancelled") {
-      this.rollBackUnheard(turn);
-    }
-  }
-
-  /**
-   * The logical half of retiring (B6), for every turn that has stopped being
-   * live: a performance still running is cancelled, and the turn settles
-   * from its performance's result, `cancelled` when it had none, with an
-   * unheard reply rolled back. A listener of the cancelled performance's end
-   * may submit again; its own call here finishes the turn from the result
-   * the cancel has already set, before any write of its own.
-   */
-  private retireSuperseded(): void {
-    for (;;) {
-      const turn = this.superseded[0];
-      if (!turn) {
-        return;
-      }
-      const performance = turn.performance;
-      if (performance && !performance.result) {
-        turn.cancelling = performance.cancel();
-        if (this.superseded[0] !== turn) {
-          // Finished by a call made from a listener of that cancel.
-          continue;
-        }
-      }
-      this.superseded.shift();
-      this.conclude(
-        turn,
-        performance?.result
-          ? outcome(turn, performance.result)
-          : { status: "cancelled", text: turn.text ?? "" },
-      );
-    }
-  }
-
-  /** Retires the live turn with no successor (B12), and announces it. */
-  private cancelTurn(turn: CascadeTurn): Promise<void> {
-    this.live = undefined;
-    this.superseded.push(turn);
-    this.retireSuperseded();
-    this.announce(turn);
-    return turn.cancelling ?? Promise.resolve();
-  }
-
-  /**
-   * The rest of retiring `turn`, once its successor, if any, is announced
-   * and queued: the queued inputs are written, then a cancelled turn's
-   * request is aborted and its `turn:cancelled` emitted, in that order, since
-   * an abort listener may submit again and has to find the input written.
-   */
-  private announce(turn: CascadeTurn): void {
-    this.writeQueued(null);
-    if (turn.result?.status === "cancelled") {
-      turn.abortController.abort();
-      turn.body.emit("turn:cancelled", { turnId: turn.id });
-    }
-    this.refreshPreparations();
-  }
-
-  /** B11: a committed reply whose cancelled performance nobody heard. */
-  private rollBackUnheard(turn: CascadeTurn): void {
-    const result = turn.performance?.result;
-    if (
-      turn.replyRollback &&
-      result?.status === "cancelled" &&
-      result.heardText === ""
-    ) {
-      turn.replyRollback();
-      this.historyVersion += 1;
-    }
-    turn.replyRollback = undefined;
-  }
-
-  /**
-   * Writes queued inputs head first, after retiring every superseded turn,
-   * so an unheard reply is rolled back before it can reach the next request
-   * or cost an older entry its place in a bounded history. Stops at the
-   * live turn's own entry unless that turn is the `requester`.
-   *
-   * A requester's own write keeps its rollback and ends the call, so the
-   * entries behind it stay queued until the requester's prompt is built
-   * (B4); its failure is thrown.
-   */
-  private writeQueued(requester: CascadeTurn | null): void {
-    this.retireSuperseded();
-    while (this.queue.length > 0) {
-      const head = this.queue[0]!;
-      const isOwn = requester !== null && head.turn === requester;
-      if (!isOwn && head.turn !== undefined && head.turn === this.live) {
-        return;
-      }
-
-      this.queue.shift();
-      try {
-        const rollback = this.store(head);
-        if (isOwn) {
-          requester.inputRollback = rollback;
-          return;
-        }
-        head.settleSilent?.({ status: "silent" });
-      } catch (error) {
-        if (isOwn) {
-          throw error;
-        }
-        // A retired turn has settled `cancelled` already, so an input the
-        // manager refuses is dropped and the queue behind it still written.
-        // An input that does not respond fails with that refusal (B5).
-        head.settleSilent?.(
-          failed("generate", "", toCharivoError("state", error)),
-        );
-      }
-    }
-  }
-
-  /** Writes an entry by its history policy (B5). */
-  private store(entry: QueueEntry): HistoryRollback | undefined {
-    const { message, history } = entry;
+  /** Writes an input by its history policy. */
+  private write(
+    message: Message,
+    history: BrainHistoryPolicy,
+  ): HistoryRollback | undefined {
     if (history === "ephemeral") {
       return undefined;
     }
-    const rollback =
-      history === "keep"
-        ? this.llm.addToHistory(message)
-        : this.llm.addToHistory(message, { replaceKey: history.replaceKey });
-    this.historyVersion += 1;
-    return rollback;
+    return history === "keep"
+      ? this.llm.addToHistory(message)
+      : this.llm.addToHistory(message, { replaceKey: history.replaceKey });
   }
 
-  /** B10: commits the reply of the live `turn` once it has rendered. */
-  private commitReply(
-    turn: CascadeTurn,
-    reply: Message,
-    performance: PerformanceHandle,
-    ephemeral: boolean,
-  ): void {
-    try {
-      // A reply to an ephemeral input has no stored prompt to lose (B5).
-      turn.replyRollback = ephemeral
-        ? this.llm.addToHistory(reply, { standalone: true })
-        : this.llm.addToHistory(reply);
-      this.historyVersion += 1;
-    } catch (error) {
-      // Recorded before the cancel, so the ended performance reads as this
-      // failure rather than a cancellation.
-      turn.commitFailure = toCharivoError(
-        "provider",
-        error,
-        "Failed to commit the character response",
-      );
-      // Keeps the uncommitted reply from being spoken. Nothing is speaking
-      // yet, so no stop is issued and this should not reject.
-      cancelDetached(performance.cancel());
-    }
-    this.refreshPreparations();
-  }
-
-  /** B7: a live turn's generation or review failed; its input is rolled back. */
-  private failGeneration(turn: CascadeTurn, error: unknown): void {
-    if (!this.isLive(turn)) {
+  private present(turn: CascadeTurn, reply: CascadeReply | null): void {
+    if (this.live !== turn) {
       return;
     }
-    if (turn.inputRollback) {
-      turn.inputRollback();
-      this.historyVersion += 1;
-    }
-    this.finish(
-      turn,
-      failed("generate", "", toCharivoError("provider", error)),
-    );
-  }
-
-  /**
-   * Generates and reviews the reply to `message`, for a turn and a
-   * preparation alike: `null` when review withheld it or it was cancelled
-   * first; rejects when the request or review failed. Makes the request
-   * before its first await.
-   */
-  private async generate(
-    message: Message,
-    {
-      ephemeral,
-      signal,
-      isCancelled,
-    }: {
-      /** The input is in the request only, not in history. */
-      ephemeral: boolean;
-      signal: AbortSignal;
-      isCancelled: () => boolean;
-    },
-  ): Promise<CascadeReply | null> {
-    // B9: taken with the request, so a later history write does not change
-    // it. A direction the turn has stored is in history already.
-    const directions: Message[] = [];
-    if (this.review) {
-      directions.push(
-        ...this.llm.getHistory().filter((entry) => entry.type === "direction"),
-      );
-      if (ephemeral && message.type === "direction") {
-        directions.push(message);
-      }
-    }
-
-    // B8: the last tool-chosen expression is held back and shown with the
-    // reply, so a reply that is withheld or superseded shows no face.
-    let toolAffect: AffectCue | undefined;
-    const interceptProjection = (event: string, payload: unknown): boolean => {
-      if (event !== "avatar:expression") {
-        return false;
-      }
-      const { expressionId } = payload as EventMap["avatar:expression"];
-      toolAffect = { expression: expressionId };
-      return true;
-    };
-
-    let text: string;
-    try {
-      text = await this.llm.generateResponse(message, {
-        callerOwnsHistory: true,
-        ephemeral,
-        isCancelled,
-        signal,
-        interceptProjection,
-      });
-    } catch (error) {
-      throw toCharivoError(
-        "provider",
-        error,
-        "Failed to generate a character response",
-      );
-    }
-    const affect = toolAffect;
-    const reply: CascadeReply = { text, ...(affect ? { affect } : {}) };
-    if (!this.review) {
-      return reply;
-    }
-    if (isCancelled()) {
-      return null;
-    }
-
-    let reviewed: CascadeReply | null;
-    try {
-      const answer: unknown = await this.review({
-        input: message,
-        reply,
-        directions,
-      });
-      if (answer !== null && !isCascadeReply(answer)) {
-        throw new TypeError(
-          "review must return null or a reply with a string text",
-        );
-      }
-      reviewed = answer;
-    } catch (error) {
-      throw toCharivoError("provider", error, "The reply review failed");
-    }
-    // The reviewed reply's affect, else the tool's (B10).
-    return (
-      reviewed && {
-        text: reviewed.text,
-        affect: reviewed.affect ?? affect,
-        instructions: reviewed.instructions,
-      }
-    );
-  }
-
-  private async run(turn: CascadeTurn, entry: QueueEntry): Promise<void> {
-    const { body } = turn;
-    const { message } = entry;
-    const ephemeral = entry.history === "ephemeral";
-
-    if (turn.prepared) {
-      // The inputs ahead of this turn's own, which the held reply has to have
-      // seen; only its own may come after it.
-      this.writeQueued(null);
-      if (
-        turn.prepared.historyVersion !== this.historyVersion ||
-        !this.hasNoTools()
-      ) {
-        const stale = turn.abortController;
-        turn.prepared = undefined;
-        turn.abortController = new AbortController();
-        stale.abort();
-        if (!this.isLive(turn)) {
-          return;
-        }
-      }
-    }
-
-    try {
-      // Writes every input ahead of this turn's own, then its own, so the
-      // request carries them all.
-      this.writeQueued(turn);
-    } catch (error) {
-      if (this.isLive(turn)) {
-        this.finish(
-          turn,
-          failed("generate", "", toCharivoError("state", error)),
-        );
-      }
-      this.writeQueued(null);
-      turn.prepared?.abortController.abort();
-      this.refreshPreparations();
+    if (!reply) {
+      // Withheld: the input stays in history.
+      this.end(turn, { status: "silent" });
       return;
     }
-
-    // The request is made first; only then are the inputs queued behind this
-    // turn's own written, so one that does not respond never lands in this
-    // turn's prompt (B4). This relies on the manager building the prompt
-    // before its first await, as the built-in LLMManager does.
-    const generating =
-      turn.prepared?.reply ??
-      this.generate(message, {
-        ephemeral,
-        signal: turn.abortController.signal,
-        isCancelled: () => !this.isLive(turn),
-      });
-    this.writeQueued(null);
-    this.refreshPreparations();
-
-    let generated: CascadeReply | null;
-    try {
-      generated = await generating;
-    } catch (error) {
-      this.failGeneration(turn, error);
-      return;
-    }
-    if (!this.isLive(turn)) {
-      return;
-    }
-    if (generated === null) {
-      // Withheld: the input's history write stays (B9).
-      this.finish(turn, { status: "silent" });
-      return;
-    }
-    const { text, affect, instructions } = generated;
-    // Set only now that review has approved the reply, so a turn that ends
-    // before that never carries the unreviewed draft in `done`.
+    const { text, affect, instructions } = reply;
     turn.text = text;
-
-    const reply: Message = {
-      id: `${message.id}-reply`,
+    const message: Message = {
+      id: `${turn.message.id}-reply`,
       content: text,
       timestamp: new Date(),
       characterId: this.llm.getCharacter()?.id,
       type: "character",
     };
-    body.emit("message:received", { message: reply });
-    if (!this.isLive(turn)) {
+    turn.body.emit("message:received", { message });
+    if (this.live !== turn) {
       return;
     }
 
     let performance: PerformanceHandle;
     try {
-      performance = body.perform({
+      performance = turn.body.perform({
         text,
         origin: "cascade",
         affect,
         instructions,
       });
     } catch (error) {
-      this.finish(turn, failed("tts", text, toCharivoError("state", error)));
+      this.fail(turn, "tts", toCharivoError("state", error));
       return;
     }
     turn.performance = performance;
-    if (!this.isLive(turn)) {
-      // Retired while perform() delivered its start events, before the
-      // handle could be recorded: stop it before anything is shown or heard.
-      cancelDetached(performance.cancel());
+    // The body calls speak() a microtask after `started`, so the reply is in
+    // history only once it has rendered and always before it is heard.
+    void performance.started.then((started) => {
+      if (started) {
+        this.run(() => this.commit(turn, performance, message));
+      }
+    });
+    void performance.done.then((result) =>
+      this.run(() => this.end(turn, outcome(text, result))),
+    );
+  }
+
+  private commit(
+    turn: CascadeTurn,
+    performance: PerformanceHandle,
+    reply: Message,
+  ): void {
+    if (this.live !== turn) {
       return;
     }
+    try {
+      // A reply to an ephemeral input has no stored prompt to lose.
+      turn.replyRollback =
+        turn.history === "ephemeral"
+          ? this.llm.addToHistory(reply, { standalone: true })
+          : this.llm.addToHistory(reply);
+    } catch (error) {
+      this.fail(
+        turn,
+        "generate",
+        toCharivoError(
+          "provider",
+          error,
+          "Failed to commit the character response",
+        ),
+      );
+      // Keeps the uncommitted reply from being spoken.
+      logFailedStop(performance.cancel());
+    }
+  }
 
-    // The commit runs as a continuation of `started`, attached before
-    // anything else can, so by the body's P3 it runs before speak() is
-    // dispatched: the reply is in history only once it has rendered, and
-    // always before it is heard.
-    void performance.started.then((started) => {
-      if (!started || !this.isLive(turn)) {
-        return;
-      }
-      this.commitReply(turn, reply, performance, ephemeral);
-    });
+  private fail(
+    turn: CascadeTurn,
+    stage: "generate" | "tts",
+    error: CharivoError,
+  ): void {
+    this.end(turn, failed(stage, turn.text, error));
+  }
 
-    const result = await performance.done;
-    // Unless a newer submit() or a cancel has finished it first.
-    this.finish(turn, outcome(turn, result));
+  /** `turn` ended on its own, unless a call has ended it first. */
+  private end(turn: CascadeTurn, result: BrainTurnResult): void {
+    if (this.live === turn) {
+      this.live = undefined;
+      this.conclude(turn, result);
+    }
+  }
+
+  /**
+   * Ends a turn a call has taken out of `live`, as its performance ended or
+   * else `cancelled`. Resolves when its speech has stopped, and rejects when
+   * that stop failed.
+   */
+  private retire(turn: CascadeTurn): Promise<void> {
+    const stopped = turn.performance?.cancel() ?? Promise.resolve();
+    const result = turn.performance?.result;
+    this.conclude(
+      turn,
+      result
+        ? outcome(turn.text, result)
+        : { status: "cancelled", text: turn.text },
+    );
+    return stopped;
+  }
+
+  private conclude(turn: CascadeTurn, result: BrainTurnResult): void {
+    turn.settle(result);
+    if (result.status === "cancelled" && result.heardText === "") {
+      undo(turn.replyRollback);
+    }
+    turn.request?.abort();
+    if (result.status === "cancelled") {
+      turn.body.emit("turn:cancelled", { turnId: turn.message.id });
+    }
+  }
+}
+
+function abort(preparations: Preparation[]): void {
+  for (const { request } of preparations) {
+    request?.abort();
+  }
+}
+
+/** A turn still ends when the manager fails to take its message out again. */
+function undo(rollback: HistoryRollback | undefined): void {
+  try {
+    rollback?.();
+  } catch (error) {
+    console.error("Failed to roll back a cascade turn's history:", error);
   }
 }
 
@@ -847,31 +556,15 @@ function createOutcome(): Pick<BrainTurn, "done"> &
   return { done, settle };
 }
 
-/** What `review` hands back, checked since a JS caller can return anything. */
-function isCascadeReply(value: unknown): value is CascadeReply {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { text?: unknown }).text === "string"
-  );
-}
-
-/** A cancel nobody waits on: its failed stop is reported here (P5). */
-function cancelDetached(cancelling: Promise<void> | undefined): void {
-  cancelling?.catch((error: unknown) => {
+/** For a stop nobody waits on, so its failure is reported here. */
+function logFailedStop(stopped: Promise<void>): void {
+  stopped.catch((error: unknown) => {
     console.error("Failed to stop the cancelled turn's speech:", error);
   });
 }
 
-/** The turn's outcome from its ended performance (B11). */
-function outcome(
-  turn: CascadeTurn,
-  result: PerformanceResult,
-): BrainTurnResult {
-  const text = turn.text ?? "";
-  if (turn.commitFailure) {
-    return failed("generate", text, turn.commitFailure);
-  }
+/** The turn's outcome from its ended performance. */
+function outcome(text: string, result: PerformanceResult): BrainTurnResult {
   switch (result.status) {
     case "completed":
       return { status: "completed", text, heardText: result.heardText };
@@ -901,11 +594,12 @@ function failed(
  * The cascade conversation brain: each input that responds is generated by
  * `llm` and performed through the attached body, the reply committed to
  * history once it has rendered and before it is spoken. Attach it with
- * `Charivo.attachBrain()` or `createCharivo({ brain })`.
+ * `Charivo.attachBrain()` or `createCharivo({ brain })`. `dispose()` also lets
+ * go of the body, so attach it again to use it after that.
  */
 export function createCascadeBrain(
   llm: LLMManager,
   options: CascadeBrainOptions = {},
-): ConversationBrain {
+): Required<ConversationBrain> {
   return new CascadeBrain(llm, options.review);
 }
