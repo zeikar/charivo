@@ -1,5 +1,12 @@
 # @charivo/stt
 
+## 0.11.13
+
+### Patch Changes
+
+- Updated dependencies [895414b]
+  - @charivo/core@0.47.0
+
 ## 0.11.12
 
 ### Patch Changes

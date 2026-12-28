@@ -1,5 +1,12 @@
 # @charivo/realtime
 
+## 0.20.17
+
+### Patch Changes
+
+- Updated dependencies [895414b]
+  - @charivo/core@0.47.0
+
 ## 0.20.16
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @charivo/render-live2d
 
+## 0.9.8
+
+### Patch Changes
+
+- Updated dependencies [895414b]
+  - @charivo/core@0.47.0
+  - @charivo/render@0.14.5
+
 ## 0.9.7
 
 ### Patch Changes
