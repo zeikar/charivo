@@ -1,5 +1,12 @@
 # charivo
 
+## 0.48.0
+
+### Patch Changes
+
+- Updated dependencies [9182371]
+  - @charivo/core@0.48.0
+
 ## 0.47.0
 
 ### Patch Changes

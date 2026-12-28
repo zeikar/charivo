@@ -1,5 +1,12 @@
 # @charivo/render
 
+## 0.14.6
+
+### Patch Changes
+
+- Updated dependencies [9182371]
+  - @charivo/core@0.48.0
+
 ## 0.14.5
 
 ### Patch Changes
