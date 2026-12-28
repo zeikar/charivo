@@ -1,5 +1,12 @@
 # @charivo/avatar
 
+## 0.7.6
+
+### Patch Changes
+
+- Updated dependencies [9182371]
+  - @charivo/core@0.48.0
+
 ## 0.7.5
 
 ### Patch Changes
