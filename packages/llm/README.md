@@ -210,7 +210,8 @@ one forwarding emitter (`llm.setEventEmitter`) that passes each event to the
 body attached at that moment and drops it when none is, so tool events reach the
 current bus and never a detached one. `setCharacter`, `clearHistory` and
 `getHistory` go to the manager; `dispose()` cancels the live turn and clears the
-history; detaching the brain (`setBody(null)`) cancels the live turn.
+history; detaching the brain (`setBody(null)`) cancels the live turn. All but
+`clearHistory` and `getHistory` also discard what is [prepared](#prepare).
 
 ### `submit()` and its results
 
@@ -239,6 +240,59 @@ successor; they resolve when the cancel of its performance has and reject with
 that stop's error. On a turn that is no longer live they do nothing. Every turn
 that settles `cancelled` emits `turn:cancelled { turnId }`, after the
 `message:sent` carrying the same id.
+
+### `prepare()`
+
+A turn's reply is only generated once it is submitted, so back-to-back lines
+have the generation time between them. `prepare(input)` generates and reviews
+the next reply while the live one is spoken, and holds it:
+
+```ts
+const live = brain.submit({ kind: "user", text: "Hello" });
+const next = brain.prepare!({ kind: "direction", text: "Move on to the news." });
+
+await live.done;
+await next.submit().done; // or next.discard()
+```
+
+It emits nothing, writes no history and leaves the live turn alone. It returns a
+`BrainPreparation { id, submit(), discard() }`, whose `id` is the one the turn
+takes. It throws `CharivoStateError` with no body attached and for an input that
+does not resolve to `respond: "must"` (an `event` is `auto` unless told
+otherwise).
+
+- **When the request is built.** Once no live turn can still commit a reply: at
+  once when none is live or the live one has committed, otherwise when the live
+  turn commits its reply or ends without one. The input is in that request only,
+  like an ephemeral one, whatever its own policy. With `maxHistoryTurns`, it is
+  added after the window is chosen, so the request for a `keep` input can hold
+  older messages that an ordinary `submit()` would have evicted: usually one
+  turn and its directions, more when the replies after it have lost their
+  prompts (to a `replaceKey`, say).
+- **When history changes.** Whenever the brain writes an input, commits or rolls
+  back a reply, or clears history, the request is aborted, its reply dropped and
+  a new request built by the same rule. A held reply therefore always answers
+  history as it stands, and each such change costs a request, so write silent
+  inputs before preparing where you can. That includes a write made by `review`:
+  one that submits a silent input every time it runs drops the reply it is
+  reviewing and has the request made again, without end. Writes made on the
+  manager directly are not seen.
+- **When nothing is prepared.** While the manager has a registered tool, or no
+  `getRegisteredTools` to ask, since a tool would act before its turn; and for an
+  input with `history: { replaceKey }`, since the request would show the entry it
+  replaces beside it. `submit()` then generates as an ordinary turn, as it does
+  when a tool was registered after the reply was prepared: that reply is dropped.
+- **`submit()`** is `brain.submit(input)` with the reply taken from the
+  preparation: the same events and history writes. A reply still being generated
+  or reviewed is waited for. When retiring the live turn changes history (its
+  reply is rolled back unheard), the held reply is dropped and the turn
+  generates its own. A `null` from `review` ends it `silent`; a failed
+  request or `review` ends it `failed` at `generate`. It throws
+  `CharivoStateError` on a second call and once discarded.
+- **`discard()`** aborts the request and drops the reply, with no event and no
+  history write. It does nothing once submitted or discarded.
+- `interrupt()` keeps preparations. `setCharacter()`, `setBody(null)` and
+  `dispose()` discard them all.
 
 ### Policies
 
@@ -273,14 +327,16 @@ pruning does not take it for a reply that lost its prompt.
 
 ### `review`
 
-`review({ reply: { text, affect? }, directions })` is awaited after generation
-and before presentation. The reply it returns is the one presented, so it can
-rewrite the text or attach an `affect` cue or `instructions` (the speaking
-style of this reply); returning `null` ends the turn
-`silent` with nothing presented, no `message:received`, and the input's history
+`review({ input, reply: { text, affect? }, directions })` is awaited after
+generation and before presentation; for a prepared reply that is while it is
+held. `input` is the `Message` the reply answers, its `id` the turn's. The reply
+it returns is the one presented, so it can rewrite the text or attach an
+`affect` cue or `instructions` (the speaking style of this reply); returning
+`null` ends the turn `silent` with nothing presented, no `message:received`, and the input's history
 write kept. A throw ends the turn `failed` at `generate`. `directions` is a
 snapshot taken when the request is built: the `direction` entries then in
-history, plus the turn's own input when it is an ephemeral direction.
+history, plus the input when it is a direction only the request showed (an
+ephemeral or a prepared one).
 
 ```ts
 const brain = createCascadeBrain(manager, {

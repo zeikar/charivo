@@ -9,7 +9,8 @@ It exports:
   `system`, `direction`, `event`), the typed brain input `BrainInput` with its
   `BrainRespond` / `BrainHistoryPolicy` policies, and realtime session types
 - the body API (`perform`, `react`, `interrupt`, `getFloor`, `setAffectMap`)
-  and the brain port (`ConversationBrain`, `BrainTurn`, `BrainTurnResult`)
+  and the brain port (`ConversationBrain`, `BrainTurn`, `BrainPreparation`,
+  `BrainTurnResult`)
 - interface contracts for LLM, render, TTS, STT, and realtime managers
 - the event contracts `CharivoEventBus` and `CharivoEventEmitter`: the render
   manager receives a bus via `setEventBus(...)`, while the TTS/STT/LLM/Realtime
@@ -353,6 +354,7 @@ interface ConversationBrain {
   setBody(body: CharacterBody | null): void;
   setCharacter(character: Character): void;
   submit(input: BrainInput): BrainTurn;
+  prepare?(input: BrainInput): BrainPreparation;
   interrupt(): Promise<void>;
   clearHistory(): void;
   getHistory(): Message[];
@@ -363,6 +365,12 @@ interface BrainTurn {
   id: string; // the id of the Message the input resolved to
   done: Promise<BrainTurnResult>; // never rejects
   cancel(): Promise<void>;
+}
+
+interface BrainPreparation {
+  id: string; // the id its turn takes
+  submit(): BrainTurn;
+  discard(): void;
 }
 
 type BrainTurnResult =
@@ -387,8 +395,15 @@ event bus plus `perform()`, `react()`, `interrupt()` and `getFloor()`.
   "ephemeral" | { replaceKey }`) policies; how a brain applies them is the
   brain's contract. `@charivo/llm`'s `resolveBrainInput()` gives each kind its
   defaults.
-- `message:sent { message }` is emitted once for every input, and a turn's id is
-  that message's id.
+- `prepare()`, which a brain may omit, generates the reply to an input ahead of
+  its turn and holds it, leaving the live turn, the events and history alone.
+  `submit()` on the preparation starts that turn with the held reply;
+  `discard()` drops it. Only an input that resolves to `respond: "must"` can be
+  prepared. See the
+  [`@charivo/llm` README](../llm/README.md#prepare) for when the request is made
+  and made again.
+- `message:sent { message }` is emitted once for every submitted input, and a
+  turn's id is that message's id. A prepared input emits it on `submit()`.
 
 The cascade implementation, its policies and its history rules are in the
 [`@charivo/llm` README](../llm/README.md#cascade-brain).
@@ -547,9 +562,9 @@ Important event names include:
 flat `RealtimeUsageEvent`) intentionally use flat payloads rather than wrapper
 objects.
 
-`message:sent { message }` is emitted once for every brain input and carries the
-resolved `Message` (`user`, `event` or `direction`), so a chat UI filters on
-`message.type`; a turn's id is that message's id. `message:received { message }`
+`message:sent { message }` is emitted once for every submitted brain input and
+carries the resolved `Message` (`user`, `event` or `direction`), so a chat UI
+filters on `message.type`; a turn's id is that message's id. `message:received { message }`
 carries the reply about to be performed. `turn:cancelled { turnId }` fires
 exactly once for every turn that settles `cancelled` on the cascade path (never
 on the realtime path), after the `message:sent` carrying the same id. Speech

@@ -6,9 +6,11 @@ import {
 } from "@charivo/core";
 import type {
   BrainInput,
+  BrainPreparation,
   BrainTurn,
   Character,
   CharivoEventEmitter,
+  LLMCallOptions,
   LLMClient,
   LLMMessage,
   LLMToolResponse,
@@ -71,7 +73,9 @@ class StubRealtimeManager implements RealtimeManager {
 class ToolCallingClient implements LLMClient {
   private seq = 0;
 
-  call = vi.fn(async (_messages: LLMMessage[]) => "plain");
+  call = vi.fn(
+    async (_messages: LLMMessage[], _options?: LLMCallOptions) => "plain",
+  );
   callWithTools = vi.fn(
     async (messages: LLMMessage[]): Promise<LLMToolResponse> => {
       if (messages[messages.length - 1]?.role === "tool") {
@@ -1868,6 +1872,36 @@ describe("cascade brain: review", () => {
     ]);
   });
 
+  it("hands review the input the reply answers, for every kind", async () => {
+    const inputs: Message[] = [];
+    const { review } = reviewing(({ input, reply }) => {
+      inputs.push(input);
+      return reply;
+    });
+    const { charivo, brain } = policyHarness({ review });
+    const sent: Message[] = [];
+    charivo.on("message:sent", ({ message }) => sent.push(message));
+
+    const ids: string[] = [];
+    for (const input of [
+      { kind: "user", text: "hi" },
+      { kind: "event", source: "game", text: "goal", respond: "must" },
+      { kind: "direction", text: "wave" },
+    ] as const) {
+      const turn = brain.submit(input);
+      ids.push(turn.id);
+      await turn.done;
+    }
+
+    expect(inputs).toEqual(sent);
+    expect(inputs.map((input) => input.id)).toEqual(ids);
+    expect(transcript(inputs)).toEqual([
+      "user:hi",
+      "event:goal",
+      "direction:wave",
+    ]);
+  });
+
   it("performs and commits the reply review returns", async () => {
     const { review } = reviewing(() => ({
       text: "edited",
@@ -2337,5 +2371,965 @@ describe("cascade brain: the input of a superseded or silent turn", () => {
       { id: first.id, type: "user" },
       { id: second.id, type: "user" },
     ]);
+  });
+});
+
+describe("cascade brain: a prepared reply", () => {
+  /** Lets everything already settled run, to show that nothing follows. */
+  function drain(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  function prepare(harness: Harness, input: BrainInput): BrainPreparation {
+    return harness.brain.prepare!(input);
+  }
+
+  function signalOf(client: GateableLLMClient, index: number): AbortSignal {
+    return client.call.mock.calls[index]![1]!.signal!;
+  }
+
+  /** The requests made so far, after the system prompt and unwrapped. */
+  function requests(client: GateableLLMClient): string[][] {
+    return client.prompts.map((prompt) =>
+      prompt.slice(1).map((message) => bare(message.content)),
+    );
+  }
+
+  /** Replies `<input>#<n>`, `n` counting the requests, so each is telling. */
+  function countReplies({ client }: Harness): void {
+    client.responder = (content) => `${bare(content)}#${client.prompts.length}`;
+  }
+
+  /** User "A", its reply committed and speaking until the test settles it. */
+  async function speakingA(): Promise<{
+    harness: Harness;
+    turnA: BrainTurn;
+  }> {
+    const harness = policyHarness({ tts: true });
+    harness.tts.holdSpeak = (text) => text === "A#1";
+    countReplies(harness);
+    const turnA = harness.brain.submit({ kind: "user", text: "A" });
+    await harness.tts.waitForSpeaks(1);
+    return { harness, turnA };
+  }
+
+  const wave: BrainInput = { kind: "direction", text: "wave" };
+
+  describe("while it is held", () => {
+    it("emits nothing and leaves history alone, generating and ready", async () => {
+      const review = vi.fn(({ reply }: CascadeReviewInput) => reply);
+      const harness = createHarness({ tts: true, review });
+      const { brain, client, render, tts, recorder } = harness;
+      client.responder = () => null;
+
+      prepare(harness, { kind: "user", text: "A" });
+      expect(client.prompts).toHaveLength(1);
+      await drain();
+      expect(recorder.log).toEqual([]);
+      expect(brain.getHistory()).toEqual([]);
+
+      client.resolveCall("A", "reply-A");
+      await drain();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(recorder.log).toEqual([]);
+      expect(brain.getHistory()).toEqual([]);
+      expect(render.rendered()).toEqual([]);
+      expect(tts.spokenTexts()).toEqual([]);
+    });
+
+    it("lets the live turn complete untouched", async () => {
+      const { harness, turnA } = await speakingA();
+      const { brain, client, tts, recorder } = harness;
+
+      prepare(harness, wave);
+      await drain();
+      expect(client.prompts).toHaveLength(2);
+      tts.settleSpeak(() => true);
+
+      await expect(turnA.done).resolves.toEqual({
+        status: "completed",
+        text: "A#1",
+        heardText: "A#1",
+      });
+      await drain();
+      expect(recorder.log).toEqual([
+        "sent:A",
+        "received:A#1",
+        "start:cascade:A#1",
+        "end:cascade:completed",
+      ]);
+      expect(client.prompts).toHaveLength(2);
+      expect(transcript(brain.getHistory())).toEqual([
+        "user:A",
+        "character:A#1",
+      ]);
+    });
+
+    it("hands review the input and the request's directions, as for a turn", async () => {
+      const seen: CascadeReviewInput[] = [];
+      const harness = policyHarness({
+        review: (input) => {
+          seen.push(input);
+          return input.reply;
+        },
+      });
+      await harness.brain.submit({
+        kind: "direction",
+        text: "calm",
+        respond: "silent",
+        history: "keep",
+      }).done;
+
+      const ephemeral = prepare(harness, wave);
+      const kept = prepare(harness, { ...wave, history: "keep" });
+      await drain();
+
+      expect(seen.map(({ input }) => input.id)).toEqual([
+        ephemeral.id,
+        kept.id,
+      ]);
+      expect(seen.map(({ directions }) => transcript(directions))).toEqual([
+        ["direction:calm", "direction:wave"],
+        ["direction:calm", "direction:wave"],
+      ]);
+    });
+  });
+
+  describe("refusals", () => {
+    it("throws CharivoStateError with no body attached", () => {
+      const brain = createCascadeBrain(
+        createLLMManager(new GateableLLMClient()),
+      );
+      expect(() => brain.prepare!(wave)).toThrow(CharivoStateError);
+    });
+
+    it.each<BrainInput>([
+      { kind: "event", source: "game", text: "goal" },
+      { kind: "user", text: "hi", respond: "auto" },
+      { kind: "direction", text: "wave", respond: "silent" },
+    ])("throws CharivoStateError for %o", (input) => {
+      const harness = policyHarness();
+      expect(() => prepare(harness, input)).toThrow(CharivoStateError);
+      expect(harness.client.prompts).toEqual([]);
+    });
+  });
+
+  describe("when the request is built", () => {
+    it("waits for the live turn's reply to be committed, and carries it", async () => {
+      const harness = createHarness();
+      const { brain, client, render } = harness;
+      render.hold = () => true;
+      const turnA = parkA(harness);
+      await client.waitForCalls(1);
+
+      prepare(harness, wave);
+      await drain();
+      expect(client.prompts).toHaveLength(1);
+
+      client.resolveCall("A", "reply-A");
+      await render.waitForCalls(1);
+      await drain();
+      expect(client.prompts).toHaveLength(1);
+      expect(transcript(brain.getHistory())).toEqual(["user:A"]);
+
+      render.settle();
+      await turnA.done;
+      expect(requests(client)).toEqual([["A"], ["A", "reply-A", "wave"]]);
+    });
+
+    it("makes it at once with no live turn, the input in the prompt only", async () => {
+      const harness = policyHarness();
+      await harness.brain.submit({ kind: "user", text: "hi" }).done;
+
+      prepare(harness, { kind: "user", text: "next" });
+
+      expect(requests(harness.client)[1]).toEqual(["hi", "reply-hi", "next"]);
+      expect(transcript(harness.brain.getHistory())).toEqual([
+        "user:hi",
+        "character:reply-hi",
+      ]);
+    });
+
+    it("makes it once the live turn's generation has failed", async () => {
+      const harness = policyHarness();
+      const turnA = parkA(harness);
+      prepare(harness, wave);
+
+      harness.client.rejectCall("A", new Error("down"));
+
+      await expect(turnA.done).resolves.toMatchObject({ status: "failed" });
+      expect(requests(harness.client)).toEqual([["A"], ["wave"]]);
+    });
+
+    it("makes one once the live turn is interrupted while generating", async () => {
+      const harness = policyHarness();
+      parkA(harness);
+      prepare(harness, wave);
+
+      await harness.brain.interrupt();
+
+      expect(requests(harness.client)).toEqual([["A"], ["A", "wave"]]);
+      expect(signalOf(harness.client, 1).aborted).toBe(false);
+    });
+
+    it("makes one once the live turn's render has failed", async () => {
+      const harness = createHarness();
+      const { client, render } = harness;
+      render.hold = () => true;
+      const turnA = harness.brain.submit({ kind: "user", text: "A" });
+      await render.waitForCalls(1);
+      prepare(harness, { kind: "user", text: "next" });
+
+      render.fail(new Error("no canvas"));
+
+      await expect(turnA.done).resolves.toMatchObject({ stage: "render" });
+      expect(requests(client)).toEqual([["A"], ["A", "next"]]);
+    });
+  });
+
+  describe("when history changes", () => {
+    const score = (text: string): BrainInput => ({
+      kind: "event",
+      source: "game",
+      text,
+      respond: "silent",
+      history: { replaceKey: "score" },
+    });
+
+    it.each([{ held: "generating" }, { held: "ready" }])(
+      "rebuilds a $held reply after a silent input is written",
+      async ({ held }) => {
+        const harness = policyHarness();
+        const { brain, client, recorder } = harness;
+        await brain.submit(score("1-0")).done;
+        if (held === "ready") {
+          countReplies(harness);
+        } else {
+          client.responder = () =>
+            client.prompts.length === 1 ? null : "wave#2";
+        }
+        const preparation = prepare(harness, wave);
+        await drain();
+
+        await brain.submit(score("2-0")).done;
+
+        expect(signalOf(client, 0).aborted).toBe(true);
+        expect(signalOf(client, 1).aborted).toBe(false);
+        expect(requests(client)).toEqual([
+          ["1-0", "wave"],
+          ["2-0", "wave"],
+        ]);
+        await expect(preparation.submit().done).resolves.toMatchObject({
+          status: "completed",
+          text: "wave#2",
+        });
+        expect(client.prompts).toHaveLength(2);
+        expect(recorder.log).not.toContain("received:wave#1");
+      },
+    );
+
+    it("leaves the reply held after a silent ephemeral input", async () => {
+      const harness = policyHarness();
+      prepare(harness, wave);
+      await harness.brain.submit({ ...wave, text: "psst", respond: "silent" })
+        .done;
+      expect(harness.client.prompts).toHaveLength(1);
+      expect(signalOf(harness.client, 0).aborted).toBe(false);
+    });
+
+    it("leaves the reply held after an ephemeral turn that failed", async () => {
+      const harness = policyHarness();
+      const { brain, client } = harness;
+      prepare(harness, wave);
+      client.responder = () => {
+        throw new Error("down");
+      };
+
+      await expect(
+        brain.submit({ kind: "direction", text: "other" }).done,
+      ).resolves.toMatchObject({ status: "failed" });
+
+      expect(requests(client)).toEqual([["wave"], ["other"]]);
+      expect(signalOf(client, 0).aborted).toBe(false);
+    });
+
+    it("rebuilds after clearHistory()", async () => {
+      const harness = policyHarness();
+      const { brain, client } = harness;
+      await brain.submit({ kind: "user", text: "hi" }).done;
+      prepare(harness, wave);
+
+      brain.clearHistory();
+
+      expect(signalOf(client, 1).aborted).toBe(true);
+      expect(requests(client).slice(1)).toEqual([
+        ["hi", "reply-hi", "wave"],
+        ["wave"],
+      ]);
+    });
+
+    it("waits for a newer turn's commit after that turn's input is written", async () => {
+      const harness = policyHarness();
+      const { client } = harness;
+      prepare(harness, wave);
+
+      const turnA = parkA(harness);
+      expect(signalOf(client, 0).aborted).toBe(true);
+      await drain();
+      expect(requests(client)).toEqual([["wave"], ["A"]]);
+
+      client.resolveCall("A", "reply-A");
+      await turnA.done;
+      expect(requests(client)[2]).toEqual(["A", "reply-A", "wave"]);
+    });
+
+    it("rebuilds without the reply interrupt() rolls back unheard", async () => {
+      const { harness } = await speakingA();
+      const { brain, client } = harness;
+      prepare(harness, wave);
+      expect(requests(client)[1]).toEqual(["A", "A#1", "wave"]);
+
+      await brain.interrupt();
+
+      expect(signalOf(client, 1).aborted).toBe(true);
+      expect(requests(client).slice(2)).toEqual([["A", "wave"]]);
+    });
+
+    it("performs a reply made after the rollback its own submit() causes", async () => {
+      const { harness, turnA } = await speakingA();
+      const { brain, client, recorder } = harness;
+      const preparation = prepare(harness, wave);
+      await drain();
+
+      const turn = preparation.submit();
+
+      await expect(turnA.done).resolves.toMatchObject({
+        status: "cancelled",
+        heardText: "",
+      });
+      await expect(turn.done).resolves.toMatchObject({
+        status: "completed",
+        text: "wave#3",
+      });
+      expect(requests(client).slice(2)).toEqual([["A", "wave"]]);
+      expect(recorder.log).toEqual([
+        "sent:A",
+        "received:A#1",
+        "start:cascade:A#1",
+        "sent:wave",
+        "end:cascade:cancelled",
+        "cancelled:A",
+        "received:wave#3",
+        "start:cascade:wave#3",
+        "end:cascade:completed",
+      ]);
+      expect(transcript(brain.getHistory())).toEqual([
+        "user:A",
+        "character:wave#3",
+      ]);
+    });
+
+    it("drops the held reply when a message:sent listener changes history", async () => {
+      const harness = policyHarness();
+      const { charivo, brain, client } = harness;
+      countReplies(harness);
+      const preparation = prepare(harness, wave);
+      await drain();
+      charivo.on("message:sent", ({ message }) => {
+        if (message.id === preparation.id) {
+          brain.clearHistory();
+        }
+      });
+
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        text: "wave#2",
+      });
+      expect(signalOf(client, 0).aborted).toBe(true);
+    });
+
+    it("drops the held reply for an input written ahead of its own", async () => {
+      const harness = policyHarness();
+      const { charivo, client } = harness;
+      countReplies(harness);
+      const preparation = prepare(harness, wave);
+      await drain();
+      let turn: BrainTurn | undefined;
+      charivo.on("message:sent", ({ message }) => {
+        if (message.content === "1-0") {
+          turn = preparation.submit();
+        }
+      });
+
+      harness.brain.submit(score("1-0"));
+
+      await expect(turn!.done).resolves.toMatchObject({ text: "wave#2" });
+      expect(requests(client)).toEqual([["wave"], ["1-0", "wave"]]);
+    });
+  });
+
+  describe("when nothing is prepared", () => {
+    it("makes no request with a tool registered until submit()", async () => {
+      const client = new ToolCallingClient();
+      const harness = policyHarness({
+        manager: createLLMManager(client, { tools: [pingTool] }),
+      });
+      const calls: string[] = [];
+      harness.charivo.on("tool:call", ({ name }) => calls.push(name));
+
+      const preparation = prepare(harness, wave);
+      await drain();
+      expect(client.callWithTools).not.toHaveBeenCalled();
+      expect(client.call).not.toHaveBeenCalled();
+
+      const turn = preparation.submit();
+      expect(turn.id).toBe(preparation.id);
+      await expect(turn.done).resolves.toMatchObject({
+        status: "completed",
+        text: "after-tool",
+      });
+      expect(calls).toEqual(["ping"]);
+    });
+
+    it("stays unbuilt when a tool is registered before the live turn commits", async () => {
+      const client = new ToolCallingClient();
+      const answerA = createDeferred<string>();
+      client.call.mockReturnValueOnce(answerA.promise);
+      const manager = createLLMManager(client);
+      const harness = policyHarness({ manager });
+      const calls: string[] = [];
+      harness.charivo.on("tool:call", ({ name }) => calls.push(name));
+      const turnA = harness.brain.submit({ kind: "user", text: "A" });
+
+      const preparation = prepare(harness, wave);
+      manager.registerTool(pingTool);
+      answerA.resolve("reply-A");
+      await turnA.done;
+      await drain();
+
+      expect(client.call).toHaveBeenCalledTimes(1);
+      expect(client.callWithTools).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        text: "after-tool",
+      });
+      expect(calls).toEqual(["ping"]);
+    });
+
+    it.each([{ held: "pending" }, { held: "ready" }])(
+      "drops a $held reply at submit() when a tool was registered since",
+      async ({ held }) => {
+        const client = new ToolCallingClient();
+        if (held === "pending") {
+          client.call.mockReturnValueOnce(new Promise(() => {}));
+        }
+        const manager = createLLMManager(client);
+        const harness = policyHarness({ manager });
+        const preparation = prepare(harness, wave);
+        await drain();
+        manager.registerTool(pingTool);
+
+        const turn = preparation.submit();
+
+        expect(client.call.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+        await expect(turn.done).resolves.toMatchObject({
+          status: "completed",
+          text: "after-tool",
+        });
+        expect(client.call).toHaveBeenCalledTimes(1);
+        expect(harness.recorder.log).not.toContain("received:plain");
+      },
+    );
+
+    it("makes no request until submit() when the manager cannot list its tools", async () => {
+      const manager = new SignalRecordingLLMManager();
+      const harness = policyHarness({ manager });
+
+      const preparation = prepare(harness, wave);
+      await drain();
+      expect(manager.calls).toEqual([]);
+
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        status: "completed",
+        text: "reply-wave",
+      });
+      expect(manager.calls).toHaveLength(1);
+    });
+
+    it("prepares nothing while listing the tools throws, and leaves the failure to submit()", async () => {
+      const client = new ToolCallingClient();
+      const manager = createLLMManager(client);
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      manager.registerTool({
+        ...pingTool,
+        definition: {
+          ...pingTool.definition,
+          parameters: circular,
+        } as unknown as ToolDefinition,
+      });
+      const harness = policyHarness({ manager });
+
+      const preparation = prepare(harness, wave);
+      await drain();
+      expect(client.call).not.toHaveBeenCalled();
+
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        status: "failed",
+        stage: "generate",
+      });
+    });
+
+    it("makes no request for a keyed input until submit(), whose request replaces the entry", async () => {
+      const harness = policyHarness();
+      const { brain, client } = harness;
+      const scene = { replaceKey: "scene" };
+      await brain.submit({
+        kind: "direction",
+        text: "beach",
+        respond: "silent",
+        history: scene,
+      }).done;
+
+      const preparation = prepare(harness, {
+        kind: "direction",
+        text: "park",
+        history: scene,
+      });
+      await drain();
+      expect(client.prompts).toEqual([]);
+
+      await preparation.submit().done;
+      expect(requests(client)).toEqual([["park"]]);
+      expect(transcript(brain.getHistory())).toEqual([
+        "direction:park",
+        "character:reply-park",
+      ]);
+    });
+  });
+
+  describe("submit()", () => {
+    it.each([
+      {
+        input: { kind: "user", text: "next" } as BrainInput,
+        history: ["user:next", "character:next#1"],
+        commit: undefined,
+      },
+      {
+        input: { kind: "direction", text: "next" } as BrainInput,
+        history: ["character:next#1"],
+        commit: { standalone: true },
+      },
+    ])(
+      "performs a ready $input.kind reply with no second request",
+      async ({ input, history, commit }) => {
+        const harness = policyHarness({ tts: true });
+        const { charivo, brain, client, manager, recorder, tts } = harness;
+        countReplies(harness);
+        const addToHistory = vi.spyOn(manager, "addToHistory");
+        const sent: string[] = [];
+        charivo.on("message:sent", ({ message }) => sent.push(message.id));
+        const preparation = prepare(harness, input);
+        await drain();
+
+        const turn = preparation.submit();
+
+        expect(turn.id).toBe(preparation.id);
+        await expect(turn.done).resolves.toEqual({
+          status: "completed",
+          text: "next#1",
+          heardText: "next#1",
+        });
+        expect(sent).toEqual([preparation.id]);
+        expect(recorder.log).toEqual([
+          "sent:next",
+          "received:next#1",
+          "start:cascade:next#1",
+          "end:cascade:completed",
+        ]);
+        expect(client.prompts).toHaveLength(1);
+        expect(tts.spokenTexts()).toEqual(["next#1"]);
+        expect(transcript(brain.getHistory())).toEqual(history);
+        expect(addToHistory.mock.calls.at(-1)![1]).toEqual(commit);
+      },
+    );
+
+    it("takes the held reply when the live turn it retires was heard", async () => {
+      const { harness, turnA } = await speakingA();
+      const { brain, client, tts } = harness;
+      const preparation = prepare(harness, { kind: "user", text: "next" });
+      await drain();
+      tts.setEventEmitter.mock.calls[0]![0].emit("tts:audio:start", {});
+
+      const turn = preparation.submit();
+
+      await expect(turnA.done).resolves.toMatchObject({ status: "cancelled" });
+      await expect(turn.done).resolves.toMatchObject({ text: "next#2" });
+      expect(client.prompts).toHaveLength(2);
+      expect(transcript(brain.getHistory())).toEqual([
+        "user:A",
+        "character:A#1",
+        "user:next",
+        "character:next#2",
+      ]);
+    });
+
+    it("performs what review returned", async () => {
+      const harness = policyHarness({
+        tts: true,
+        review: () => ({
+          text: "edited",
+          affect: { expression: "smile" },
+          instructions: "Softly.",
+        }),
+      });
+      const expressions: string[] = [];
+      harness.charivo.on("avatar:expression", ({ expressionId }) => {
+        expressions.push(expressionId);
+      });
+      const preparation = prepare(harness, wave);
+      await drain();
+
+      await preparation.submit().done;
+
+      expect(expressions).toEqual(["smile"]);
+      expect(harness.tts.speakCalls).toMatchObject([
+        { text: "edited", options: { instructions: "Softly." } },
+      ]);
+    });
+
+    it("waits for a reply still being generated", async () => {
+      const harness = policyHarness();
+      const { client, recorder } = harness;
+      client.responder = () => null;
+      const turn = prepare(harness, { kind: "user", text: "next" }).submit();
+      await drain();
+      expect(recorder.log).toEqual(["sent:next"]);
+
+      client.resolveCall("next", "late");
+
+      await expect(turn.done).resolves.toMatchObject({
+        status: "completed",
+        text: "late",
+      });
+      expect(client.prompts).toHaveLength(1);
+    });
+
+    it("aborts a request still being generated when its turn is retired", async () => {
+      const harness = policyHarness();
+      const { brain, client, recorder } = harness;
+      client.responder = () => null;
+      const turn = prepare(harness, { kind: "user", text: "next" }).submit();
+      expect(signalOf(client, 0).aborted).toBe(false);
+
+      await turn.cancel();
+
+      expect(signalOf(client, 0).aborted).toBe(true);
+      client.resolveCall("next", "late");
+      await expect(turn.done).resolves.toEqual({
+        status: "cancelled",
+        text: "",
+      });
+      await drain();
+      expect(recorder.log).toEqual(["sent:next", "cancelled:next"]);
+      expect(transcript(brain.getHistory())).toEqual(["user:next"]);
+    });
+
+    it("settles silent, the input kept, when review returned null", async () => {
+      const harness = policyHarness({ review: () => null });
+      const preparation = prepare(harness, { kind: "user", text: "next" });
+      await drain();
+
+      await expect(preparation.submit().done).resolves.toEqual({
+        status: "silent",
+      });
+      expect(harness.recorder.log).toEqual(["sent:next"]);
+      expect(transcript(harness.brain.getHistory())).toEqual(["user:next"]);
+    });
+
+    it.each([
+      {
+        label: "review threw",
+        review: () => {
+          throw new Error("review failed");
+        },
+      },
+      { label: "the request failed", review: undefined },
+    ])(
+      "fails at generate, the input not kept, when $label",
+      async ({ review }) => {
+        const harness = policyHarness({ review });
+        if (!review) {
+          harness.client.responder = () => {
+            throw new Error("down");
+          };
+        }
+        const preparation = prepare(harness, { kind: "user", text: "next" });
+        await drain();
+
+        const result = await preparation.submit().done;
+
+        expect(result).toMatchObject({
+          status: "failed",
+          stage: "generate",
+          text: "",
+        });
+        expect(result.status === "failed" && result.error).toBeInstanceOf(
+          CharivoProviderError,
+        );
+        expect(harness.client.prompts).toHaveLength(1);
+        expect(harness.recorder.log).toEqual(["sent:next"]);
+        expect(harness.brain.getHistory()).toEqual([]);
+      },
+    );
+
+    it("aborts the held request when the input's own write is refused", async () => {
+      const harness = policyHarness();
+      const { charivo, brain, client, manager, recorder } = harness;
+      client.responder = () => null;
+      const preparation = prepare(harness, { kind: "user", text: "next" });
+      charivo.on("message:sent", ({ message }) => {
+        if (message.id === preparation.id) {
+          brain.submit({ kind: "user", text: "S", respond: "silent" });
+        }
+      });
+      const atAbort: string[][] = [];
+      signalOf(client, 0).addEventListener("abort", () => {
+        atAbort.push(transcript(brain.getHistory()));
+      });
+      vi.spyOn(manager, "addToHistory").mockImplementationOnce(() => {
+        throw new CharivoStateError("refused");
+      });
+
+      const result = await preparation.submit().done;
+
+      expect(result).toMatchObject({ status: "failed", stage: "generate" });
+      expect(result.status === "failed" && result.error.message).toBe(
+        "refused",
+      );
+      // The input queued behind it is written by then.
+      expect(atAbort).toEqual([["user:S"]]);
+      expect(client.prompts).toHaveLength(1);
+      expect(recorder.log).toEqual(["sent:next", "sent:S"]);
+    });
+
+    it("throws CharivoStateError on a second call and after discard()", async () => {
+      const harness = policyHarness();
+      const submitted = prepare(harness, wave);
+      const turn = submitted.submit();
+      expect(() => submitted.submit()).toThrow(CharivoStateError);
+      await expect(turn.done).resolves.toMatchObject({ status: "completed" });
+
+      const discarded = prepare(harness, wave);
+      discarded.discard();
+      expect(() => discarded.submit()).toThrow(CharivoStateError);
+    });
+  });
+
+  describe("discarding", () => {
+    it("aborts the request and drops the reply, with no event or history write", async () => {
+      const harness = policyHarness();
+      const { brain, client, recorder } = harness;
+      client.responder = () => null;
+      const preparation = prepare(harness, { kind: "user", text: "next" });
+
+      preparation.discard();
+      preparation.discard();
+
+      expect(signalOf(client, 0).aborted).toBe(true);
+      client.resolveCall("next", "late");
+      await drain();
+      await brain.submit({ kind: "user", text: "S", respond: "silent" }).done;
+      expect(client.prompts).toHaveLength(1);
+      expect(recorder.log).toEqual(["sent:S"]);
+      expect(transcript(brain.getHistory())).toEqual(["user:S"]);
+    });
+
+    it("does nothing after submit()", async () => {
+      const harness = policyHarness();
+      harness.client.responder = () => null;
+      const preparation = prepare(harness, { kind: "user", text: "next" });
+      const turn = preparation.submit();
+
+      preparation.discard();
+
+      expect(signalOf(harness.client, 0).aborted).toBe(false);
+      harness.client.resolveCall("next", "late");
+      await expect(turn.done).resolves.toMatchObject({ status: "completed" });
+    });
+
+    it("is not done by interrupt()", async () => {
+      const harness = policyHarness();
+      const preparation = prepare(harness, wave);
+
+      await harness.brain.interrupt();
+
+      expect(signalOf(harness.client, 0).aborted).toBe(false);
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        status: "completed",
+      });
+      expect(harness.client.prompts).toHaveLength(1);
+    });
+
+    it.each<{ label: string; act: (harness: Harness) => unknown }>([
+      { label: "setBody(null)", act: ({ brain }) => brain.setBody(null) },
+      { label: "dispose()", act: ({ brain }) => brain.dispose!() },
+      {
+        label: "setCharacter()",
+        act: ({ charivo }) =>
+          charivo.setCharacter({ ...character, id: "char-2" }),
+      },
+    ])("is done to every preparation by $label", async ({ act }) => {
+      const { harness } = await speakingA();
+      const { client, recorder } = harness;
+      const ready = prepare(harness, wave);
+      await drain();
+      client.responder = () => null;
+      const generating = prepare(harness, { kind: "user", text: "next" });
+      const before = [...recorder.log];
+
+      await act(harness);
+      await drain();
+
+      expect(signalOf(client, 1).aborted).toBe(true);
+      expect(signalOf(client, 2).aborted).toBe(true);
+      expect(() => ready.submit()).toThrow(CharivoStateError);
+      expect(() => generating.submit()).toThrow(CharivoStateError);
+      expect(client.prompts).toHaveLength(3);
+      expect(
+        recorder.log
+          .slice(before.length)
+          .filter(
+            (entry) =>
+              !["end:cascade:cancelled", "cancelled:A"].includes(entry),
+          ),
+      ).toEqual([]);
+    });
+
+    it("leaves an abort listener no other preparation to submit", async () => {
+      const harness = policyHarness();
+      const { charivo, client } = harness;
+      client.responder = () => null;
+      prepare(harness, wave);
+      const other = prepare(harness, { kind: "user", text: "next" });
+      const submitOther = vi.fn(() => {
+        expect(() => other.submit()).toThrow(CharivoStateError);
+      });
+      signalOf(client, 0).addEventListener("abort", submitOther);
+
+      charivo.setCharacter({ ...character, id: "char-2" });
+
+      expect(submitOther).toHaveBeenCalledOnce();
+      expect(submitOther).toHaveReturned();
+      expect(signalOf(client, 1).aborted).toBe(true);
+      expect(client.prompts).toHaveLength(2);
+    });
+
+    it("is done by dispose() to one a turn:cancelled listener prepared", async () => {
+      const harness = policyHarness();
+      const { charivo, brain, client, recorder } = harness;
+      parkA(harness);
+      let late: BrainPreparation | undefined;
+      charivo.on("turn:cancelled", () => {
+        late = prepare(harness, wave);
+      });
+
+      await brain.dispose!();
+
+      expect(client.prompts).toHaveLength(2);
+      expect(signalOf(client, 1).aborted).toBe(true);
+      expect(() => late!.submit()).toThrow(CharivoStateError);
+      await drain();
+      expect(recorder.log).toEqual(["sent:A", "cancelled:A"]);
+    });
+
+    it("performs no held reply as a character a message:sent listener sets", async () => {
+      const harness = policyHarness();
+      const { charivo, client, recorder } = harness;
+      countReplies(harness);
+      const preparation = prepare(harness, wave);
+      await drain();
+      charivo.on("message:sent", () => {
+        charivo.setCharacter({ ...character, id: "char-2" });
+      });
+
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        text: "wave#2",
+      });
+      expect(signalOf(client, 0).aborted).toBe(true);
+      expect(recorder.log).not.toContain("received:wave#1");
+    });
+  });
+
+  describe("when the client calls back as the request is made", () => {
+    const quiet: BrainInput = { kind: "user", text: "S", respond: "silent" };
+
+    /** Runs `act` inside the `nth` request, which stays pending. */
+    function duringRequest(
+      { client }: Harness,
+      nth: number,
+      act: () => void,
+    ): void {
+      client.responder = () => {
+        if (client.prompts.length === nth) {
+          act();
+          return null;
+        }
+        return `reply#${client.prompts.length}`;
+      };
+    }
+
+    it("aborts and replaces a request a silent input made stale", async () => {
+      const harness = policyHarness();
+      const { brain, client } = harness;
+      duringRequest(harness, 1, () => brain.submit(quiet));
+
+      const preparation = prepare(harness, wave);
+
+      expect(requests(client)).toEqual([["wave"], ["S", "wave"]]);
+      expect(signalOf(client, 0).aborted).toBe(true);
+      expect(signalOf(client, 1).aborted).toBe(false);
+      await expect(preparation.submit().done).resolves.toMatchObject({
+        text: "reply#2",
+      });
+      expect(client.prompts).toHaveLength(2);
+    });
+
+    it("aborts the request when the brain is detached", () => {
+      const harness = policyHarness();
+      duringRequest(harness, 1, () => harness.charivo.detachBrain());
+
+      const preparation = prepare(harness, wave);
+
+      expect(signalOf(harness.client, 0).aborted).toBe(true);
+      expect(() => preparation.submit()).toThrow(CharivoStateError);
+    });
+
+    it("aborts a rebuilt request when the preparation is discarded", async () => {
+      const harness = policyHarness();
+      const preparation = prepare(harness, wave);
+      duringRequest(harness, 2, () => preparation.discard());
+
+      await harness.brain.submit(quiet).done;
+
+      expect(harness.client.prompts).toHaveLength(2);
+      expect(signalOf(harness.client, 1).aborted).toBe(true);
+    });
+
+    it("performs a rebuilt reply when the preparation is submitted", async () => {
+      const harness = policyHarness();
+      const { brain, client } = harness;
+      const preparation = prepare(harness, wave);
+      let turn: BrainTurn | undefined;
+      duringRequest(harness, 2, () => {
+        turn = preparation.submit();
+      });
+
+      await brain.submit(quiet).done;
+
+      expect(client.prompts).toHaveLength(2);
+      client.resolveCall(lastContentOf(client.prompts[1]!), "late");
+      await expect(turn!.done).resolves.toMatchObject({ text: "late" });
+    });
   });
 });

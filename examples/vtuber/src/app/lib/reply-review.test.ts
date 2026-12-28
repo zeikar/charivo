@@ -27,8 +27,15 @@ function direction(content: string): Message {
   };
 }
 
+const input: Message = {
+  id: "u-1",
+  content: "Hi!",
+  timestamp: new Date(0),
+  type: "user",
+};
+
 async function review(text: string, directions: Message[]) {
-  return reviewReply({ reply: { text }, directions });
+  return reviewReply({ input, reply: { text }, directions });
 }
 
 describe("reviewReply", () => {
@@ -66,7 +73,7 @@ describe("reviewReply", () => {
 
   it("passes the reply on as given, affect included", async () => {
     const reply = { text: "Hello!", affect: { expression: "smile" } };
-    expect(await reviewReply({ reply, directions: [] })).toEqual(reply);
+    expect(await reviewReply({ input, reply, directions: [] })).toEqual(reply);
   });
 });
 

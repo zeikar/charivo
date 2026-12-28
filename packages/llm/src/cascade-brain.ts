@@ -4,6 +4,7 @@ import {
   type AffectCue,
   type BrainHistoryPolicy,
   type BrainInput,
+  type BrainPreparation,
   type BrainTurn,
   type BrainTurnResult,
   type Character,
@@ -30,11 +31,13 @@ export interface CascadeReply {
 
 /** What `review` is handed for one reply. */
 export interface CascadeReviewInput {
+  /** What the reply answers; its `id` is the turn's (`BrainTurn.id`). */
+  input: Message;
   reply: CascadeReply;
   /**
    * The `direction` entries of the request the reply came from: those in
-   * history when it was built, plus the turn's own input when that is an
-   * ephemeral direction.
+   * history when it was built, plus `input` when that is a direction only the
+   * request showed (an ephemeral one, or any a preparation answers).
    */
   directions: Message[];
 }
@@ -66,6 +69,8 @@ interface CascadeTurn {
   /** The body it was submitted on, which hears its `turn:cancelled`. */
   body: CharacterBody;
   abortController: AbortController;
+  /** The request its preparation had built, when it was submitted from one. */
+  prepared?: PreparedRequest;
   /** Undoes the input's own write, for a live generation failure (B7). */
   inputRollback?: HistoryRollback;
   /** The reply, once generated. */
@@ -97,6 +102,23 @@ interface QueueEntry {
   settleSilent?: (result: BrainTurnResult) => void;
 }
 
+/** A preparation's request, and the reply it will hold. */
+interface PreparedRequest {
+  abortController: AbortController;
+  /** `CascadeBrain.historyVersion` as it was built: stale once that moves. */
+  historyVersion: number;
+  /** As `CascadeBrain.generate` returns it. */
+  reply: Promise<CascadeReply | null>;
+}
+
+/** An input being prepared, neither submitted nor discarded. */
+interface Preparation {
+  message: Message;
+  history: BrainHistoryPolicy;
+  /** Unset while it waits to be built, or when nothing can be prepared. */
+  request?: PreparedRequest;
+}
+
 class CascadeBrain implements ConversationBrain {
   private body: CharacterBody | null = null;
   private live?: CascadeTurn;
@@ -108,6 +130,10 @@ class CascadeBrain implements ConversationBrain {
    * nested call retires both before it writes anything.
    */
   private readonly superseded: CascadeTurn[] = [];
+  /** Submitting or discarding one takes it out. */
+  private readonly preparations = new Set<Preparation>();
+  /** Moves with every change the brain makes to history. */
+  private historyVersion = 0;
 
   constructor(
     private readonly llm: LLMManager,
@@ -125,19 +151,29 @@ class CascadeBrain implements ConversationBrain {
 
   setBody(body: CharacterBody | null): void {
     this.body = body;
+    if (body !== null) {
+      return;
+    }
     // Only detaching retires the live turn.
+    this.discardPreparations();
     const live = this.live;
-    if (body === null && live) {
+    if (live) {
       cancelDetached(this.cancelTurn(live));
     }
   }
 
   setCharacter(character: Character): void {
     this.llm.setCharacter(character);
+    // The manager may have cleared its history, and a prepared turn whose
+    // `message:sent` listener called this must not take its held reply.
+    this.historyVersion += 1;
+    this.discardPreparations();
   }
 
   clearHistory(): void {
     this.llm.clearHistory();
+    this.historyVersion += 1;
+    this.refreshPreparations();
   }
 
   getHistory(): Message[] {
@@ -145,19 +181,8 @@ class CascadeBrain implements ConversationBrain {
   }
 
   submit(input: BrainInput): BrainTurn {
-    const body = this.body;
-    if (!body) {
-      throw new CharivoStateError(
-        "submit() was called with no body attached; attach the brain first",
-      );
-    }
-
+    const body = this.requireBody("submit");
     const { message, respond, history } = resolveBrainInput(input);
-    let settle!: (result: BrainTurnResult) => void;
-    const done = new Promise<BrainTurnResult>((resolve) => {
-      settle = resolve;
-    });
-
     const responds =
       respond === "must" ||
       (respond === "auto" &&
@@ -165,6 +190,7 @@ class CascadeBrain implements ConversationBrain {
         body.getFloor().state === "idle");
     if (!responds) {
       // Leaves the live turn alone (B4); only its history policy applies.
+      const { done, settle } = createOutcome();
       if (history === "ephemeral") {
         body.emit("message:sent", { message });
         settle({ status: "silent" });
@@ -172,14 +198,67 @@ class CascadeBrain implements ConversationBrain {
         this.queue.push({ message, history, settleSilent: settle });
         body.emit("message:sent", { message });
         this.writeQueued(null);
+        this.refreshPreparations();
       }
       return { id: message.id, done, cancel: () => Promise.resolve() };
     }
 
+    return this.startTurn(body, message, history);
+  }
+
+  prepare(input: BrainInput): BrainPreparation {
+    this.requireBody("prepare");
+    const { message, respond, history } = resolveBrainInput(input);
+    if (respond !== "must") {
+      throw new CharivoStateError(
+        `prepare() needs an input that responds "must", not "${respond}"`,
+      );
+    }
+
+    const preparation: Preparation = { message, history };
+    this.preparations.add(preparation);
+    this.refreshPreparations();
+    return {
+      id: message.id,
+      submit: () => {
+        if (!this.preparations.delete(preparation)) {
+          throw new CharivoStateError(
+            "This preparation was already submitted or discarded",
+          );
+        }
+        return this.startTurn(
+          this.requireBody("submit"),
+          message,
+          history,
+          preparation.request,
+        );
+      },
+      discard: () => this.discard(preparation),
+    };
+  }
+
+  private requireBody(method: string): CharacterBody {
+    if (!this.body) {
+      throw new CharivoStateError(
+        `${method}() was called with no body attached; attach the brain first`,
+      );
+    }
+    return this.body;
+  }
+
+  /** Starts the turn of an input that responds, retiring the live one. */
+  private startTurn(
+    body: CharacterBody,
+    message: Message,
+    history: BrainHistoryPolicy,
+    prepared?: PreparedRequest,
+  ): BrainTurn {
+    const { done, settle } = createOutcome();
     const turn: CascadeTurn = {
       id: message.id,
       body,
-      abortController: new AbortController(),
+      abortController: prepared?.abortController ?? new AbortController(),
+      prepared,
       settle,
     };
 
@@ -229,14 +308,103 @@ class CascadeBrain implements ConversationBrain {
   }
 
   async dispose(): Promise<void> {
+    this.discardPreparations();
     const live = this.live;
     try {
       if (live) {
         await this.cancelTurn(live);
       }
     } finally {
-      this.llm.clearHistory();
+      // Those a listener of that cancel prepared.
+      this.discardPreparations();
+      this.clearHistory();
     }
+  }
+
+  private discard(preparation: Preparation): void {
+    if (this.preparations.delete(preparation)) {
+      preparation.request?.abortController.abort();
+    }
+  }
+
+  private discardPreparations(): void {
+    // All are out before the first abort, whose listener could submit another.
+    const discarded = [...this.preparations];
+    this.preparations.clear();
+    for (const { request } of discarded) {
+      request?.abortController.abort();
+    }
+  }
+
+  /**
+   * Drops every held request whose history has changed since, then builds
+   * those that can be. Called once the history changes of one operation are
+   * all made, so each preparation is rebuilt once for them and an abort
+   * listener that submits again finds them written.
+   */
+  private refreshPreparations(): void {
+    for (const preparation of this.preparations) {
+      const { request } = preparation;
+      if (request && request.historyVersion !== this.historyVersion) {
+        preparation.request = undefined;
+        request.abortController.abort();
+      }
+    }
+    for (const preparation of this.preparations) {
+      if (!preparation.request && this.canPrepare(preparation)) {
+        this.buildRequest(preparation);
+      }
+    }
+  }
+
+  private canPrepare({ history }: Preparation): boolean {
+    // A live turn's rollback is set once its reply is committed.
+    if (this.live && !this.live.replyRollback) {
+      return false;
+    }
+    // The request would show the input beside the entry it is to replace.
+    if (typeof history === "object") {
+      return false;
+    }
+    return this.hasNoTools();
+  }
+
+  /**
+   * A tool would act before its turn, so a held reply needs there to be none.
+   * A manager that cannot list its tools may have some.
+   */
+  private hasNoTools(): boolean {
+    try {
+      return this.llm.getRegisteredTools?.().length === 0;
+    } catch {
+      // Not lost: an ordinary turn lists the tools again and reports it.
+      return false;
+    }
+  }
+
+  private buildRequest(preparation: Preparation): void {
+    const abortController = new AbortController();
+    const { signal } = abortController;
+    let resolve!: (reply: Promise<CascadeReply | null>) => void;
+    const reply = new Promise<CascadeReply | null>((resolvePromise) => {
+      resolve = resolvePromise;
+    });
+    // The turn that takes the reply reports a failure; until one does, or
+    // when it is dropped, the rejection has no other handler.
+    reply.catch(() => undefined);
+    // Held before the client is called, which may call back into the brain.
+    preparation.request = {
+      abortController,
+      historyVersion: this.historyVersion,
+      reply,
+    };
+    resolve(
+      this.generate(preparation.message, {
+        ephemeral: true,
+        signal,
+        isCancelled: () => signal.aborted,
+      }),
+    );
   }
 
   /**
@@ -273,6 +441,7 @@ class CascadeBrain implements ConversationBrain {
     if (result.status === "cancelled") {
       turn.body.emit("turn:cancelled", { turnId: turn.id });
     }
+    this.refreshPreparations();
   }
 
   /** Settles `turn`, rolling back its reply when it was cancelled unheard. */
@@ -337,13 +506,19 @@ class CascadeBrain implements ConversationBrain {
       turn.abortController.abort();
       turn.body.emit("turn:cancelled", { turnId: turn.id });
     }
+    this.refreshPreparations();
   }
 
   /** B11: a committed reply whose cancelled performance nobody heard. */
   private rollBackUnheard(turn: CascadeTurn): void {
     const result = turn.performance?.result;
-    if (result?.status === "cancelled" && result.heardText === "") {
-      turn.replyRollback?.();
+    if (
+      turn.replyRollback &&
+      result?.status === "cancelled" &&
+      result.heardText === ""
+    ) {
+      turn.replyRollback();
+      this.historyVersion += 1;
     }
     turn.replyRollback = undefined;
   }
@@ -395,9 +570,12 @@ class CascadeBrain implements ConversationBrain {
     if (history === "ephemeral") {
       return undefined;
     }
-    return history === "keep"
-      ? this.llm.addToHistory(message)
-      : this.llm.addToHistory(message, { replaceKey: history.replaceKey });
+    const rollback =
+      history === "keep"
+        ? this.llm.addToHistory(message)
+        : this.llm.addToHistory(message, { replaceKey: history.replaceKey });
+    this.historyVersion += 1;
+    return rollback;
   }
 
   /** B10: commits the reply of the live `turn` once it has rendered. */
@@ -412,6 +590,7 @@ class CascadeBrain implements ConversationBrain {
       turn.replyRollback = ephemeral
         ? this.llm.addToHistory(reply, { standalone: true })
         : this.llm.addToHistory(reply);
+      this.historyVersion += 1;
     } catch (error) {
       // Recorded before the cancel, so the ended performance reads as this
       // failure rather than a cancellation.
@@ -424,51 +603,49 @@ class CascadeBrain implements ConversationBrain {
       // yet, so no stop is issued and this should not reject.
       cancelDetached(performance.cancel());
     }
+    this.refreshPreparations();
   }
 
   /** B7: a live turn's generation or review failed; its input is rolled back. */
-  private failGeneration(
-    turn: CascadeTurn,
-    error: unknown,
-    message: string,
-  ): void {
+  private failGeneration(turn: CascadeTurn, error: unknown): void {
     if (!this.isLive(turn)) {
       return;
     }
-    turn.inputRollback?.();
+    if (turn.inputRollback) {
+      turn.inputRollback();
+      this.historyVersion += 1;
+    }
     this.finish(
       turn,
-      failed("generate", "", toCharivoError("provider", error, message)),
+      failed("generate", "", toCharivoError("provider", error)),
     );
   }
 
-  private async run(turn: CascadeTurn, entry: QueueEntry): Promise<void> {
-    const { body } = turn;
-    const { message } = entry;
-    const ephemeral = entry.history === "ephemeral";
-    const llm = this.llm;
-
-    try {
-      // Writes every input ahead of this turn's own, then its own, so the
-      // request carries them all.
-      this.writeQueued(turn);
-    } catch (error) {
-      if (this.isLive(turn)) {
-        this.finish(
-          turn,
-          failed("generate", "", toCharivoError("state", error)),
-        );
-      }
-      this.writeQueued(null);
-      return;
-    }
-
+  /**
+   * Generates and reviews the reply to `message`, for a turn and a
+   * preparation alike: `null` when review withheld it or it was cancelled
+   * first; rejects when the request or review failed. Makes the request
+   * before its first await.
+   */
+  private async generate(
+    message: Message,
+    {
+      ephemeral,
+      signal,
+      isCancelled,
+    }: {
+      /** The input is in the request only, not in history. */
+      ephemeral: boolean;
+      signal: AbortSignal;
+      isCancelled: () => boolean;
+    },
+  ): Promise<CascadeReply | null> {
     // B9: taken with the request, so a later history write does not change
-    // it. A kept direction of the turn's own is in history already.
+    // it. A direction the turn has stored is in history already.
     const directions: Message[] = [];
     if (this.review) {
       directions.push(
-        ...llm.getHistory().filter((entry) => entry.type === "direction"),
+        ...this.llm.getHistory().filter((entry) => entry.type === "direction"),
       );
       if (ephemeral && message.type === "direction") {
         directions.push(message);
@@ -487,76 +664,136 @@ class CascadeBrain implements ConversationBrain {
       return true;
     };
 
+    let text: string;
+    try {
+      text = await this.llm.generateResponse(message, {
+        callerOwnsHistory: true,
+        ephemeral,
+        isCancelled,
+        signal,
+        interceptProjection,
+      });
+    } catch (error) {
+      throw toCharivoError(
+        "provider",
+        error,
+        "Failed to generate a character response",
+      );
+    }
+    const affect = toolAffect;
+    const reply: CascadeReply = { text, ...(affect ? { affect } : {}) };
+    if (!this.review) {
+      return reply;
+    }
+    if (isCancelled()) {
+      return null;
+    }
+
+    let reviewed: CascadeReply | null;
+    try {
+      const answer: unknown = await this.review({
+        input: message,
+        reply,
+        directions,
+      });
+      if (answer !== null && !isCascadeReply(answer)) {
+        throw new TypeError(
+          "review must return null or a reply with a string text",
+        );
+      }
+      reviewed = answer;
+    } catch (error) {
+      throw toCharivoError("provider", error, "The reply review failed");
+    }
+    // The reviewed reply's affect, else the tool's (B10).
+    return (
+      reviewed && {
+        text: reviewed.text,
+        affect: reviewed.affect ?? affect,
+        instructions: reviewed.instructions,
+      }
+    );
+  }
+
+  private async run(turn: CascadeTurn, entry: QueueEntry): Promise<void> {
+    const { body } = turn;
+    const { message } = entry;
+    const ephemeral = entry.history === "ephemeral";
+
+    if (turn.prepared) {
+      // The inputs ahead of this turn's own, which the held reply has to have
+      // seen; only its own may come after it.
+      this.writeQueued(null);
+      if (
+        turn.prepared.historyVersion !== this.historyVersion ||
+        !this.hasNoTools()
+      ) {
+        const stale = turn.abortController;
+        turn.prepared = undefined;
+        turn.abortController = new AbortController();
+        stale.abort();
+        if (!this.isLive(turn)) {
+          return;
+        }
+      }
+    }
+
+    try {
+      // Writes every input ahead of this turn's own, then its own, so the
+      // request carries them all.
+      this.writeQueued(turn);
+    } catch (error) {
+      if (this.isLive(turn)) {
+        this.finish(
+          turn,
+          failed("generate", "", toCharivoError("state", error)),
+        );
+      }
+      this.writeQueued(null);
+      turn.prepared?.abortController.abort();
+      this.refreshPreparations();
+      return;
+    }
+
     // The request is made first; only then are the inputs queued behind this
     // turn's own written, so one that does not respond never lands in this
     // turn's prompt (B4). This relies on the manager building the prompt
     // before its first await, as the built-in LLMManager does.
-    const request = (async () =>
-      llm.generateResponse(message, {
-        callerOwnsHistory: true,
+    const generating =
+      turn.prepared?.reply ??
+      this.generate(message, {
         ephemeral,
-        isCancelled: () => !this.isLive(turn),
         signal: turn.abortController.signal,
-        interceptProjection,
-      }))();
+        isCancelled: () => !this.isLive(turn),
+      });
     this.writeQueued(null);
+    this.refreshPreparations();
 
-    let text: string;
+    let generated: CascadeReply | null;
     try {
-      text = await request;
+      generated = await generating;
     } catch (error) {
-      this.failGeneration(
-        turn,
-        error,
-        "Failed to generate a character response",
-      );
+      this.failGeneration(turn, error);
       return;
     }
     if (!this.isLive(turn)) {
       return;
     }
-    let affect = toolAffect;
-    let instructions: string | undefined;
-
-    // `turn.text` stays unset until review has approved the reply, so a turn
-    // that ends before that never carries the unreviewed draft in `done`.
-    if (this.review) {
-      let reviewed: CascadeReply | null;
-      try {
-        const answer: unknown = await this.review({
-          reply: { text, ...(affect ? { affect } : {}) },
-          directions,
-        });
-        if (answer !== null && !isCascadeReply(answer)) {
-          throw new TypeError(
-            "review must return null or a reply with a string text",
-          );
-        }
-        reviewed = answer;
-      } catch (error) {
-        this.failGeneration(turn, error, "The reply review failed");
-        return;
-      }
-      if (!this.isLive(turn)) {
-        return;
-      }
-      if (reviewed === null) {
-        // Withheld: the input's history write stays (B9).
-        this.finish(turn, { status: "silent" });
-        return;
-      }
-      text = reviewed.text;
-      // The reviewed reply's affect, else the tool's (B10).
-      affect = reviewed.affect ?? affect;
-      instructions = reviewed.instructions;
+    if (generated === null) {
+      // Withheld: the input's history write stays (B9).
+      this.finish(turn, { status: "silent" });
+      return;
     }
+    const { text, affect, instructions } = generated;
+    // Set only now that review has approved the reply, so a turn that ends
+    // before that never carries the unreviewed draft in `done`.
     turn.text = text;
 
     const reply: Message = {
       id: `${message.id}-reply`,
       content: text,
       timestamp: new Date(),
-      characterId: llm.getCharacter()?.id,
+      characterId: this.llm.getCharacter()?.id,
       type: "character",
     };
     body.emit("message:received", { message: reply });
@@ -599,6 +836,15 @@ class CascadeBrain implements ConversationBrain {
     // Unless a newer submit() or a cancel has finished it first.
     this.finish(turn, outcome(turn, result));
   }
+}
+
+function createOutcome(): Pick<BrainTurn, "done"> &
+  Pick<CascadeTurn, "settle"> {
+  let settle!: (result: BrainTurnResult) => void;
+  const done = new Promise<BrainTurnResult>((resolve) => {
+    settle = resolve;
+  });
+  return { done, settle };
 }
 
 /** What `review` hands back, checked since a JS caller can return anything. */

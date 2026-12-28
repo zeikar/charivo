@@ -256,6 +256,31 @@ export interface ConversationBrain {
    */
   submit(input: BrainInput): BrainTurn;
   /**
+   * Generates and reviews the reply to `input` ahead of its turn and holds it,
+   * so the next line can be ready while the live one is spoken. It emits
+   * nothing, writes no history and leaves the live turn alone. A brain that
+   * cannot prepare omits it. Throws `CharivoStateError` when no body is
+   * attached and for an input that does not resolve to `respond: "must"`.
+   *
+   * The request shows `input` for that request only. It is built once no live
+   * turn can still commit a reply: at once when none is live or the live one
+   * has committed, otherwise when the live turn commits its reply or ends
+   * without one. Whenever the brain changes history after that (an input
+   * written, a reply committed or rolled back, a clear), the request is
+   * aborted, its reply dropped and a new request built by the same rule, so a
+   * held reply always answers history as it stands, at the cost of a request
+   * each time.
+   *
+   * Nothing is prepared, and `submit()` generates as an ordinary turn, while
+   * tools are registered or cannot be ruled out, since a tool would act before
+   * its turn; and for an input whose history policy has a `replaceKey`, since
+   * the request would show the entry it replaces beside it.
+   *
+   * `interrupt()` keeps preparations; `setBody(null)`, `setCharacter()` and
+   * `dispose()` discard them all.
+   */
+  prepare?(input: BrainInput): BrainPreparation;
+  /**
    * Cancels the live turn and its performance. Resolves when the cancel of
    * that performance has settled, and rejects with the error of its stop.
    * Does nothing when no turn is live.
@@ -281,6 +306,26 @@ export interface BrainTurn {
    * with that stop's error. Does nothing once the turn is no longer live.
    */
   cancel(): Promise<void>;
+}
+
+/** A reply made ahead of its turn by {@link ConversationBrain.prepare}. */
+export interface BrainPreparation {
+  /** The id its turn takes when submitted. */
+  id: string;
+  /**
+   * `ConversationBrain.submit()` for the prepared input, with the reply taken
+   * from here. One still being generated or reviewed is waited for; with none
+   * held, or when retiring the live turn changes history and so drops it, the
+   * turn generates its own. A request or review that failed ends the turn
+   * `failed` at `generate`. Throws `CharivoStateError` on a second call and
+   * once discarded.
+   */
+  submit(): BrainTurn;
+  /**
+   * Aborts the request and drops the reply, with no event and no history
+   * write. Does nothing once submitted or discarded.
+   */
+  discard(): void;
 }
 
 /**

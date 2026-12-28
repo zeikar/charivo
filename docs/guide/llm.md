@@ -397,11 +397,44 @@ brain.submit({
   (`heardText: ""`) is taken back out of history; a reply whose TTS failed
   stays.
 
+**`prepare(input)`** generates and reviews the next reply while the live line is
+spoken, so it can follow without a pause:
+
+```ts
+const live = brain.submit({ kind: "user", text: "Hi!" });
+const next = brain.prepare!({ kind: "direction", text: "Move on to the news." });
+
+await live.done;
+await next.submit().done; // or next.discard()
+```
+
+- It returns a `BrainPreparation { id, submit(), discard() }`. Until `submit()`
+  it emits nothing, writes no local history and leaves the live turn alone. Only
+  an input that resolves to `respond: "must"` can be prepared.
+- The request is built once no live turn can still commit a reply: at once, or
+  when the live turn's reply is committed or that turn ends without one.
+- A held reply is rebuilt whenever the brain changes history (an input written, a
+  reply committed or rolled back, `clearHistory()`), so it always answers history
+  as it stands. Each rebuild costs a request.
+- A server route does see these requests: possibly several with one `input.id`,
+  and possibly for a line nobody says. One that keeps a transcript by `input.id`
+  must treat them as provisional until the browser reports the turn's outcome.
+- Nothing is prepared while the manager has a registered tool or cannot list its
+  tools, nor for an input with `history: { replaceKey }`. `submit()` then
+  generates as an ordinary turn, also when a tool was registered after the reply
+  was prepared.
+- `submit()` is `brain.submit(input)` with the held reply, waiting for one still
+  being generated. If retiring the live turn takes its unheard reply back out of
+  history, the held reply is dropped and the turn generates its own.
+- `discard()` aborts the request and drops the reply. `setCharacter()`, detaching
+  the brain and `dispose()` discard everything held; `interrupt()` does not.
+
 **`review`** runs between generation and presentation:
 
 ```ts
 const brain = createCascadeBrain(manager, {
-  review: ({ reply, directions }) => {
+  review: ({ input, reply, directions }) => {
+    // `input` is the `Message` the reply answers; its `id` is the turn's.
     // `directions` is a snapshot of the direction entries behind this request.
     if (reply.text.includes("[spoiler]")) return null; // turn ends `silent`
     return { ...reply, text: reply.text.replace("[spoiler]", "") };
@@ -422,7 +455,8 @@ trimmed to a spoken prefix.
 **OpenClaw with a pinned session.** A provider created with `sessionKey` sends
 the gateway only the system prompt (the first message) and the latest turn, because the
 gateway keeps the conversation itself. The gateway retains every turn it
-receives, so `ephemeral` and `replaceKey` cannot take anything back from it,
+receives, so `ephemeral` and `replaceKey` cannot take anything back from it, a
+prepared reply that is dropped stays in its context,
 and a `silent` input that only went to local history never reaches it. Those
 three policies hold only on an unpinned session, which is what the
 `@charivo/llm/openclaw` browser client always uses.
