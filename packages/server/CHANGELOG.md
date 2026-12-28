@@ -1,5 +1,15 @@
 # @charivo/server
 
+## 0.13.4
+
+### Patch Changes
+
+- Updated dependencies [895414b]
+  - @charivo/core@0.47.0
+  - @charivo/llm@0.20.0
+  - @charivo/stt@0.11.13
+  - @charivo/tts@0.13.1
+
 ## 0.13.3
 
 ### Patch Changes
