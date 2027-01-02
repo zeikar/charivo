@@ -28,6 +28,12 @@ renderer takes the same wiring; see [Iki Renderer](#iki-renderer).
 
 Most apps use the manager with one of the two renderers.
 
+`@charivo/render-live2d` is the one Charivo package that isn't MIT: it bundles
+the Live2D Cubism SDK for Web. Publishing a product built on it needs Live2D's
+publication license, from which small developers are exempt in some cases; see
+the [Live2D note](https://github.com/zeikar/charivo#live2d-note). The Iki
+renderer needs no license beyond MIT.
+
 ## Basic Setup
 
 ```ts
